@@ -1,0 +1,34 @@
+Textures and HDRI from Poly Haven (polyhaven.com), licensed CC0 (public domain).
+road: asphalt_02
+grass: leafy_grass
+pave: concrete_pavers_02
+redstone: red_sandstone_wall
+buffstone: large_sandstone_blocks
+plaster: plastered_wall_02
+plaster2: painted_plaster_wall
+sky: kloofendal_48d_partly_cloudy_puresky
+
+3D models from Sketchfab (licence: CC Attribution 4.0, https://creativecommons.org/licenses/by/4.0/). Optimised (resized textures, simplified meshes) for the web:
+- "Bearded man - Low poly animated" by Agor_ (motion clips only: walk, run, idle, death) — https://sketchfab.com/3d-models/5718a53d18a142f686b1d9f02a637773
+- "Autorikshaw - Indian Tuk Tuk" by bhagathartworks — https://sketchfab.com/3d-models/autorikshaw-indian-tuk-tuk-5775d012693741008acff9dad410e92d
+- "Auto Rickshaw" by rSquare — https://sketchfab.com/3d-models/auto-rickshaw-44776bcb34e04c1a8b9c18a70376304e
+- "Generic Town Bus" by own.guest — https://sketchfab.com/3d-models/generic-town-bus-14fe03d792914d51b6c6250b393c44fd
+- "Generic passenger car pack" by Comrade1280 — https://sketchfab.com/3d-models/generic-passenger-car-pack-20f9af9b8a404d5cb022ac6fe87f21f5
+- "Indian-man-with-blue-clothes" by Himanshuvaid — https://sketchfab.com/3d-models/indian-man-with-blue-clothes-7cdbd4f668524e42982acb09cba57152
+- "indian-man-with-red-clothes" by Himanshuvaid — https://sketchfab.com/3d-models/indian-man-with-red-clothes-3f6bb2c1c9e743febfd970f795192504
+- "Mr Man Walking" by Instinto Ideal Studio — https://sketchfab.com/3d-models/mr-man-walking-98ccac2b0e2845789b6f789978ca06ed
+- "Carla Rigged 001 - Rigged 3D Business Women" by Renderpeople — https://sketchfab.com/3d-models/carla-rigged-001-rigged-3d-business-women-acf520f450d14dd799f98a6fede3edf5
+- "Claudia Rigged 002 - 3D Rigged Business Women" by Renderpeople — https://sketchfab.com/3d-models/claudia-rigged-002-3d-rigged-business-women-c659bd0accab47c6bbe390cf822a2b92
+- "Eric Rigged 001 - Rigged 3D Business Man" by Renderpeople — https://sketchfab.com/3d-models/eric-rigged-001-rigged-3d-business-man-a46bc9f67aaa415bb4f3241eef900e7f
+- "Nathan Animated 003 - Walking 3D Man" by Renderpeople — https://sketchfab.com/3d-models/nathan-animated-003-walking-3d-man-143a2b1ea5eb4385ae90a73657aca3bc
+- "Sophia Animated 003 - Animated 3D Woman" by Renderpeople — https://sketchfab.com/3d-models/sophia-animated-003-animated-3d-woman-dc448c3be0e74f96a55fb475a13433cf
+- "Old Scooter" by Nadia Ribitis — https://sketchfab.com/3d-models/old-scooter-5e9b5072b2224ba982366490ad5f31d9
+- "Generic civil service vehicles pack" by Comrade1280 — https://sketchfab.com/3d-models/generic-civil-service-vehicles-pack-8ff2a13f30914932a70c7950cfa58465
+- "LCT 3000 '95 - Low poly model" by Daniel Zhabotinsky — https://sketchfab.com/3d-models/lct-3000-95-low-poly-model-663a0953c038434a918cb85725c88ffa
+- "Just man" by vrimen — https://sketchfab.com/3d-models/just-man-e77a26778dc14b3c8f4838fe6a827dc3 (player character; walk/idle motion re-targeted from RenderPeople clips)
+
+- "AK-47  - Game Ready Assault Rifle Weapon" by Billy Jackman — https://sketchfab.com/3d-models/ak-47-game-ready-assault-rifle-weapon-dc58144409534abbb60970638d171f9f
+- "Desert Eagle" by ELIZION — https://sketchfab.com/3d-models/desert-eagle-cabde59f5cf24effaf80536e35d04e95
+- "SVD (Dragunov) *Updated*" by WillyG99 — https://sketchfab.com/3d-models/svd-dragunov-updated-d4a9412275aa4974b146ad8ce9dc5fc2
+- "RPG 7 ( Free Model )" by javadbayat — https://sketchfab.com/3d-models/rpg-7-free-model-99c0af8a1803490a86edc48cd3bfc700
+Map data © OpenStreetMap contributors (ODbL), openstreetmap.org/copyright

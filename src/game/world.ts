@@ -1,0 +1,772 @@
+import * as THREE from 'three';
+import { triMat, TexName } from './materials';
+import {
+  Builder, Grid, P2, clamp, closestOnSeg, cumulative, hash2, mulberry32, pointInPoly, polyArea, sampleAt,
+} from './util';
+import { buildLandmarks, Zone } from './landmarks';
+import { buildSigns } from './signs';
+
+export interface RoadData { p: P2[]; w: number; k: string; n: string; o: 0 | 1; b: 0 | 1; d: 0 | 1; l?: number }
+export interface MetroData { p: P2[]; l: number; n: string }
+export interface BuildingData { p: P2[]; h: number; n: string }
+export interface MapData { credit: string; origin: [number, number]; roads: RoadData[]; buildings: BuildingData[]; water: P2[][]; parks: P2[][]; metro?: MetroData[] }
+
+export type Solid =
+  | { kind: 'poly'; pts: P2[]; minx: number; minz: number; maxx: number; maxz: number }
+  | { kind: 'circle'; x: number; z: number; r: number };
+
+interface RoadSeg { ax: number; az: number; bx: number; bz: number; hw: number; road: RoadData }
+
+export interface GNode { id: number; x: number; z: number; out: GRef[] }
+export interface GEdge { id: number; a: number; b: number; pts: P2[]; cum: number[]; len: number; w: number; oneway: boolean; name: string; bridge: boolean; major: boolean }
+export interface GRef { edge: GEdge; forward: boolean }
+
+interface Bridge { pts: P2[]; cum: number[]; len: number; hw: number; H: number; hA: number; hB: number; rA: number; rB: number; minx: number; maxx: number; minz: number; maxz: number }
+const LAYER_H = 7;
+
+const MAJOR = new Set(['motorway', 'trunk', 'primary', 'secondary', 'motorway_link', 'trunk_link', 'primary_link', 'secondary_link']);
+
+function roadMaterial(offset: number, t?: TexName, scale = 0.25) {
+  if (t) return triMat({ tex: t, scale, vertexColors: true, offset, planar: true, roughness: t === 'road' ? 0.85 : 0.9, boost: t === 'grass' ? 1.0 : 1.9 });
+  return new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -offset, polygonOffsetUnits: -offset * 4 });
+}
+
+/** Push a triangle, flipping it so its normal points along (nx, ny, nz). */
+function triFacing(out: number[], a: number[], b: number[], c: number[], nx: number, ny: number, nz: number) {
+  const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+  const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+  const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+  if (cx * nx + cy * ny + cz * nz < 0) out.push(...a, ...c, ...b);
+  else out.push(...a, ...b, ...c);
+}
+
+/** Flat ribbon along a polyline at height y (or per-point heights ys). */
+function ribbon(out: number[], pts: P2[], hw: number, y: number, ys?: number[]) {
+  const n = pts.length;
+  const L: number[][] = [], R: number[][] = [];
+  for (let i = 0; i < n; i++) {
+    const p = pts[i];
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+    let d1x = p[0] - a[0], d1z = p[1] - a[1];
+    let d2x = b[0] - p[0], d2z = b[1] - p[1];
+    const l1 = Math.hypot(d1x, d1z) || 1, l2 = Math.hypot(d2x, d2z) || 1;
+    d1x /= l1; d1z /= l1; d2x /= l2; d2z /= l2;
+    if (i === 0) { d1x = d2x; d1z = d2z; }
+    if (i === n - 1) { d2x = d1x; d2z = d1z; }
+    let tx = d1x + d2x, tz = d1z + d2z;
+    const tl = Math.hypot(tx, tz) || 1;
+    tx /= tl; tz /= tl;
+    const cos = Math.max(0.4, tx * d2x + tz * d2z);
+    const nx = -tz / cos, nz = tx / cos; // left normal scaled for miter
+    const yy = ys ? ys[i] : y;
+    L.push([p[0] + nx * hw, yy, p[1] + nz * hw]);
+    R.push([p[0] - nx * hw, yy, p[1] - nz * hw]);
+  }
+  for (let i = 0; i < n - 1; i++) {
+    triFacing(out, L[i], R[i], L[i + 1], 0, 1, 0);
+    triFacing(out, R[i], R[i + 1], L[i + 1], 0, 1, 0);
+  }
+}
+/** Elevated deck seen from the side: outer walls (from y-depth up to y+wallH), inner parapet faces, underside. */
+function slab(out: number[], pts: P2[], ys: number[], hw: number, depth: number, wallH: number) {
+  const n = pts.length;
+  const nrm: number[][] = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+    const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz) || 1;
+    nrm.push([-dz / l, dx / l]);
+  }
+  for (let i = 1; i < n; i++) {
+    const A = pts[i - 1], B = pts[i], ya = ys[i - 1], yb = ys[i], na = nrm[i - 1], nb = nrm[i];
+    for (const sd of [-1, 1]) {
+      const ax = A[0] + na[0] * hw * sd, az = A[1] + na[1] * hw * sd, bx = B[0] + nb[0] * hw * sd, bz = B[1] + nb[1] * hw * sd;
+      const ox = (na[0] + nb[0]) / 2 * sd, oz = (na[1] + nb[1]) / 2 * sd;
+      // outer wall
+      triFacing(out, [ax, ya - depth, az], [bx, yb - depth, bz], [bx, yb + wallH, bz], ox, 0, oz);
+      triFacing(out, [ax, ya - depth, az], [bx, yb + wallH, bz], [ax, ya + wallH, az], ox, 0, oz);
+      if (wallH > 0.05) { // inner parapet face, slightly inset
+        const ix = -na[0] * 0.3 * sd, iz = -na[1] * 0.3 * sd, jx = -nb[0] * 0.3 * sd, jz = -nb[1] * 0.3 * sd;
+        triFacing(out, [ax + ix, ya, az + iz], [bx + jx, yb, bz + jz], [bx + jx, yb + wallH, bz + jz], -ox, 0, -oz);
+        triFacing(out, [ax + ix, ya, az + iz], [bx + jx, yb + wallH, bz + jz], [ax + ix, ya + wallH, az + iz], -ox, 0, -oz);
+        triFacing(out, [ax, ya + wallH, az], [bx, yb + wallH, bz], [bx + jx, yb + wallH, bz + jz], 0, 1, 0);
+        triFacing(out, [ax, ya + wallH, az], [bx + jx, yb + wallH, bz + jz], [ax + ix, ya + wallH, az + iz], 0, 1, 0);
+      }
+    }
+    const l0 = [A[0] + na[0] * hw, ya - depth, A[1] + na[1] * hw], r0 = [A[0] - na[0] * hw, ya - depth, A[1] - na[1] * hw];
+    const l1 = [B[0] + nb[0] * hw, yb - depth, B[1] + nb[1] * hw], r1 = [B[0] - nb[0] * hw, yb - depth, B[1] - nb[1] * hw];
+    triFacing(out, l0, r0, l1, 0, -1, 0);
+    triFacing(out, r0, r1, l1, 0, -1, 0);
+  }
+}
+/** Keep only the parts of a polyline inside a box (long OSM ways run far outside the map). */
+function clipLine(pts: P2[], b: { minx: number; maxx: number; minz: number; maxz: number }): P2[][] {
+  const out: P2[][] = []; let cur: P2[] = [];
+  for (const p of pts) {
+    if (p[0] >= b.minx && p[0] <= b.maxx && p[1] >= b.minz && p[1] <= b.maxz) cur.push(p);
+    else { if (cur.length > 1) out.push(cur); cur = []; }
+  }
+  if (cur.length > 1) out.push(cur);
+  return out;
+}
+function disc(out: number[], x: number, z: number, r: number, y: number, seg = 12) {
+  for (let i = 0; i < seg; i++) {
+    const a0 = (i / seg) * Math.PI * 2, a1 = ((i + 1) / seg) * Math.PI * 2;
+    triFacing(out, [x, y, z], [x + Math.cos(a0) * r, y, z + Math.sin(a0) * r], [x + Math.cos(a1) * r, y, z + Math.sin(a1) * r], 0, 1, 0);
+  }
+}
+function fillPoly(out: number[], pts: P2[], y: number) {
+  const clean = dedupe(pts);
+  if (clean.length < 3) return;
+  const v2 = clean.map((p) => new THREE.Vector2(p[0], p[1]));
+  let idx: number[][] = [];
+  try { idx = THREE.ShapeUtils.triangulateShape(v2, []); } catch { return; }
+  for (const t of idx) {
+    const a = clean[t[0]], b = clean[t[1]], c = clean[t[2]];
+    triFacing(out, [a[0], y, a[1]], [b[0], y, b[1]], [c[0], y, c[1]], 0, 1, 0);
+  }
+}
+function dedupe(pts: P2[]): P2[] {
+  const out: P2[] = [];
+  for (const p of pts) {
+    const q = out[out.length - 1];
+    if (!q || Math.abs(q[0] - p[0]) > 0.05 || Math.abs(q[1] - p[1]) > 0.05) out.push(p);
+  }
+  if (out.length > 2) {
+    const a = out[0], b = out[out.length - 1];
+    if (Math.abs(a[0] - b[0]) < 0.05 && Math.abs(a[1] - b[1]) < 0.05) out.pop();
+  }
+  return out;
+}
+
+export class World {
+  group = new THREE.Group();
+  solids = new Grid<Solid>(40);
+  roadGrid = new Grid<RoadSeg>(40);
+  nodes: GNode[] = [];
+  edges: GEdge[] = [];
+  bridges: Bridge[] = [];
+  bounds = { minx: 0, maxx: 0, minz: 0, maxz: 0 };
+  minimap!: HTMLCanvasElement;
+  readonly mmScale = 3; // metres per minimap pixel
+  zones: Zone[] = [];
+  signCount = 0;
+  /** Far-away tiles are hidden each frame (buildings, windows, trees). */
+  private culled: { obj: THREE.Object3D; x: number; z: number; r: number }[] = [];
+  cullScale = 1;
+  private concrete?: THREE.Material;
+  private tileBuilders = new Map<string, { b: Builder; tri: Map<number, number[]> }>();
+  private tile(x: number, z: number) {
+    const k = `${Math.floor(x / 400)},${Math.floor(z / 400)}`;
+    let t = this.tileBuilders.get(k); if (!t) this.tileBuilders.set(k, t = { b: new Builder(), tri: new Map() });
+    return t;
+  }
+  private tileTris(x: number, z: number, color: number) {
+    const t = this.tile(x, z); let a = t.tri.get(color); if (!a) t.tri.set(color, a = []); return a;
+  }
+  /** Merge per-tile concrete (flyovers + metro) into one culled mesh per tile. */
+  private flushTiles() {
+    for (const t of this.tileBuilders.values()) {
+      for (const [c, a] of t.tri) t.b.tris(a, c);
+      if (!t.b.parts.length) continue;
+      const m = t.b.mesh(this.concrete ??= triMat({ tex: 'plaster2', scale: 0.25, vertexColors: true, roughness: 0.95, boost: 1.35 })); m.castShadow = true; m.receiveShadow = true;
+      m.geometry.computeBoundingSphere();
+      const c = m.geometry.boundingSphere!.center;
+      this.group.add(m);
+      this.culled.push({ obj: m, x: c.x, z: c.z, r: 1300 });
+    }
+    this.tileBuilders.clear();
+  }
+  update(cx: number, cz: number) {
+    for (const c of this.culled) c.obj.visible = Math.hypot(c.x - cx, c.z - cz) < c.r * this.cullScale;
+  }
+
+  constructor(public map: MapData, scene: THREE.Scene, opts: { trees: number }) {
+    scene.add(this.group);
+    this.computeBounds();
+    const lm = buildLandmarks();
+    this.zones = lm.zones;
+    this.group.add(lm.group);
+    lm.solids.forEach((s) => this.addSolid(s));
+
+    this.buildGround();
+    this.buildRoads();
+    this.buildBuildings();
+    this.buildGraph();
+    this.buildTrees(opts.trees);
+    const signs = buildSigns(this);
+    this.signCount = (signs.userData as { count: number }).count;
+    this.group.add(signs);
+    this.buildMinimap();
+  }
+
+  /* ---------------- construction ---------------- */
+
+  private computeBounds() {
+    const b = { minx: Infinity, maxx: -Infinity, minz: Infinity, maxz: -Infinity };
+    for (const r of this.map.roads) for (const p of r.p) {
+      b.minx = Math.min(b.minx, p[0]); b.maxx = Math.max(b.maxx, p[0]);
+      b.minz = Math.min(b.minz, p[1]); b.maxz = Math.max(b.maxz, p[1]);
+    }
+    this.bounds = b;
+  }
+
+  addSolid(s: Solid) {
+    if (s.kind === 'poly') this.solids.insertBox(s, s.minx, s.minz, s.maxx, s.maxz);
+    else this.solids.insertBox(s, s.x - s.r, s.z - s.r, s.x + s.r, s.z + s.r);
+  }
+
+  private buildGround() {
+    const { minx, maxx, minz, maxz } = this.bounds;
+    const w = maxx - minx + 3000, d = maxz - minz + 3000;
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, d),
+      triMat({ tex: 'grass', scale: 0.18, color: 0x9aa072, boost: 1.1, planar: true }),
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set((minx + maxx) / 2, 0, (minz + maxz) / 2);
+    ground.receiveShadow = true;
+    this.group.add(ground);
+
+    const parks: number[] = [];
+    for (const p of this.map.parks) fillPoly(parks, p, 0.02);
+    const water: number[] = [];
+    for (const p of this.map.water) fillPoly(water, p, 0);
+    const pb = new Builder().tris(parks, 0x9cc07a);
+    const pm = pb.mesh(roadMaterial(1, 'grass', 0.2));
+    pm.receiveShadow = true;
+    this.group.add(pm);
+    const wm = new Builder().tris(water, 0x2f5566).mesh(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.06, metalness: 0.1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 }),
+    );
+    this.group.add(wm);
+    // Water slows vehicles: treat water polygons as "soft" via a list.
+    this.waterPolys = this.map.water.map((p) => ({ pts: p, ...bbox(p) }));
+  }
+  waterPolys: { pts: P2[]; minx: number; minz: number; maxx: number; maxz: number }[] = [];
+
+  private buildRoads() {
+    const walk: number[] = [], curbs: number[] = [], minor: number[] = [], major: number[] = [], paving: number[] = [], marks: number[] = [], crossings: number[] = [];
+    for (const r of this.map.roads) {
+      const hw = r.w / 2;
+      for (let i = 1; i < r.p.length; i++) {
+        const a = r.p[i - 1], b = r.p[i];
+        const seg: RoadSeg = { ax: a[0], az: a[1], bx: b[0], bz: b[1], hw, road: r };
+        this.roadGrid.insertBox(seg, Math.min(a[0], b[0]) - hw, Math.min(a[1], b[1]) - hw, Math.max(a[0], b[0]) + hw, Math.max(a[1], b[1]) + hw);
+      }
+      if (r.b) { this.addBridge(r); continue; }
+      if (!r.d) { ribbon(paving, r.p, hw, 0.08); continue; }
+      const isMajor = MAJOR.has(r.k);
+      const target = isMajor ? major : minor;
+      ribbon(target, r.p, hw, 0.08);
+      disc(target, r.p[0][0], r.p[0][1], hw, 0.08);
+      disc(target, r.p[r.p.length - 1][0], r.p[r.p.length - 1][1], hw, 0.08);
+      if (r.w >= 8) {
+        ribbon(walk, r.p, hw + 2.2, 0.04);
+        ribbon(curbs, r.p, hw + 0.25, 0.06);
+      }
+      // dashed centre line on two-way roads, lane line on wide one-ways
+      if (r.w >= 8) {
+        const cum = cumulative(r.p);
+        const L = cum[cum.length - 1];
+        const s0 = { x: 0, z: 0, dx: 1, dz: 0 }, s1 = { x: 0, z: 0, dx: 1, dz: 0 };
+        for (let s = 4; s + 3 < L - 4; s += 9) {
+          sampleAt(r.p, cum, s, s0);
+          sampleAt(r.p, cum, s + 3, s1);
+          const nx = -s0.dz * 0.09, nz = s0.dx * 0.09;
+          const c = r.o ? 0xd8d8d0 : 0xf2f2ea;
+          const off = r.o ? 0 : 0;
+          const ax = s0.x + nx * off, az = s0.z + nz * off;
+          triFacing(marks, [ax + nx, 0.1, az + nz], [ax - nx, 0.1, az - nz], [s1.x + nx, 0.1, s1.z + nz], 0, 1, 0);
+          triFacing(marks, [ax - nx, 0.1, az - nz], [s1.x - nx, 0.1, s1.z - nz], [s1.x + nx, 0.1, s1.z + nz], 0, 1, 0);
+          void c;
+        }
+      }
+    }
+    const add = (arr: number[], color: number, offset: number, t?: TexName, scale = 0.25) => {
+      const m = new Builder().tris(arr, color).mesh(roadMaterial(offset, t, scale));
+      m.receiveShadow = true;
+      this.group.add(m);
+    };
+    add(paving, 0xd8cdb8, 3, 'pave', 0.4);
+    add(walk, 0xc8c2b6, 3, 'pave', 0.4);
+    add(curbs, 0xeeeeee, 4, 'pave', 0.6);
+    add(minor, 0xbdbdbd, 4, 'road', 0.2);
+    add(major, 0xa8a8a8, 5, 'road', 0.2);
+    add(marks, 0xf0efe6, 7);
+    this.finishBridges();
+    this.buildBridgeMeshes();
+    this.buildMetro();
+  }
+
+  private bridgeRoads: RoadData[] = [];
+  private addBridge(r: RoadData) { this.bridgeRoads.push(r); }
+
+  /** Join OSM flyover pieces: an end touching another bridge stays up; a free end ramps to the ground. */
+  private finishBridges() {
+    const key = (p: P2) => `${p[0]},${p[1]}`;
+    const at = new Map<string, number[]>();   // vertex -> deck heights of bridges through it
+    for (const r of this.bridgeRoads) {
+      const H = LAYER_H * Math.max(1, r.l ?? 1);
+      r.p.forEach((p) => { const k = key(p); let a = at.get(k); if (!a) at.set(k, a = []); a.push(H); });
+    }
+    for (const r of this.bridgeRoads) {
+      const H = LAYER_H * Math.max(1, r.l ?? 1);
+      const cum = cumulative(r.p), len = cum[cum.length - 1];
+      if (len < 1) continue;
+      const endH = (p: P2) => {
+        const a = at.get(key(p))!;
+        if (a.length < 2) return 0;               // only this way: free end -> ground
+        const others = a.slice(); others.splice(others.indexOf(H), 1);
+        return Math.max(...others);
+      };
+      const hA = endH(r.p[0]), hB = endH(r.p[r.p.length - 1]);
+      const need = (h: number) => (Math.abs(h - H) < 0.1 ? 0 : h === 0 ? 95 : 55);
+      let rA = need(hA), rB = need(hB);
+      if (rA + rB > len * 0.9) { const k = (len * 0.9) / (rA + rB); rA *= k; rB *= k; }
+      const b = bbox(r.p), m = r.w / 2 + 1;
+      this.bridges.push({ pts: r.p, cum, len, hw: r.w / 2, H, hA, hB, rA, rB, minx: b.minx - m, maxx: b.maxx + m, minz: b.minz - m, maxz: b.maxz + m });
+    }
+  }
+
+  bridgeProfile(b: Bridge, s: number) {
+    const sm = (t: number) => t * t * (3 - 2 * t);
+    const tA = b.rA > 0 ? sm(clamp(s / b.rA, 0, 1)) : 1;
+    const tB = b.rB > 0 ? sm(clamp((b.len - s) / b.rB, 0, 1)) : 1;
+    return b.H + (b.hA - b.H) * (1 - tA) + (b.hB - b.H) * (1 - tB);
+  }
+
+  /** True when a ground (non-bridge) road passes under this point. */
+  private groundRoadAt(x: number, z: number, margin: number) {
+    for (const seg of this.roadGrid.query(x, z, 30, this._segs)) {
+      if (seg.road.b) continue;
+      const c = closestOnSeg(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+      if (Math.hypot(x - c.x, z - c.z) < seg.hw + margin) return true;
+    }
+    return false;
+  }
+
+  private buildBridgeMeshes() {
+    const deck: number[] = [];
+    for (const b of this.bridges) {
+      const pts: P2[] = [], ys: number[] = [];
+      const s = { x: 0, z: 0, dx: 1, dz: 0 };
+      for (let d = 0; d < b.len; d += 4) { sampleAt(b.pts, b.cum, d, s); pts.push([s.x, s.z]); ys.push(this.bridgeProfile(b, d) + 0.12); }
+      sampleAt(b.pts, b.cum, b.len, s); pts.push([s.x, s.z]); ys.push(this.bridgeProfile(b, b.len) + 0.12);
+      ribbon(deck, pts, b.hw, 0, ys);
+      // walls in chunks so each lands in its own tile
+      for (let i0 = 0; i0 < pts.length - 1; i0 += 10) {
+        const P = pts.slice(i0, i0 + 11), Y = ys.slice(i0, i0 + 11);
+        slab(this.tileTris(P[0][0], P[0][1], 0xb9b3a6), P, Y, b.hw, 1.3, 0.95);
+      }
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, az] = pts[i - 1], [bx, bz] = pts[i];
+        const ang = Math.atan2(bz - az, bx - ax);
+        const y = (ys[i] + ys[i - 1]) / 2;
+        if (i % 7 === 0 && y > 3.5 && !this.groundRoadAt(bx, bz, 1.5)) {
+          const tb = this.tile(bx, bz).b;
+          tb.box(1.7, y - 1.2, 1.7, 0xb3ada1, bx, (y - 1.2) / 2, bz, -ang);
+          tb.box(1.4, 1.0, b.hw * 1.7, 0xa9a397, bx, y - 1.8, bz, -ang);
+          this.addSolid({ kind: 'circle', x: bx, z: bz, r: 1.2 });
+        }
+      }
+    }
+    const deckMesh = new Builder().tris(deck, 0xa8a8a8).mesh(roadMaterial(5, 'road', 0.2));
+    deckMesh.receiveShadow = true;
+    this.group.add(deckMesh);
+  }
+
+  /** Elevated Delhi Metro viaduct: U-girder deck, track bed, single-column piers. */
+  private buildMetro() {
+    const box = { minx: this.bounds.minx - 50, maxx: this.bounds.maxx + 50, minz: this.bounds.minz - 50, maxz: this.bounds.maxz + 50 };
+    const s = { x: 0, z: 0, dx: 1, dz: 0 };
+    for (const m of this.map.metro ?? []) for (const line of clipLine(m.p, box)) {
+      const cum = cumulative(line), L = cum[cum.length - 1];
+      if (L < 5) continue;
+      const y = 11 + (m.l - 1) * 3;
+      const pts: P2[] = [], ys: number[] = [];
+      for (let d = 0; d < L; d += 6) { sampleAt(line, cum, d, s); pts.push([s.x, s.z]); ys.push(y); }
+      sampleAt(line, cum, L, s); pts.push([s.x, s.z]); ys.push(y);
+      for (let i0 = 0; i0 < pts.length - 1; i0 += 10) {
+        const P = pts.slice(i0, i0 + 11), Y = ys.slice(i0, i0 + 11);
+        slab(this.tileTris(P[0][0], P[0][1], 0xcdc8bc), P, Y, 4.5, 1.6, 1.3);
+        ribbon(this.tileTris(P[0][0], P[0][1], 0x77726a), P, 4.2, 0, Y.map((v) => v + 0.05));
+      }
+      for (let i = 0; i < pts.length; i += 5) {
+        const [px, pz] = pts[i];
+        if (this.groundRoadAt(px, pz, 1)) continue;
+        const a = pts[Math.min(pts.length - 1, i + 1)], ang = Math.atan2(a[1] - pz, a[0] - px);
+        const tb = this.tile(px, pz).b;
+        tb.box(2, y - 2.2, 2, 0xbdb7ab, px, (y - 2.2) / 2, pz, -ang);
+        tb.box(2.4, 1.4, 7, 0xb3ada1, px, y - 2.3, pz, -ang);
+        this.addSolid({ kind: 'circle', x: px, z: pz, r: 1.3 });
+      }
+    }
+    this.flushTiles();
+  }
+
+  private buildBuildings() {
+    // Buildings are grouped into 300 m tiles so off-screen tiles are culled (and skipped in the
+    // shadow pass). Windows are single flat quads, not boxes (6x fewer triangles).
+    interface Tile { walls: number[][]; roofs: number[]; wins: number[]; details: Builder }
+    const tiles = new Map<string, Tile>();
+    const tileAt = (x: number, z: number) => {
+      const key = `${Math.floor(x / 300)},${Math.floor(z / 300)}`;
+      let t = tiles.get(key);
+      if (!t) tiles.set(key, t = { walls: [[], [], [], [], [], []], roofs: [], wins: [], details: new Builder() });
+      return t;
+    };
+    const palette = [0xe8dcc0, 0xefe9dd, 0xd9b68c, 0xe7d5a2, 0xc9806a, 0xbfc2c4];
+    for (const b of this.map.buildings) {
+      const pts = dedupe(b.p);
+      if (pts.length < 3) continue;
+      const area = Math.abs(polyArea(pts));
+      if (area < 12) continue;
+      let cx = 0, cz = 0;
+      for (const p of pts) { cx += p[0]; cz += p[1]; }
+      cx /= pts.length; cz /= pts.length;
+      if (this.zones.some((z) => Math.hypot(cx - z.x, cz - z.z) < z.r)) continue;
+      const T = tileAt(cx, cz);
+      const r = hash2(cx, cz);
+      let h = b.h;
+      if (!h) h = area < 500 ? 6 + r * 4 : area < 3000 ? 9 + r * 8 : 13 + r * 10;
+      const ci = area < 500 ? Math.floor(r * 4) : Math.floor(r * palette.length);
+      const out = T.walls[ci];
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], c = pts[(i + 1) % pts.length];
+        const ex = c[0] - a[0], ez = c[1] - a[1];
+        const el = Math.hypot(ex, ez) || 1;
+        let nx = ez / el, nz = -ex / el;
+        const mx = (a[0] + c[0]) / 2, mz = (a[1] + c[1]) / 2;
+        if (pointInPoly(mx + nx * 0.05, mz + nz * 0.05, pts)) { nx = -nx; nz = -nz; }
+        triFacing(out, [a[0], 0, a[1]], [c[0], 0, c[1]], [c[0], h, c[1]], nx, 0, nz);
+        triFacing(out, [a[0], 0, a[1]], [c[0], h, c[1]], [a[0], h, a[1]], nx, 0, nz);
+        if (el > 5) {
+          const edgeAngle = Math.atan2(-ez, ex);   // box length (local x) along the wall edge
+          T.details.box(el * 0.92, 0.42, 0.18, 0xb7ad9c, mx, h + 0.21, mz, edgeAngle);
+          const count = Math.min(7, Math.max(1, Math.floor(el / 5)));
+          const ww = Math.min(2.2, el / count * 0.58) / 2, ux = ex / el, uz = ez / el;
+          for (let j = 0; j < count; j++) {
+            const t = (j + 0.5) / count;
+            const wx = a[0] + ex * t + nx * 0.06, wz = a[1] + ez * t + nz * 0.06;
+            for (let floor = 3; floor < h - 1.5; floor += 3.2) {
+              const y0 = floor - 0.72, y1 = floor + 0.72;
+              const p0 = [wx - ux * ww, y0, wz - uz * ww], p1 = [wx + ux * ww, y0, wz + uz * ww];
+              const p2 = [wx + ux * ww, y1, wz + uz * ww], p3 = [wx - ux * ww, y1, wz - uz * ww];
+              triFacing(T.wins, p0, p1, p2, nx, 0, nz);
+              triFacing(T.wins, p0, p2, p3, nx, 0, nz);
+            }
+          }
+        }
+      }
+      fillPoly(T.roofs, pts, h);
+      this.addSolid({ kind: 'poly', pts, ...bbox(pts) });
+    }
+    const wallMat = triMat({ tex: 'plaster', scale: 0.22, vertexColors: true, roughness: 0.9, boost: 1.5 });
+    const glassMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.2, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+    for (const T of tiles.values()) {
+      const bd = new Builder();
+      T.walls.forEach((w, i) => { if (w.length) bd.tris(w, palette[i]); });
+      if (T.roofs.length) bd.tris(T.roofs, 0x9d9488);
+      bd.parts.push(...T.details.parts);
+      const mesh = bd.mesh(wallMat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+      mesh.geometry.computeBoundingSphere();
+      const c = mesh.geometry.boundingSphere!.center;
+      this.culled.push({ obj: mesh, x: c.x, z: c.z, r: 1500 });
+      if (T.wins.length) {
+        const wm = new Builder().tris(T.wins, 0x7d93a3).mesh(glassMat);
+        this.group.add(wm);
+        this.culled.push({ obj: wm, x: c.x, z: c.z, r: 600 });
+      }
+    }
+  }
+
+  private buildGraph() {
+    const count = new Map<string, number>();
+    const key = (p: P2) => `${p[0]},${p[1]}`;
+    const drive = this.map.roads.filter((r) => r.d);
+    for (const r of drive) {
+      const seen = new Set<string>();
+      r.p.forEach((p, i) => {
+        const k = key(p);
+        if (seen.has(k)) return;
+        seen.add(k);
+        count.set(k, (count.get(k) || 0) + (i === 0 || i === r.p.length - 1 ? 2 : 1));
+      });
+    }
+    const nodeIds = new Map<string, number>();
+    const node = (p: P2) => {
+      const k = key(p);
+      let id = nodeIds.get(k);
+      if (id === undefined) {
+        id = this.nodes.length;
+        nodeIds.set(k, id);
+        this.nodes.push({ id, x: p[0], z: p[1], out: [] });
+      }
+      return id;
+    };
+    for (const r of drive) {
+      let start = 0;
+      for (let i = 1; i < r.p.length; i++) {
+        const split = i === r.p.length - 1 || (count.get(key(r.p[i])) || 0) > 1;
+        if (!split) continue;
+        const pts = r.p.slice(start, i + 1);
+        start = i;
+        const cum = cumulative(pts);
+        const len = cum[cum.length - 1];
+        if (len < 0.5) continue;
+        const e: GEdge = {
+          id: this.edges.length, a: node(pts[0]), b: node(pts[pts.length - 1]), pts, cum, len, w: r.w,
+          oneway: !!r.o, name: r.n, bridge: !!r.b, major: MAJOR.has(r.k),
+        };
+        this.edges.push(e);
+        this.nodes[e.a].out.push({ edge: e, forward: true });
+        if (!e.oneway) this.nodes[e.b].out.push({ edge: e, forward: false });
+      }
+    }
+  }
+
+  private buildTrees(maxTrees: number) {
+    const rnd = mulberry32(77);
+    const spots: P2[] = [];
+    const tryAdd = (x: number, z: number) => {
+      if (spots.length >= maxTrees) return;
+      if (this.onRoad(x, z, 1.8)) return;
+      if (this.solidAt(x, z, 1.5)) return;
+      if (this.zones.some((zz) => Math.hypot(x - zz.x, z - zz.z) < zz.r * 0.8)) return;
+      spots.push([x, z]);
+    };
+    // avenue trees along roads (Lutyens Delhi is famous for them)
+    for (const r of this.map.roads) {
+      if (!r.d || r.b || r.w < 6) continue;
+      const cum = cumulative(r.p);
+      const L = cum[cum.length - 1];
+      const s = { x: 0, z: 0, dx: 1, dz: 0 };
+      const step = r.w >= 12 ? 16 : 20;
+      for (let d = 6; d < L - 6; d += step) {
+        sampleAt(r.p, cum, d, s);
+        const off = r.w / 2 + 4 + rnd() * 2;
+        tryAdd(s.x - s.dz * off, s.z + s.dx * off);
+        tryAdd(s.x + s.dz * off, s.z - s.dx * off);
+      }
+    }
+    // park trees
+    for (const p of this.map.parks) {
+      const b = bbox(p);
+      const area = Math.abs(polyArea(p));
+      const n = Math.min(400, Math.floor(area / 900));
+      for (let i = 0; i < n; i++) {
+        const x = b.minx + rnd() * (b.maxx - b.minx), z = b.minz + rnd() * (b.maxz - b.minz);
+        if (pointInPoly(x, z, p)) tryAdd(x, z);
+      }
+    }
+    const trunkGeo = new THREE.CylinderGeometry(0.22, 0.35, 3.2, 5);
+    trunkGeo.translate(0, 1.6, 0);
+    const crownGeo = new THREE.IcosahedronGeometry(2.6, 0);
+    crownGeo.translate(0, 4.6, 0);
+    // trees are split into 300 m tiles so off-screen tiles are culled (big frame-rate win)
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5e4630, roughness: 0.95 });
+    const crownMat = new THREE.MeshStandardMaterial({ roughness: 0.85, flatShading: true });
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pos = new THREE.Vector3();
+    const greens = [0x4a7530, 0x5a8638, 0x416a2a, 0x648f40, 0x537a33];
+    const col = new THREE.Color();
+    const tiles = new Map<string, [number, number][]>();
+    for (const sp of spots) {
+      const key = `${Math.floor(sp[0] / 300)},${Math.floor(sp[1] / 300)}`;
+      let arr = tiles.get(key); if (!arr) tiles.set(key, arr = []);
+      arr.push(sp);
+    }
+    for (const list of tiles.values()) {
+      const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, list.length);
+      const crowns = new THREE.InstancedMesh(crownGeo, crownMat, list.length);
+      list.forEach(([x, z], i) => {
+        const s = 0.8 + hash2(x, z) * 0.7;
+        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), hash2(z, x) * 6.28);
+        m.compose(pos.set(x, 0, z), q, sc.set(s, s * (0.9 + hash2(x + 1, z) * 0.4), s));
+        trunks.setMatrixAt(i, m);
+        crowns.setMatrixAt(i, m);
+        crowns.setColorAt(i, col.set(greens[Math.floor(hash2(x, z + 3) * greens.length)]));
+        this.addSolid({ kind: 'circle', x, z, r: 0.45 * s });
+      });
+      trunks.computeBoundingSphere(); crowns.computeBoundingSphere();
+      crowns.castShadow = true;
+      this.group.add(trunks, crowns);
+      const c = crowns.boundingSphere!.center;
+      this.culled.push({ obj: trunks, x: c.x, z: c.z, r: 700 }, { obj: crowns, x: c.x, z: c.z, r: 1000 });
+    }
+    this.treeCount = spots.length;
+  }
+  treeCount = 0;
+
+  private buildMinimap() {
+    const { minx, maxx, minz, maxz } = this.bounds;
+    const s = this.mmScale;
+    const W = Math.ceil((maxx - minx) / s) + 40, H = Math.ceil((maxz - minz) / s) + 40;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d')!;
+    const tx = (x: number) => (x - minx) / s + 20, tz = (z: number) => (z - minz) / s + 20;
+    g.fillStyle = '#8f8a66'; g.fillRect(0, 0, W, H);
+    const poly = (pts: P2[], fill: string) => {
+      g.beginPath();
+      pts.forEach((p, i) => (i ? g.lineTo(tx(p[0]), tz(p[1])) : g.moveTo(tx(p[0]), tz(p[1]))));
+      g.closePath(); g.fillStyle = fill; g.fill();
+    };
+    this.map.parks.forEach((p) => poly(p, '#5f8a3c'));
+    this.map.water.forEach((p) => poly(p, '#3f7f9c'));
+    this.map.buildings.forEach((b) => poly(b.p, '#6e675a'));
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    for (const pass of [0, 1]) for (const r of this.map.roads) {
+      g.beginPath();
+      r.p.forEach((p, i) => (i ? g.lineTo(tx(p[0]), tz(p[1])) : g.moveTo(tx(p[0]), tz(p[1]))));
+      g.strokeStyle = pass === 0 ? '#2a2620' : r.d ? (MAJOR.has(r.k) ? '#f5e6c8' : '#ddd5c4') : '#c4b59a';
+      g.lineWidth = Math.max(1, r.w / s) + (pass === 0 ? 1.5 : 0);
+      g.stroke();
+    }
+    for (const z of this.zones) {
+      g.fillStyle = '#ff9933';
+      g.beginPath(); g.arc(tx(z.x), tz(z.z), Math.max(3, z.r / s * 0.5), 0, Math.PI * 2); g.fill();
+    }
+    this.minimap = c;
+    this.mmOrigin = { x: minx - 20 * s, z: minz - 20 * s };
+  }
+  mmOrigin = { x: 0, z: 0 };
+
+  /* ---------------- queries ---------------- */
+
+  private _segs: RoadSeg[] = [];
+  private _solids: Solid[] = [];
+
+  nearestRoad(x: number, z: number, maxDist = 60) {
+    let best: { seg: RoadSeg; dist: number; x: number; z: number; t: number } | null = null;
+    for (const seg of this.roadGrid.query(x, z, maxDist, this._segs)) {
+      const c = closestOnSeg(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+      const d = Math.hypot(x - c.x, z - c.z) - seg.hw;
+      if (d < maxDist && (!best || d < best.dist)) best = { seg, dist: d, x: c.x, z: c.z, t: c.t };
+    }
+    return best;
+  }
+  onRoad(x: number, z: number, margin = 0): boolean {
+    for (const seg of this.roadGrid.query(x, z, 30, this._segs)) {
+      const c = closestOnSeg(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+      if (Math.hypot(x - c.x, z - c.z) < seg.hw + margin) return true;
+    }
+    return false;
+  }
+  placeName(x: number, z: number): string {
+    let best = '', bd = 45;
+    for (const seg of this.roadGrid.query(x, z, 45, this._segs)) {
+      if (!seg.road.n) continue;
+      const c = closestOnSeg(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+      const d = Math.hypot(x - c.x, z - c.z) - seg.hw;
+      if (d < bd) { bd = d; best = seg.road.n; }
+    }
+    for (const zn of this.zones) if (Math.hypot(x - zn.x, z - zn.z) < zn.r + 40) return zn.name;
+    return best;
+  }
+  solidAt(x: number, z: number, r: number): boolean {
+    for (const s of this.solids.query(x, z, r + 1, this._solids)) {
+      if (s.kind === 'circle') { if (Math.hypot(x - s.x, z - s.z) < s.r + r) return true; }
+      else if (x > s.minx - r && x < s.maxx + r && z > s.minz - r && z < s.maxz + r) {
+        if (pointInPoly(x, z, s.pts)) return true;
+        for (let i = 0; i < s.pts.length; i++) {
+          const a = s.pts[i], b = s.pts[(i + 1) % s.pts.length];
+          const c = closestOnSeg(x, z, a[0], a[1], b[0], b[1]);
+          if (Math.hypot(x - c.x, z - c.z) < r) return true;
+        }
+      }
+    }
+    return false;
+  }
+  /** Inside a building footprint (camera collision). */
+  wallAt(x: number, z: number): boolean {
+    for (const s of this.solids.query(x, z, 1, this._solids)) {
+      if (s.kind === 'poly' && x > s.minx && x < s.maxx && z > s.minz && z < s.maxz && pointInPoly(x, z, s.pts)) return true;
+    }
+    return false;
+  }
+  inWater(x: number, z: number): boolean {
+    for (const w of this.waterPolys) if (x > w.minx && x < w.maxx && z > w.minz && z < w.maxz && pointInPoly(x, z, w.pts)) return true;
+    return false;
+  }
+
+  /** Push a circle out of solids. Returns the push normal when it hit something. */
+  resolveCircle(p: { x: number; z: number }, r: number, y = 0): { hit: boolean; nx: number; nz: number } {
+    let hit = false, nx = 0, nz = 0;
+    if (y > 2.5) return { hit, nx, nz }; // up on a flyover deck
+    for (let iter = 0; iter < 2; iter++) {
+      for (const s of this.solids.query(p.x, p.z, r + 2, this._solids)) {
+        if (s.kind === 'circle') {
+          const dx = p.x - s.x, dz = p.z - s.z, d = Math.hypot(dx, dz), min = s.r + r;
+          if (d < min && d > 1e-6) {
+            p.x = s.x + (dx / d) * min; p.z = s.z + (dz / d) * min;
+            hit = true; nx = dx / d; nz = dz / d;
+          }
+          continue;
+        }
+        if (p.x < s.minx - r || p.x > s.maxx + r || p.z < s.minz - r || p.z > s.maxz + r) continue;
+        const inside = pointInPoly(p.x, p.z, s.pts);
+        let bx = 0, bz = 0, bd = Infinity;
+        for (let i = 0; i < s.pts.length; i++) {
+          const a = s.pts[i], b = s.pts[(i + 1) % s.pts.length];
+          const c = closestOnSeg(p.x, p.z, a[0], a[1], b[0], b[1]);
+          const d = Math.hypot(p.x - c.x, p.z - c.z);
+          if (d < bd) { bd = d; bx = c.x; bz = c.z; }
+        }
+        if (!inside && bd >= r) continue;
+        let dx = p.x - bx, dz = p.z - bz;
+        const d = Math.hypot(dx, dz) || 1e-6;
+        dx /= d; dz /= d;
+        if (inside) { dx = -dx; dz = -dz; }
+        p.x = bx + dx * r; p.z = bz + dz * r;
+        hit = true; nx = dx; nz = dz;
+      }
+    }
+    return { hit, nx, nz };
+  }
+
+  /** Ground height: 0, or the flyover deck when the mover was already up there / climbing a ramp. */
+  heightAt(x: number, z: number, prevY: number): number {
+    let out = 0;
+    for (const b of this.bridges) {
+      if (x < b.minx || x > b.maxx || z < b.minz || z > b.maxz) continue;
+      let best = Infinity, bs = 0;
+      for (let i = 1; i < b.pts.length; i++) {
+        const a = b.pts[i - 1], c = b.pts[i];
+        const cc = closestOnSeg(x, z, a[0], a[1], c[0], c[1]);
+        const d = Math.hypot(x - cc.x, z - cc.z);
+        if (d < best) { best = d; bs = b.cum[i - 1] + cc.t * (b.cum[i] - b.cum[i - 1]); }
+      }
+      if (best < b.hw + 0.8) {
+        const y = this.bridgeProfile(b, bs);
+        if (Math.abs(y - prevY) < 1.6 && y > out) out = y;
+      }
+    }
+    return out;
+  }
+
+  /** Random spot on a drivable edge between minD and maxD from (x, z). */
+  randomRoadSpot(x: number, z: number, minD: number, maxD: number, rnd = Math.random, majorBias = 0.5) {
+    for (let tries = 0; tries < 40; tries++) {
+      const e = this.edges[Math.floor(rnd() * this.edges.length)];
+      const mx = (this.nodes[e.a].x + this.nodes[e.b].x) / 2, mz = (this.nodes[e.a].z + this.nodes[e.b].z) / 2;
+      if (Math.abs(mx - x) > maxD + e.len || Math.abs(mz - z) > maxD + e.len) continue;
+      if (!e.major && rnd() < majorBias * 0.5) continue;
+      const s = rnd() * e.len;
+      const p = sampleAt(e.pts, e.cum, s);
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d < minD || d > maxD) continue;
+      const forward = e.oneway ? true : rnd() < 0.5;
+      return { edge: e, s, forward };
+    }
+    return null;
+  }
+}
+
+export function bbox(pts: P2[]) {
+  let minx = Infinity, minz = Infinity, maxx = -Infinity, maxz = -Infinity;
+  for (const p of pts) { minx = Math.min(minx, p[0]); maxx = Math.max(maxx, p[0]); minz = Math.min(minz, p[1]); maxz = Math.max(maxz, p[1]); }
+  return { minx, minz, maxx, maxz };
+}

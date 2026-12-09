@@ -1,0 +1,263 @@
+import * as THREE from 'three';
+import { cumulative, pick, sampleAt, P2 } from './util';
+import type { World, RoadData } from './world';
+import { humanModel, RealHuman } from './models';
+
+const mats = new Map<number, THREE.MeshStandardMaterial>();
+const mat = (c: number) => {
+  let m = mats.get(c);
+  if (!m) mats.set(c, (m = new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 })));
+  return m;
+};
+const G = {
+  leg: new THREE.BoxGeometry(0.17, 0.85, 0.17).translate(0, -0.425, 0),
+  arm: new THREE.BoxGeometry(0.13, 0.62, 0.13).translate(0, -0.31, 0),
+  torso: new THREE.BoxGeometry(0.28, 0.62, 0.44),
+  kurta: new THREE.BoxGeometry(0.3, 0.5, 0.46),
+  skirt: new THREE.CylinderGeometry(0.2, 0.32, 0.9, 7),
+  head: new THREE.SphereGeometry(0.14, 8, 6),
+  hair: new THREE.BoxGeometry(0.26, 0.1, 0.27),
+  bun: new THREE.SphereGeometry(0.08, 6, 4),
+  turban: new THREE.SphereGeometry(0.16, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2),
+};
+const SKIN = [0x8d5a3b, 0xa56b45, 0x7a4b2f, 0xc08860, 0x6b4128];
+const SHIRT = [0xe9e3d3, 0x3b5f8f, 0x8f3b3b, 0xd9c27a, 0x5a7a4a, 0xffffff, 0x2a2a2a, 0x7d5ba6, 0xd98b3a];
+const PANTS = [0x2a2f3a, 0x3d3b36, 0x6b5f4a, 0x1f2430, 0xbfb6a0];
+const SARI = [0xd6336c, 0xe8a317, 0x1f9e89, 0xc0392b, 0x8e44ad, 0x2e86c1, 0xf39c12];
+const TURBAN = [0xff9933, 0x1f3f8a, 0xc0392b, 0xf2c418];
+
+export type Look = 'man' | 'kurta' | 'sari' | 'player';
+
+export class Human {
+  group = new THREE.Group();
+  legL: THREE.Mesh; legR: THREE.Mesh; armL: THREE.Mesh; armR: THREE.Mesh; body = new THREE.Group();
+  phase = Math.random() * 10;
+  real: RealHuman | null = null;
+
+  constructor(look: Look = pick(['man', 'man', 'kurta', 'sari'] as Look[])) {
+    this.real = humanModel(look === 'player');
+    if (this.real) {
+      // realistic rigged model; the box limbs below are unused placeholders
+      this.legL = this.legR = this.armL = this.armR = new THREE.Mesh();
+      this.body.add(this.real.root);
+      this.group.add(this.body);
+      return;
+    }
+    const skin = mat(pick(SKIN));
+    let shirt = mat(pick(SHIRT)), pants = mat(pick(PANTS));
+    if (look === 'player') { shirt = mat(0xff8a1c); pants = mat(0x23324a); }
+    if (look === 'kurta') { const c = pick([0xf2efe6, 0xe9e0c8, 0x9fc5e8, 0xf6d6a8]); shirt = mat(c); pants = mat(0xf2efe6); }
+    const sari = look === 'sari' ? mat(pick(SARI)) : null;
+
+    this.legL = new THREE.Mesh(G.leg, sari ? skin : pants);
+    this.legR = new THREE.Mesh(G.leg, sari ? skin : pants);
+    this.legL.position.set(0, 0.88, 0.1);
+    this.legR.position.set(0, 0.88, -0.1);
+    this.armL = new THREE.Mesh(G.arm, look === 'sari' ? skin : shirt);
+    this.armR = new THREE.Mesh(G.arm, look === 'sari' ? skin : shirt);
+    this.armL.position.set(0, 1.47, 0.29);
+    this.armR.position.set(0, 1.47, -0.29);
+    const torso = new THREE.Mesh(G.torso, sari ?? shirt);
+    torso.position.y = 1.2;
+    const head = new THREE.Mesh(G.head, skin);
+    head.position.y = 1.66;
+    this.body.add(torso, head, this.legL, this.legR, this.armL, this.armR);
+    if (look === 'kurta') { const k = new THREE.Mesh(G.kurta, shirt); k.position.y = 0.72; this.body.add(k); }
+    if (sari) {
+      const sk = new THREE.Mesh(G.skirt, sari); sk.position.y = 0.45; this.body.add(sk);
+      const bun = new THREE.Mesh(G.bun, mat(0x141210)); bun.position.set(-0.13, 1.7, 0); this.body.add(bun);
+    }
+    if (look === 'kurta' && Math.random() < 0.35) {
+      const t = new THREE.Mesh(G.turban, mat(pick(TURBAN))); t.position.y = 1.7; this.body.add(t);
+    } else {
+      const hair = new THREE.Mesh(G.hair, mat(0x141210)); hair.position.y = 1.78; this.body.add(hair);
+    }
+    this.body.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+    this.group.add(this.body);
+  }
+
+  /** Walk cycle; speed in m/s. */
+  animate(dt: number, speed: number) {
+    if (this.real) {
+      const r = this.real;
+      if (!r.mixer || !this.group.visible) return;
+      if (this.dying) { r.mixer.update(dt); return; }
+      // idle <-> walk <-> run blended by ground speed; each cycle plays at a rate matching the speed
+      const move = Math.min(1, speed / 0.45);
+      const runW = r.run ? Math.min(1, Math.max(0, (speed - 2.3) / 1.6)) : 0;
+      const walkW = move * (1 - runW);
+      if (r.walk) { r.walk.setEffectiveWeight(walkW); r.walk.timeScale = Math.max(0.55, Math.min(r.run ? 1.7 : 2.4, speed / r.walkSpeed)); }
+      if (r.run) { r.run.setEffectiveWeight(runW); r.run.timeScale = Math.max(0.7, Math.min(1.45, speed / r.runSpeed)); }
+      if (r.idle) r.idle.setEffectiveWeight(1 - move);
+      else if (r.walk && move < 0.05) { r.walk.setEffectiveWeight(1); r.walk.timeScale = 0; }
+      // lean into turns and forward when running
+      this.body.rotation.x = this.lean;
+      r.mixer.update(dt);
+      return;
+    }
+    this.phase += dt * (2 + speed * 2.6);
+    const a = Math.min(0.9, speed * 0.25) * Math.sin(this.phase);
+    this.legL.rotation.z = a; this.legR.rotation.z = -a;
+    this.armL.rotation.z = -a * 0.8; this.armR.rotation.z = a * 0.8;
+    this.body.position.y = Math.abs(Math.sin(this.phase)) * Math.min(0.06, speed * 0.015);
+  }
+  dying = false;
+  lean = 0;
+  private fallAxis = new THREE.Vector3(0, 0, -1);
+  /** Play the death animation (shot). Returns false if this model has none. */
+  die(): boolean {
+    const r = this.real;
+    if (!r?.death) return false;
+    this.dying = true;
+    for (const a of [r.walk, r.idle, r.run]) a?.setEffectiveWeight(0);
+    r.death.reset().setEffectiveWeight(1).play();
+    return true;
+  }
+  /** Knocked over: tip about the feet towards local direction (lx, lz) with a small bounce. */
+  setFall(lx: number, lz: number) {
+    const l = Math.hypot(lx, lz) || 1;
+    this.fallAxis.set(lz / l, 0, -lx / l);
+  }
+  lieDown(t: number) {
+    const k = Math.min(1, t * 2.6);
+    const ang = (Math.PI / 2) * (k * k * (3 - 2 * k)) + (k >= 1 ? Math.sin(Math.min(1, (t - 0.38) * 4) * Math.PI) * 0.06 * Math.exp(-(t - 0.38) * 4) : 0);
+    this.body.quaternion.setFromAxisAngle(this.fallAxis, ang);
+    this.body.position.y = 0.12 * k;
+  }
+  standUp() {
+    this.body.quaternion.identity(); this.body.position.y = 0; this.dying = false;
+    const r = this.real; if (r?.death) r.death.stop();
+  }
+}
+
+/** Ambient pedestrian walking along a footpath beside a road. */
+export class Ped {
+  human = new Human();
+  x = 0; z = 0; y = 0; h = 0;
+  road!: RoadData; cum!: number[]; s = 0; dir = 1; side = 1; speed = 1.3;
+  down = 0; vx = 0; vz = 0; vy = 0; fleeT = 0; fleeX = 0; fleeZ = 0;
+  dead = false;
+  hp = 100;
+  killed = false;
+
+  spawn(world: World, px: number, pz: number, minD: number, maxD: number, rnd = Math.random): boolean {
+    const roads = world.map.roads;
+    for (let tries = 0; tries < 300; tries++) {
+      const r = roads[Math.floor(rnd() * roads.length)];
+      if (r.b || r.w < 4) continue;
+      const p0 = r.p[Math.floor(rnd() * r.p.length)];
+      const d = Math.hypot(p0[0] - px, p0[1] - pz);
+      if (d < minD - 100 || d > maxD + 100) continue;
+      const cum = cumulative(r.p);
+      const s = rnd() * cum[cum.length - 1];
+      const side = r.d ? (rnd() < 0.5 ? 1 : -1) : 0;
+      const off = r.d ? r.w / 2 + 1.4 + rnd() * 0.8 : (rnd() - 0.5) * r.w * 0.6;
+      const smp = sampleAt(r.p as P2[], cum, s);
+      const x = smp.x - smp.dz * off * (side || 1), z = smp.z + smp.dx * off * (side || 1);
+      const dd = Math.hypot(x - px, z - pz);
+      if (dd < minD || dd > maxD) continue;
+      if (world.solidAt(x, z, 0.4)) continue;
+      this.road = r; this.cum = cum; this.s = s; this.side = side; this.dir = rnd() < 0.5 ? 1 : -1;
+      this.offset = off;
+      this.speed = 1.0 + rnd() * 0.7;
+      this.x = x; this.z = z; this.down = 0; this.dead = false; this.hp = 100; this.killed = false; this.fleeT = 0;
+      this.human.standUp();
+      return true;
+    }
+    return false;
+  }
+  offset = 2;
+
+  /** Knock over (hit by a vehicle). */
+  hit(vx: number, vz: number) {
+    if (this.down > 0) return false;
+    const sp = Math.hypot(vx, vz);
+    this.down = 0.0001;
+    this.vx = vx * 0.75; this.vz = vz * 0.75; this.vy = 1.5 + sp * 0.28;
+    if (sp > 9) { this.killed = true; this.hp = 0; }
+    return true;
+  }
+
+  update(dt: number, world: World) {
+    if (this.down > 0) {
+      this.down += dt;
+      this.x += this.vx * dt; this.z += this.vz * dt; this.y += this.vy * dt;
+      this.vy -= 9.8 * dt;
+      if (this.y <= 0) { this.y = 0; this.vy = 0; this.vx *= 0.8; this.vz *= 0.8; }
+      const p = { x: this.x, z: this.z };
+      world.resolveCircle(p, 0.3);
+      this.x = p.x; this.z = p.z;
+      if (!this.human.dying) {
+        const c = Math.cos(this.h), sn = Math.sin(this.h);
+        if (this.down < 0.02) this.human.setFall(this.vx * c + this.vz * sn, -this.vx * sn + this.vz * c);
+        this.human.lieDown(this.down);
+      } else this.human.animate(dt, 0);
+      if (this.down > (this.killed ? 45 : 9)) this.dead = true;
+      this.sync();
+      return;
+    }
+    let mvx: number, mvz: number, spd = this.speed;
+    if (this.fleeT > 0) {
+      this.fleeT -= dt;
+      mvx = this.fleeX; mvz = this.fleeZ; spd = 4.5;
+      this.x += mvx * spd * dt; this.z += mvz * spd * dt;
+    } else {
+      const L = this.cum[this.cum.length - 1];
+      this.s += this.dir * spd * dt;
+      if (this.s > L || this.s < 0) { this.dir *= -1; this.s = Math.max(0, Math.min(L, this.s)); }
+      const smp = sampleAt(this.road.p as P2[], this.cum, this.s);
+      const sd = this.side || 1;
+      const tx = smp.x - smp.dz * this.offset * sd, tz = smp.z + smp.dx * this.offset * sd;
+      mvx = tx - this.x; mvz = tz - this.z;
+      const l = Math.hypot(mvx, mvz) || 1;
+      const step = Math.min(l, spd * dt * 1.6);
+      this.x += (mvx / l) * step; this.z += (mvz / l) * step;
+      mvx /= l; mvz /= l;
+    }
+    const p = { x: this.x, z: this.z };
+    if (world.resolveCircle(p, 0.3).hit && this.fleeT <= 0) { this.dir *= -1; }
+    this.x = p.x; this.z = p.z;
+    const th = Math.atan2(mvz, mvx);
+    let d = th - this.h;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    this.h += d * Math.min(1, dt * 8);
+    this.human.animate(dt, spd);
+    this.sync();
+  }
+
+  /** Shot or blast. Returns true when this kills them. */
+  damage(dmg: number, dx: number, dz: number, push = 1.5): boolean {
+    if (this.killed) return false;
+    this.hp -= dmg;
+    if (this.hp > 0) { this.panic(this.x - dx, this.z - dz); return false; }
+    this.killed = true;
+    if (this.down > 0) return true;
+    this.down = 0.0001;
+    this.vx = dx * push; this.vz = dz * push; this.vy = push > 4 ? 4 : 0;
+    if (push <= 4) { this.vx *= 0.25; this.vz *= 0.25; this.human.die(); }   // shot: crumple with the death animation
+    return true;
+  }
+
+  /** Run away from a danger point for several seconds. */
+  panic(fromX: number, fromZ: number) {
+    if (this.down > 0) return;
+    let dx = this.x - fromX, dz = this.z - fromZ; const l = Math.hypot(dx, dz) || 1;
+    dx /= l; dz /= l;
+    const a = (Math.random() - 0.5) * 0.8, c = Math.cos(a), s = Math.sin(a);
+    this.fleeX = dx * c - dz * s; this.fleeZ = dx * s + dz * c; this.fleeT = 5 + Math.random() * 5;
+  }
+
+  flee(fromX: number, fromZ: number, dirX: number, dirZ: number) {
+    if (this.down > 0 || this.fleeT > 0) return;
+    // step sideways, away from the vehicle's path
+    let sx = -dirZ, sz = dirX;
+    if ((this.x - fromX) * sx + (this.z - fromZ) * sz < 0) { sx = -sx; sz = -sz; }
+    this.fleeX = sx; this.fleeZ = sz; this.fleeT = 0.9;
+  }
+
+  sync() {
+    this.human.group.position.set(this.x, this.y, this.z);
+    this.human.group.rotation.y = -this.h;
+  }
+}
