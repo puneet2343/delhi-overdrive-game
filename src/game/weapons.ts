@@ -79,6 +79,8 @@ export interface Ctx {
   onKill(kind: 'ped' | 'cop' | 'vehicle', x: number, z: number): void;
   onShot(x: number, z: number): void;
   hurtPlayer(dmg: number, fromX: number, fromZ: number): void;
+  /** a bullet / blast reached the person inside a vehicle */
+  hitOccupant(v: Vehicle, dmg: number, head: boolean, x: number, y: number, z: number, dx: number, dz: number): void;
   player: { x: number; y: number; z: number; vehicle: Vehicle | null };
 }
 
@@ -326,6 +328,13 @@ export class Arsenal {
       // bullet holes in the paint, cracked then smashed windows
       const bh = hit.veh.bulletHit(ray.origin, dir);
       if (bh === 'glass' || bh === 'smash') { fx.glass(hp.x, hp.y, hp.z, bh === 'smash' ? 2 : 0.6); this.ctx.sound.tink(bh === 'smash' ? 1 : 0.6); }
+      // ...and on through the window or the door into whoever is driving
+      const occ = hit.veh.occupantHit(ray.origin, dir);
+      const pen = bh === 'body' ? (id === 'sniper' ? 1 : id === 'ak' ? 0.75 : 0.45) : 1;   // glass / open side: always
+      if (occ && occ.t < hit.dist + 3.2 && Math.random() < pen) {
+        const op = ray.origin.clone().addScaledVector(dir, occ.t);
+        this.ctx.hitOccupant(hit.veh, d.dmg, occ.head, op.x, op.y, op.z, hx / hl, hz / hl);
+      }
     } else if (hit.dist < d.range) fx.impact(hp.x, hp.y, hp.z);
   }
 
@@ -506,6 +515,7 @@ export class Arsenal {
         this.damageVehicle(v, 260 * (1 - d / R) + 30);
         // blast throws it: up, away from the centre, spinning (lighter vehicles fly further)
         const k = (1 - d / R) * size / Math.sqrt(v.mass), dx = (v.x - x) / (d || 1), dz = (v.z - z) / (d || 1);
+        if (d < R * 0.75) c.hitOccupant(v, 300 * (1 - d / R) + 40, false, v.x, v.y + 1, v.z, dx, dz);
         if (v.ai) { v.ai = null; if (v.driver === 'ai') v.driver = null; }
         if (d < R * 0.7) for (let k = 0; k < 2; k++) v.puncture(v.x + (Math.random() - 0.5) * 6, v.z + (Math.random() - 0.5) * 6);
         if (d < R * 0.8) { v.smashGlass(); c.effects.glass(v.x, v.y + 1.2, v.z, 1.5); }

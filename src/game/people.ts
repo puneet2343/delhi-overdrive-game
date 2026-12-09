@@ -158,6 +158,54 @@ export class Human {
   }
 }
 
+/* ---- walkable roads by 40 m cell: nearest footpath and junction look-ups stay cheap ---- */
+const CELL = 40;
+const ROAD_GRID = new WeakMap<object, Map<string, RoadData[]>>();
+function roadGrid(world: World): Map<string, RoadData[]> {
+  let g = ROAD_GRID.get(world.map);
+  if (g) return g;
+  g = new Map();
+  for (const r of world.map.roads) {
+    if (r.b || r.w < 3) continue;
+    const seen = new Set<string>();
+    for (let i = 0; i < r.p.length; i++) {
+      const a = r.p[i], b = r.p[i + 1] ?? a, n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 15));
+      for (let k = 0; k <= n; k++) {
+        const key = `${Math.floor((a[0] + (b[0] - a[0]) * k / n) / CELL)},${Math.floor((a[1] + (b[1] - a[1]) * k / n) / CELL)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        let arr = g.get(key);
+        if (!arr) g.set(key, (arr = []));
+        arr.push(r);
+      }
+    }
+  }
+  ROAD_GRID.set(world.map, g);
+  return g;
+}
+function roadsNear(world: World, x: number, z: number): RoadData[] {
+  const g = roadGrid(world), cx = Math.floor(x / CELL), cz = Math.floor(z / CELL), out = new Set<RoadData>();
+  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const r of g.get(`${cx + i},${cz + j}`) ?? []) out.add(r);
+  return [...out];
+}
+/** Closest point on a walkable road: the road, distance along it, and how far away it is. */
+function nearestPath(world: World, x: number, z: number, wide = false): { road: RoadData; s: number; d: number } | null {
+  let best = Infinity, br: RoadData | null = null, bs = 0;
+  for (const r of wide ? world.map.roads : roadsNear(world, x, z)) {
+    if (r.b || r.w < 3) continue;
+    let acc = 0;
+    for (let i = 1; i < r.p.length; i++) {
+      const a = r.p[i - 1], b = r.p[i], dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz) || 1;
+      const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (L * L)));
+      const d = Math.hypot(a[0] + dx * t - x, a[1] + dz * t - z);
+      if (d < best) { best = d; br = r; bs = acc + t * L; }
+      acc += L;
+    }
+  }
+  if (!br && !wide) return nearestPath(world, x, z, true);
+  return br ? { road: br, s: bs, d: best } : null;
+}
+
 /** Ambient pedestrian walking along a footpath beside a road. */
 export class Ped {
   human = new Human();
@@ -180,6 +228,12 @@ export class Ped {
   target: { x: number; z: number } | null = null;
   role: RoleId = 'office';
   name = '';
+  /** running off along the footpath, away from danger (s) */
+  runT = 0; private dangerX = 0; private dangerZ = 0;
+  /** off the footpath (fled, fought, held up): find the nearest one again once calm */
+  away = false;
+  /** walking round an obstacle (s) / side-stepping in a gunfight (s) / closing in to get a clear shot (s) */
+  detourT = 0; private detourSign = 1; strafeT = 0; private strafeSign = 1; private strafeOn = false; pushIn = 0;
   get roleLabel() { return this.cop ? 'Delhi Police officer' : ROLES[this.role].label; }
   get maxHp() { return this.cop ? 150 : ROLES[this.role].hp; }
   /** Give this person a name and a job (sets speed, habits, courage, weapon, health). */
@@ -199,11 +253,12 @@ export class Ped {
     if (this.down > 0 || this.reactCool > 0 || this.angryT > 0) return;
     this.reactCool = 6;
     if (this.armed || (this.brave && Math.random() < 0.5)) { this.angryT = 14; this.fleeT = 0; return; }
-    this.surrenderT = 2.5 + Math.random() * 2.5; this.fleeT = 0;
+    this.surrenderT = 2.5 + Math.random() * 2.5; this.fleeT = 0; this.runT = 0;
     this.fleeX = fromX; this.fleeZ = fromZ;   // remembered, to face and then run from
   }
 
   spawn(world: World, px: number, pz: number, minD: number, maxD: number, rnd = Math.random): boolean {
+    roadGrid(world);   // built once, during loading
     const roads = world.map.roads;
     for (let tries = 0; tries < 300; tries++) {
       const r = roads[Math.floor(rnd() * roads.length)];
@@ -234,20 +289,8 @@ export class Ped {
 
   /** Put this person at (x, z) (a driver climbing out, police leaving their car), walking the nearest footpath. */
   placeAt(world: World, x: number, z: number): boolean {
-    let best = 120, br: RoadData | null = null, bs = 0;
-    for (const r of world.map.roads) {
-      if (r.b || r.w < 4) continue;
-      const p0 = r.p[0];
-      if (Math.abs(p0[0] - x) > 3000 || Math.abs(p0[1] - z) > 3000) continue;
-      let acc = 0;
-      for (let i = 1; i < r.p.length; i++) {
-        const a = r.p[i - 1], b = r.p[i], dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz) || 1;
-        const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (L * L)));
-        const d = Math.hypot(a[0] + dx * t - x, a[1] + dz * t - z);
-        if (d < best) { best = d; br = r; bs = acc + t * L; }
-        acc += L;
-      }
-    }
+    const n = nearestPath(world, x, z);
+    const br = n && n.d < 120 ? n.road : null, bs = n?.s ?? 0;
     if (!br) return false;
     this.road = br; this.cum = cumulative(br.p); this.s = bs;
     this.side = br.d ? (Math.random() < 0.5 ? 1 : -1) : 0;
@@ -256,6 +299,48 @@ export class Ped {
     this.x = x; this.z = z; this.down = 0; this.dead = false; this.killed = false; this.fleeT = 0;
     this.human.standUp();
     this.assignRole();
+    return true;
+  }
+
+  /** Back onto the nearest footpath, on the side of the road we are standing on. */
+  rejoin(world: World) {
+    const n = nearestPath(world, this.x, this.z);
+    if (!n) return;
+    const r = n.road;
+    this.road = r; this.cum = cumulative(r.p as P2[]); this.s = n.s;
+    const smp = sampleAt(r.p as P2[], this.cum, n.s);
+    const cross = (this.x - smp.x) * -smp.dz + (this.z - smp.z) * smp.dx;
+    this.side = r.d ? (cross >= 0 ? 1 : -1) : 0;
+    this.offset = r.d ? r.w / 2 + 1.4 + Math.random() * 0.8 : Math.max(-r.w * 0.3, Math.min(r.w * 0.3, cross));
+    if (this.runT > 0) this.dir = (this.x - this.dangerX) * smp.dx + (this.z - this.dangerZ) * smp.dz >= 0 ? 1 : -1;
+  }
+  /** End of this road: carry on into a connected one (mostly straight on, sometimes turning; away from danger when running). */
+  private nextRoad(world: World, atEnd: boolean): boolean {
+    const r = this.road, n = r.p.length;
+    if (n < 2) return false;
+    const P = atEnd ? r.p[n - 1] : r.p[0], Q = atEnd ? r.p[n - 2] : r.p[1];
+    let tx = P[0] - Q[0], tz = P[1] - Q[1];
+    const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+    let best = -Infinity, pick2: { r: RoadData; start: boolean } | null = null;
+    for (const r2 of roadsNear(world, P[0], P[1])) {
+      if (r2 === r || r2.p.length < 2) continue;
+      for (const start of [true, false]) {
+        const E = start ? r2.p[0] : r2.p[r2.p.length - 1], F = start ? r2.p[1] : r2.p[r2.p.length - 2];
+        if (Math.hypot(E[0] - P[0], E[1] - P[1]) > 4) continue;
+        let dx = F[0] - E[0], dz = F[1] - E[1];
+        const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+        let sc = dx * tx + dz * tz + Math.random() * 0.9;
+        if (this.runT > 0) sc += 2 * (dx * (P[0] - this.dangerX) + dz * (P[1] - this.dangerZ)) / (Math.hypot(P[0] - this.dangerX, P[1] - this.dangerZ) || 1);
+        if (sc > best) { best = sc; pick2 = { r: r2, start }; }
+      }
+    }
+    if (!pick2) return false;
+    const r2 = pick2.r, physSide = (this.side || (Math.random() < 0.5 ? 1 : -1)) * this.dir;
+    this.road = r2; this.cum = cumulative(r2.p as P2[]);
+    this.dir = pick2.start ? 1 : -1;
+    this.s = pick2.start ? 0 : this.cum[this.cum.length - 1];
+    this.side = r2.d ? physSide * this.dir : 0;
+    this.offset = r2.d ? r2.w / 2 + 1.4 + Math.random() * 0.8 : (Math.random() - 0.5) * r2.w * 0.5;
     return true;
   }
 
@@ -304,25 +389,42 @@ export class Ped {
       this.curSpd += (0 - this.curSpd) * Math.min(1, dt * 8);
       mvx = this.fleeX - this.x; mvz = this.fleeZ - this.z;
       if (this.surrenderT <= 0) this.panic(this.fleeX, this.fleeZ);
-    } else if (this.angryT > 0 && this.target) {   // charging at the player
-      this.angryT -= dt;
-      mvx = this.target.x - this.x; mvz = this.target.z - this.z;
-      const l = Math.hypot(mvx, mvz) || 1;
-      const want = l > this.keepDist ? (l > this.keepDist + 4 ? 4.6 : 2.2) : 0;
+      this.away = true;
+    } else if (this.angryT > 0 && this.target) {   // going for the player
+      this.angryT -= dt; this.away = true; this.runT = 0;
+      let dx = this.target.x - this.x, dz = this.target.z - this.z;
+      const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+      this.pushIn -= dt;
+      const kd = this.pushIn > 0 ? Math.min(this.keepDist, 3) : this.keepDist;   // no clear shot: close in
+      let want = l > kd ? (l > kd + 4 ? 4.6 : 2.2) : 0, mx = dx, mz = dz;
+      // armed and in range: side-step now and then instead of standing like a post
+      if (this.armed && l < kd + 3) {
+        this.strafeT -= dt;
+        if (this.strafeT <= 0) { this.strafeT = 1 + Math.random() * 2; this.strafeSign = Math.random() < 0.5 ? 1 : -1; this.strafeOn = Math.random() < 0.65; }
+        if (this.strafeOn) { mx = -dz * this.strafeSign; mz = dx * this.strafeSign; want = 1.1; }
+      }
+      if (this.detourT > 0) { const k = this.detourSign, ox = mx; mx = mx * 0.25 - mz * k; mz = mz * 0.25 + ox * k; const ml = Math.hypot(mx, mz) || 1; mx /= ml; mz /= ml; want = Math.max(want, 2); }
       this.curSpd += (want - this.curSpd) * Math.min(1, dt * 6);
-      this.x += (mvx / l) * this.curSpd * dt; this.z += (mvz / l) * this.curSpd * dt;
+      this.x += mx * this.curSpd * dt; this.z += mz * this.curSpd * dt;
+      // face the target, turned a little towards where the feet are going
+      mvx = dx + (mx - dx) * 0.35; mvz = dz + (mz - dz) * 0.35;
       if (l > (this.cop ? 120 : 60)) this.angryT = 0;
-    } else if (this.fleeT > 0) {
-      this.fleeT -= dt;
+    } else if (this.fleeT > 0) {   // sprinting straight away (dodging a car, scattering from close danger)
+      this.fleeT -= dt; this.away = true;
       mvx = this.fleeX; mvz = this.fleeZ; spd = 4.5;
+      if (this.detourT > 0) { const k = this.detourSign, ox = mvx; mvx = mvx * 0.3 - mvz * k; mvz = mvz * 0.3 + ox * k; const ml = Math.hypot(mvx, mvz) || 1; mvx /= ml; mvz /= ml; }
       this.curSpd += (spd - this.curSpd) * Math.min(1, dt * 5);
       this.x += mvx * this.curSpd * dt; this.z += mvz * this.curSpd * dt;
       this.pauseT = 0;
     } else {
+      if (this.away) { this.away = false; this.rejoin(world); }
+      const running = this.runT > 0;
+      if (running) { this.runT -= dt; this.pauseT = 0; this.chatWith = null; }
       const L = this.cum[this.cum.length - 1];
-      // stop now and then (look around, wait, chat), then walk on
-      let target = this.speed;
-      if (this.pauseT > 0) { this.pauseT -= dt; target = 0; }
+      // stop now and then (look around, wait, chat), then walk on; scared: run along the footpath
+      let target = running ? 4.6 : this.speed;
+      if (running) { /* no stopping */ }
+      else if (this.pauseT > 0) { this.pauseT -= dt; target = 0; }
       else if ((this.nextPause -= dt) < 0) {
         const pm = ROLES[this.role].pause;
         this.pauseT = (2 + Math.random() * 6) * (this.role === 'vendor' ? 5 : this.role === 'tourist' ? 1.6 : 1);
@@ -331,11 +433,15 @@ export class Ped {
       if (this.hp < this.maxHp * 0.55) target *= 0.55;   // wounded: limping
       // a sharp change of direction is made slowly, nearly on the spot
       const turnErr = Math.abs(this.turnErr);
-      target *= turnErr > 1.2 ? 0.12 : turnErr > 0.5 ? 0.55 : 1;
-      this.curSpd += (target - this.curSpd) * Math.min(1, dt * (target < this.curSpd ? 4 : 2.2));
+      target *= turnErr > 1.2 ? (running ? 0.5 : 0.12) : turnErr > 0.5 ? (running ? 0.8 : 0.55) : 1;
+      this.curSpd += (target - this.curSpd) * Math.min(1, dt * (target < this.curSpd ? 4 : running ? 4 : 2.2));
       spd = this.curSpd;
       this.s += this.dir * spd * dt;
-      if (this.s > L || this.s < 0) { this.dir *= -1; this.s = Math.max(0, Math.min(L, this.s)); }
+      if (this.s > L || this.s < 0) {
+        const atEnd = this.s > L;
+        this.s = Math.max(0, Math.min(L, this.s));
+        if (!this.nextRoad(world, atEnd)) this.dir *= -1;   // dead end: turn round
+      }
       const smp = sampleAt(this.road.p as P2[], this.cum, this.s);
       const sd = this.side || 1;
       const tx = smp.x - smp.dz * this.offset * sd, tz = smp.z + smp.dx * this.offset * sd;
@@ -349,8 +455,11 @@ export class Ped {
       if (this.pauseT > 0 && this.chatWith) { mvx = this.chatWith.x - this.x; mvz = this.chatWith.z - this.z; }
     }
     const p = { x: this.x, z: this.z };
-    if (world.resolveCircle(p, 0.3).hit && this.fleeT <= 0 && this.angryT <= 0 && this.blockT <= 0) { this.dir *= -1; this.blockT = 1.5; }
-    this.blockT -= dt;
+    if (world.resolveCircle(p, 0.3).hit) {
+      if (this.fleeT > 0 || this.angryT > 0) { if (this.detourT <= 0) this.detourSign = Math.random() < 0.5 ? 1 : -1; this.detourT = 0.8; }   // round the wall
+      else if (this.blockT <= 0) { this.dir *= -1; this.blockT = 1.5; }
+    }
+    this.blockT -= dt; this.detourT -= dt;
     this.x = p.x; this.z = p.z;
     const th = Math.atan2(mvz, mvx);
     let d = th - this.h;
@@ -358,7 +467,7 @@ export class Ped {
     while (d < -Math.PI) d += Math.PI * 2;
     this.turnErr = d;
     // human turn speed: quick for small corrections, ~3 rad/s when turning round
-    const maxTurn = (this.fleeT > 0 || this.angryT > 0 || this.surrenderT > 0 ? 7 : 3.2) * dt;
+    const maxTurn = (this.fleeT > 0 || this.angryT > 0 || this.surrenderT > 0 || this.runT > 0 ? 7 : 3.2) * dt;
     this.h += Math.max(-maxTurn, Math.min(maxTurn, d * Math.min(1, dt * 6)));
     this.human.animate(dt, this.fleeT > 0 ? this.curSpd : this.curSpd);
     this.sync();
@@ -382,15 +491,27 @@ export class Ped {
     return true;
   }
 
-  /** Run away from a danger point for several seconds. */
+  /** Run away from a danger point for several seconds: along the footpath, or straight away when it is close. */
   panic(fromX: number, fromZ: number) {
     if (this.down > 0 || this.angryT > 0) return;
     this.surrenderT = 0;
-    if (this.armed && Math.hypot(this.x - fromX, this.z - fromZ) < 30) { this.angryT = 14; this.fleeT = 0; return; }   // armed: fights back
-    let dx = this.x - fromX, dz = this.z - fromZ; const l = Math.hypot(dx, dz) || 1;
-    dx /= l; dz /= l;
-    const a = (Math.random() - 0.5) * 0.8, c = Math.cos(a), s = Math.sin(a);
-    this.fleeX = dx * c - dz * s; this.fleeZ = dx * s + dz * c; this.fleeT = 5 + Math.random() * 5;
+    if (this.armed && Math.hypot(this.x - fromX, this.z - fromZ) < 30) { this.angryT = 14; this.fleeT = 0; this.runT = 0; return; }   // armed: fights back
+    this.dangerX = fromX; this.dangerZ = fromZ;
+    const dist = Math.hypot(this.x - fromX, this.z - fromZ);
+    if (dist < 7 || Math.random() < 0.2 || !this.road) {
+      let dx = this.x - fromX, dz = this.z - fromZ; const l = dist || 1;
+      dx /= l; dz /= l;
+      const a = (Math.random() - 0.5) * 0.8, c = Math.cos(a), s = Math.sin(a);
+      this.fleeX = dx * c - dz * s; this.fleeZ = dx * s + dz * c; this.fleeT = dist < 7 ? 1.5 + Math.random() * 2 : 4 + Math.random() * 4;
+      this.runT = 6 + Math.random() * 6;   // then keep running along the footpath
+      return;
+    }
+    if (this.fleeT > 0) return;
+    if (!this.away) {
+      const smp = sampleAt(this.road.p as P2[], this.cum, this.s);
+      this.dir = (this.x - fromX) * smp.dx + (this.z - fromZ) * smp.dz >= 0 ? 1 : -1;
+    }
+    this.runT = 7 + Math.random() * 7; this.pauseT = 0; this.chatWith = null;
   }
 
   flee(fromX: number, fromZ: number, dirX: number, dirZ: number) {

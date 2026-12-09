@@ -188,6 +188,8 @@ export class Police {
   /** Seconds until the police turn up (someone has to call them first). Longer early in the game. */
   respondT = 0;
   playTime = 0;
+  /** time the police have been out looking (s) */
+  huntT = 0;
   addStar(n = 1) {
     const was = this.stars;
     this.stars = Math.min(5, this.stars + n);
@@ -195,6 +197,7 @@ export class Police {
     if (was === 0 && this.stars > 0) {
       const base = this.playTime < 240 ? 45 : 28;   // first minutes: let people enjoy the city
       this.respondT = base / Math.sqrt(this.stars);
+      this.huntT = 0;
     } else this.respondT = Math.min(this.respondT, 12 / this.stars);
   }
 
@@ -266,8 +269,9 @@ export class Police {
       }
     }
     this.chasers = this.chasers.filter((v) => !v.dead && v.driver === 'police');
-    if (this.respondT <= 0 && this.chasers.length < want && Math.random() < dt * 0.35) {
-      const v = this.traffic.spawnOne(px, pz, 140, 260, 'police');
+    if (this.respondT <= 0) this.huntT += dt;
+    if (this.respondT <= 0 && this.chasers.length < want && Math.random() < dt * (this.chasers.length ? 0.35 : 1.5)) {
+      const v = this.traffic.spawnOne(px, pz, this.chasers.length ? 140 : 110, this.chasers.length ? 260 : 300, 'police');
       if (v) { v.setDriver('police'); v.ai = null; this.chasers.push(v); }
     }
     this.pathTimer -= dt;
@@ -286,8 +290,8 @@ export class Police {
       this.bustT += dt;
       if (this.bustT > 3.5) { this.bustT = 0; return 'busted'; }
     } else this.bustT = Math.max(0, this.bustT - dt);
-    // evade when no cop is close
-    if (closest > 150 && (this.respondT <= 0 || this.stars <= 1)) {
+    // evade when no cop is close (once they have had time to get here)
+    if (closest > 150 && ((this.respondT <= 0 && this.huntT > 25) || (this.respondT > 0 && this.stars <= 1))) {
       this.evadeT += dt;
       if (this.evadeT > (this.respondT > 0 ? 14 : 8 + this.stars * 2)) { this.evadeT = 0; this.clear(); return 'evaded'; }
     } else this.evadeT = 0;
@@ -314,7 +318,11 @@ export class Police {
       const vsp = Math.hypot(v.vx, v.vz), sd = 13 + (vsp * vsp) / (2 * v.spec.brake * 0.8);   // stopping distance
       if (!ram && d < sd) { throttle = 0; brake = 1; }
       else if (!ram && d < sd + 17) throttle = (d - sd) / 17;
-      else if (Math.abs(diff) > 1.6 && v.speed > 12) { throttle = 0; brake = 0.6; }
+      else {
+        // slow for the turn ahead: tight turns at walking pace, gentle bends at speed (tyres have limits now)
+        const turnSp = 8 + 36 * Math.max(0, 1 - Math.abs(diff) / 1.1);
+        if (v.speed > turnSp + 2) { throttle = 0; brake = Math.min(1, (v.speed - turnSp) / 8); }
+      }
       // unstick: reverse for a moment
       if (Math.abs(v.speed) < 1 && d > 10) v.stuckT += dt; else v.stuckT = 0;
       if (v.stuckT > 1.4) { v.reverseT = 1.1; v.stuckT = 0; }

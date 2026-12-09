@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Builder, clamp, pick } from './util';
+import { Builder, clamp, pick, angleDiff } from './util';
 import type { World, GRef } from './world';
 import { vehicleModel, seatedHuman, SeatKind } from './models';
 
@@ -8,16 +8,21 @@ export type VType = 'auto' | 'erick' | 'car' | 'bike' | 'bus' | 'truck' | 'polic
 export interface Spec {
   name: string; maxSpeed: number; accel: number; brake: number; steer: number; wheelbase: number;
   radius: number; halfLen: number; mass: number; camDist: number; camHeight: number;
+  /** tyre grip (1 = good road tyre on dry tarmac), share of the weight on the front axle,
+   *  centre-of-gravity height / wheelbase (weight transfer), driven wheels, stability control strength */
+  mu: number; front: number; cgh: number; drv: 'f' | 'r' | 'a'; esc: number;
 }
+/* Real-world-ish numbers: accel = launch acceleration (m/s^2), brake = full braking (m/s^2, never more
+   than the tyres can give), maxSpeed in m/s (x3.6 = km/h). */
 export const SPECS: Record<VType, Spec> = {
-  auto:   { name: 'Auto Rickshaw', maxSpeed: 17, accel: 4.2, brake: 9, steer: 0.62, wheelbase: 1.9, radius: 0.9, halfLen: 1.35, mass: 1, camDist: 6.5, camHeight: 2.8 },
-  erick:  { name: 'E-Rickshaw', maxSpeed: 11, accel: 3, brake: 8, steer: 0.6, wheelbase: 1.9, radius: 0.85, halfLen: 1.4, mass: 1, camDist: 6.5, camHeight: 2.8 },
-  car:    { name: 'Hatchback', maxSpeed: 38, accel: 7.5, brake: 14, steer: 0.55, wheelbase: 2.4, radius: 1.0, halfLen: 1.85, mass: 1.5, camDist: 7.5, camHeight: 2.9 },
-  bike:   { name: 'Motorbike', maxSpeed: 34, accel: 9, brake: 13, steer: 0.6, wheelbase: 1.3, radius: 0.55, halfLen: 1.0, mass: 0.6, camDist: 5.5, camHeight: 2.4 },
-  bus:    { name: 'City Bus', maxSpeed: 22, accel: 3, brake: 8, steer: 0.5, wheelbase: 6, radius: 1.45, halfLen: 5.6, mass: 6, camDist: 15, camHeight: 5.5 },
-  truck:  { name: 'Goods Truck', maxSpeed: 24, accel: 3.4, brake: 8, steer: 0.5, wheelbase: 4.2, radius: 1.3, halfLen: 3.6, mass: 4, camDist: 12, camHeight: 4.8 },
-  sport:  { name: 'Supercar', maxSpeed: 78, accel: 15, brake: 20, steer: 0.5, wheelbase: 2.7, radius: 1.0, halfLen: 2.2, mass: 1.6, camDist: 7.2, camHeight: 2.5 },
-  police: { name: 'Police Car', maxSpeed: 42, accel: 9, brake: 15, steer: 0.56, wheelbase: 2.5, radius: 1.0, halfLen: 2.0, mass: 1.6, camDist: 7.5, camHeight: 2.9 },
+  auto:   { name: 'Auto Rickshaw', maxSpeed: 16, accel: 2.8, brake: 6.5, steer: 0.62, wheelbase: 1.9, radius: 0.9, halfLen: 1.35, mass: 1, camDist: 6.5, camHeight: 2.8, mu: 0.8, front: 0.38, cgh: 0.3, drv: 'r', esc: 3 },
+  erick:  { name: 'E-Rickshaw', maxSpeed: 9.5, accel: 1.9, brake: 5.5, steer: 0.6, wheelbase: 1.9, radius: 0.85, halfLen: 1.4, mass: 1, camDist: 6.5, camHeight: 2.8, mu: 0.75, front: 0.45, cgh: 0.32, drv: 'r', esc: 3 },
+  car:    { name: 'Hatchback', maxSpeed: 44, accel: 4.6, brake: 9, steer: 0.58, wheelbase: 2.4, radius: 1.0, halfLen: 1.85, mass: 1.5, camDist: 7.5, camHeight: 2.9, mu: 0.95, front: 0.6, cgh: 0.22, drv: 'f', esc: 4 },
+  bike:   { name: 'Motorbike', maxSpeed: 38, accel: 6, brake: 8.5, steer: 0.55, wheelbase: 1.3, radius: 0.55, halfLen: 1.0, mass: 0.6, camDist: 5.5, camHeight: 2.4, mu: 1.0, front: 0.48, cgh: 0.3, drv: 'r', esc: 10 },
+  bus:    { name: 'City Bus', maxSpeed: 22, accel: 1.4, brake: 5, steer: 0.55, wheelbase: 6, radius: 1.45, halfLen: 5.6, mass: 6, camDist: 15, camHeight: 5.5, mu: 0.8, front: 0.38, cgh: 0.22, drv: 'r', esc: 6 },
+  truck:  { name: 'Goods Truck', maxSpeed: 25, accel: 1.6, brake: 5.5, steer: 0.55, wheelbase: 4.2, radius: 1.3, halfLen: 3.6, mass: 4, camDist: 12, camHeight: 4.8, mu: 0.8, front: 0.45, cgh: 0.3, drv: 'r', esc: 6 },
+  sport:  { name: 'Supercar', maxSpeed: 84, accel: 9, brake: 10.8, steer: 0.52, wheelbase: 2.7, radius: 1.0, halfLen: 2.2, mass: 1.6, camDist: 7.2, camHeight: 2.5, mu: 1.15, front: 0.43, cgh: 0.16, drv: 'r', esc: 2 },
+  police: { name: 'Police Car', maxSpeed: 50, accel: 5.5, brake: 9.2, steer: 0.56, wheelbase: 2.5, radius: 1.0, halfLen: 2.0, mass: 1.6, camDist: 7.5, camHeight: 2.9, mu: 1.0, front: 0.55, cgh: 0.26, drv: 'a', esc: 5 },
 };
 
 const TYRE = 0x1d1c1b, GLASS = 0x2f4250, CHROME = 0xb9bcbf, SKIN = [0x8d5a3b, 0xa56b45, 0x7a4b2f, 0xc08860];
@@ -150,6 +155,25 @@ function riderModel(type: VType): THREE.Mesh {
 
 /* ---- damage you can see: bullet holes, cracked / smashed glass, dents ---- */
 const holeGeo = new THREE.CircleGeometry(0.03, 10);
+/** blood sprayed on the glass / door inside when the driver is shot */
+const splatGeo = new THREE.PlaneGeometry(0.45, 0.45);
+let splatMat: THREE.MeshStandardMaterial | null = null;
+function bloodMat(): THREE.MeshStandardMaterial {
+  if (splatMat) return splatMat;
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  const blob = (x: number, y: number, r: number, a: number) => {
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, `rgba(95,6,8,${a})`); gr.addColorStop(0.7, `rgba(120,10,12,${a * 0.85})`); gr.addColorStop(1, 'rgba(120,10,12,0)');
+    g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+  };
+  blob(64, 64, 26, 0.95);
+  for (let i = 0; i < 26; i++) { const a = Math.random() * Math.PI * 2, d = 18 + Math.random() * 40; blob(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, 2 + Math.random() * 7, 0.9); }
+  for (let i = 0; i < 7; i++) { const x = 40 + Math.random() * 48; g.fillStyle = 'rgba(100,8,10,0.8)'; g.fillRect(x, 64, 2 + Math.random() * 2, 20 + Math.random() * 40); }   // runs
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  splatMat = new THREE.MeshStandardMaterial({ map: t, transparent: true, depthWrite: false, roughness: 0.35, polygonOffset: true, polygonOffsetFactor: -4, side: THREE.DoubleSide });
+  return splatMat;
+}
 const holeMat = new THREE.MeshStandardMaterial({ color: 0x0b0b0b, roughness: 0.9, metalness: 0.2, polygonOffset: true, polygonOffsetFactor: -4 });
 let crackTex: THREE.CanvasTexture | null = null;
 function crackedGlass(): THREE.MeshStandardMaterial {
@@ -236,6 +260,8 @@ export class Vehicle {
       m.lights = [red, blue];
     }
     this.realModel = !!real;
+    this.drv = this.spec.drv;
+    if (String(real?.userData.key ?? '').startsWith('lambo')) this.drv = 'a';
     if (real) {
       real.userData.shared = true;   // geometry shared with every car of this model
       const flip = Math.abs((real.children[0]?.rotation.y ?? 0)) > 1;   // model turned round in its holder
@@ -319,11 +345,23 @@ export class Vehicle {
     this.wr += (Math.random() - 0.5) * spin * 2; this.wp += (Math.random() - 0.5) * spin; this.w += (Math.random() - 0.5) * spin * 0.6;
   }
   pitchVis = 0; rollVis = 0; slip = 0;
+  private pitchV = 0; private rollV = 0;
   private accLong = 0; private accLat = 0;
+  /** driven wheels of this car (the Lamborghini is four-wheel drive, the BMW and Mercedes rear-drive) */
+  drv: 'f' | 'r' | 'a' = 'f';
+  /** wheels spinning / locked / sliding right now (for smoke, sound) */
+  wheelspin = false;
   get mass() { return this.spec.mass; }
   /** Moment of inertia factor for spin from off-centre hits. */
   get inertia() { const s = this.spec; return (s.halfLen * s.halfLen) / 3 + 0.4; }
 
+  /* ---------------- driving model ----------------
+     A two-axle car. Each axle's tyres push sideways according to their slip angle: the force
+     rises, peaks around 8 degrees and falls away a little once the tyre slides. Weight moves to
+     the nose under braking and to the tail under power, and a tyre has only so much grip to share
+     between driving/braking and cornering (traction circle): too much power in a rear-drive car
+     mid-corner and the tail steps out, the handbrake locks the rear and it slides. Speeds,
+     acceleration and braking are close to the real vehicles. */
   drive(dt: number, throttle: number, brake: number, steer: number, handbrake: boolean, world: World): number {
     const s = this.spec;
     if (this.airborne) {   // no grip in the air: keep momentum, spin freely
@@ -333,71 +371,127 @@ export class Vehicle {
       return this.collideWorld(world, dt);
     }
     if (this.flipped) { throttle = 0; brake = 1; steer = 0; handbrake = true; }
-    const two = this.type === 'bike';
-    const heavy = this.type === 'bus' || this.type === 'truck';
-    const nFlat = this.flatCount;
-    const mu = (two ? 10 : heavy ? 5.5 : this.type === 'auto' || this.type === 'erick' ? 6.5 : this.type === 'sport' ? 12 : 9.5) * (1 - 0.13 * nFlat);   // max sideways accel (m/s^2)
+    if (this.type === 'bike' && handbrake) { brake = Math.max(brake, 0.7); throttle = 0; handbrake = false; }   // a bike's handbrake is just the back brake
+    const g = 9.8, nFlat = this.flatCount;
+    const L = s.wheelbase, b = L * s.front, a = L - b;          // CG to front axle (a), to rear axle (b)
+    const mu = s.mu * (1 - 0.14 * nFlat);
     let fx = Math.cos(this.h), fz = Math.sin(this.h);
     let vF = this.vx * fx + this.vz * fz, vL = this.vx * -fz + this.vz * fx;
-    // ---- longitudinal
-    let a = 0;
-    if (throttle > 0) {
-      if (vF < -0.5) a += throttle * s.brake;
-      else a += throttle * s.accel * (1 - 0.15 * nFlat) * Math.max(0, 1 - (vF / (s.maxSpeed * (1 - 0.14 * nFlat))) ** 2) * (vF < 4 ? 1.25 : 1);
+    let sp = Math.abs(vF);
+    // ---- steering: the wheel turns at a human rate; at speed the lock is held near the tyres' best
+    // slip angle (full lock = most grip, not a plough). Hands off: the wheels follow the direction of travel.
+    const lock = handbrake ? s.steer : Math.min(s.steer, (L * mu * g) / Math.max(1, sp * sp) + 0.12);
+    let want = clamp(steer, -1, 1) * lock;
+    if (steer === 0 && vF > 5 && !handbrake) want = clamp(Math.atan2(vL + this.w * a, vF), -lock, lock) * 0.75;
+    const rate = (steer === 0 ? 3.2 : 2.4) / (1 + sp / 30);
+    this.steerVis += clamp(want - this.steerVis, -rate * dt, rate * dt);
+    const del = this.steerVis, cd = Math.cos(del), sd = Math.sin(del);
+    const pac = (al: number, B: number) => Math.sin(1.45 * Math.atan(B * al));
+    const tc = s.esc >= 3;   // ordinary cars have traction control: no wheelspin, just less push
+    const iz = this.type === 'bus' || this.type === 'truck' ? 1.25 : 1;
+    const vTop = s.maxSpeed * (1 - 0.14 * nFlat);
+    const flatSide = nFlat ? (this.flat[1] ? 1 : 0) + (this.flat[3] ? 0.6 : 0) - (this.flat[0] ? 1 : 0) - (this.flat[2] ? 0.6 : 0) : 0;
+    let spin = false, slide = 0, axSum = 0, aySum = 0;
+    const N = 4, h = dt / N;
+    for (let k = 0; k < N; k++) {
+      fx = Math.cos(this.h); fz = Math.sin(this.h);
+      vF = this.vx * fx + this.vz * fz; vL = this.vx * -fz + this.vz * fx;
+      sp = Math.abs(vF);
+      const sg = vF >= 0 ? 1 : -1;
+      // axle loads (per unit mass) with weight transfer
+      const tr = clamp(this.accLong * s.cgh, -g * 0.3, g * 0.3);
+      const Nf = Math.max(0.15 * g, g * s.front - tr), Nr = Math.max(0.15 * g, g * (1 - s.front) + tr);
+      const capF = mu * Nf, capR = mu * Nr * 1.04;
+      // engine / brakes
+      let Fd = 0, Fb = 0;
+      if (throttle > 0) {
+        if (vF < -0.5) Fb += throttle * s.brake;
+        else Fd = throttle * s.accel * (1 - 0.15 * nFlat) * Math.max(0, 1 - (vF / vTop) ** 2) * (1 + 0.3 * Math.max(0, 1 - vF / 10));
+      }
+      if (brake > 0) {
+        if (vF > 0.5) Fb += brake * s.brake;
+        else { const vr = Math.min(s.maxSpeed * 0.28, 9); if (vF > -vr) Fd -= brake * s.accel * 0.7 * Math.max(0, 1 - (vF / vr) ** 2); }   // reverse gear (about 30 km/h tops)
+      }
+      Fb = Math.min(Fb, sp / h);                          // brakes stop the car, they don't push it back
+      // four-wheel drive sends the power to whichever axle has the weight on it
+      const df = this.drv === 'f' ? 1 : this.drv === 'a' ? Nf / (Nf + Nr) : 0, dr = 1 - df;
+      const bf = this.type === 'bike' ? 0.78 : 0.65;   // brake balance (a bike is mostly front brake)
+      let Fxf = Fd * df - sg * Fb * bf, Fxr = Fd * dr - sg * Fb * (1 - bf);
+      // more torque than grip: wheelspin (traction control just trims the power), and a spinning tyre loses side grip
+      for (const ax of [0, 1]) {
+        const F = ax ? Fxr : Fxf, cap = ax ? capR : capF;
+        if (Math.abs(F) <= cap) continue;
+        const lim = tc || Math.abs(F) < cap * 1.15 || Fb > 0 ? cap * 0.97 : cap * 0.85;
+        if (lim < cap * 0.9) spin = true;
+        if (ax) Fxr = Math.sign(F) * lim; else Fxf = Math.sign(F) * lim;
+      }
+      // tyre side forces from slip angles
+      const vLf = vL + this.w * a, vLr = vL - this.w * b;
+      const vu = vF * cd + vLf * sd, vn = -vF * sd + vLf * cd;
+      const den = Math.max(Math.abs(vu), 2), denR = Math.max(sp, 2);
+      const alF = Math.atan2(vn, den), alR = Math.atan2(vLr, denR);
+      let Fnf = -capF * pac(alF, 10.5) * Math.sqrt(Math.max(0.05, 1 - (Fxf / capF) ** 2));
+      let Fnr = -capR * pac(alR, 11.5) * Math.sqrt(Math.max(0.05, 1 - (Fxr / capR) ** 2));
+      if (handbrake && sp > 0.5) {
+        // rear wheels locked: they just slide, friction straight against their motion
+        const m = Math.hypot(vF, vLr) || 1, kin = mu * Nr * 0.72;
+        Fxr = -vF / m * kin; Fnr = -vLr / m * kin;
+        if (Math.abs(Fxr) * h > sp) Fxr = -vF / h;
+      }
+      // rolling resistance, engine braking, air drag
+      let Fres = 0.16 + 0.00038 * vF * vF + (throttle === 0 && brake === 0 ? 0.5 : 0);
+      Fres = -sg * Math.min(Fres, sp / h);
+      const ax = Fxf * cd - Fnf * sd + Fxr + Fres;
+      const ay = Fxf * sd + Fnf * cd + Fnr;
+      let yawAcc = (a * (Fxf * sd + Fnf * cd) - b * Fnr) / (a * b * iz);
+      if (flatSide) yawAcc += (flatSide * 0.7 + Math.sin(this.x * 0.9 + this.z * 0.7) * 0.15 * nFlat) * Math.min(1, sp / 12) * sg;
+      this.vx += (ax * fx - ay * fz) * h; this.vz += (ax * fz + ay * fx) * h;
+      this.w += yawAcc * h;
+      // stability control: no more yaw than the grip can hold (the handbrake turns it off)
+      if (!handbrake && sp > 3) {
+        const wLim = (mu * g * 1.12) / sp;
+        if (Math.abs(this.w) > wLim) this.w -= (this.w - Math.sign(this.w) * wLim) * Math.min(1, h * s.esc);
+        // ...and it catches a slide: turns the nose back towards where the car is going
+        const beta = Math.atan2(vL, Math.max(sp, 1));
+        if (Math.abs(beta) > 0.12 && vF > 0) this.w += (beta - Math.sign(beta) * 0.12) * s.esc * 0.8 * h;
+      }
+      this.h += this.w * h;
+      this.x += this.vx * h; this.z += this.vz * h;
+      this.accLong += (ax - this.accLong) * Math.min(1, h * 9);
+      axSum += ax; aySum += ay;
+      slide = Math.max(slide, Math.abs(alR), Math.abs(alF) * 0.5);
     }
-    if (brake > 0) {
-      if (vF > 0.5) a -= brake * s.brake;
-      else if (vF > -s.maxSpeed * 0.3) a -= brake * s.accel * 0.7;
-    }
-    if (handbrake) a -= Math.sign(vF) * Math.min(Math.abs(vF) / dt, 5);
-    a -= Math.sign(vF) * (0.35 + 0.0028 * vF * vF) + (throttle === 0 && brake === 0 ? Math.sign(vF) * 0.9 : 0);
-    const nvF = vF + a * dt;
-    vF = (brake > 0 && vF > 0.5 && nvF < 0) || (throttle > 0 && vF < -0.5 && nvF > 0) || (throttle === 0 && brake === 0 && Math.sign(nvF) !== Math.sign(vF)) ? 0 : nvF;
-    if (world.inWater(this.x, this.z) && this.y < 0.5) vF *= 1 - 2.5 * dt;
-    // ---- steering: speed-sensitive lock, yaw rate limited by tyre grip
-    const sp = Math.abs(vF);
-    const lock = s.steer * (1 - 0.6 * Math.min(1, sp / s.maxSpeed));
-    const sv = clamp(steer, -1, 1) * lock;
-    this.steerVis += (sv - this.steerVis) * Math.min(1, dt * (steer === 0 ? 7 : 5));
-    let target = (vF / s.wheelbase) * Math.tan(this.steerVis);
-    const maxYaw = (handbrake ? mu * 1.9 : mu * 1.05) / Math.max(3, sp);
-    target = clamp(target, -maxYaw, maxYaw);
-    // flat tyres drag the car towards their side and make it wobble
-    if (nFlat) {
-      const side = (this.flat[1] ? 1 : 0) + (this.flat[3] ? 0.6 : 0) - (this.flat[0] ? 1 : 0) - (this.flat[2] ? 0.6 : 0);
-      const k = Math.min(1, sp / 12) * Math.sign(vF);
-      target += side * 0.22 * k + Math.sin(this.x * 0.9 + this.z * 0.7) * 0.05 * nFlat * k;
-    }
-    if (handbrake && sp > 6) target *= 1.45;                      // rear steps out
-    this.w += (target - this.w) * Math.min(1, dt * (handbrake ? 3.5 : sp < 3 ? 12 : 6.5));
-    // velocity stays in the world while the body yaws: that difference is the slide
-    this.vx = fx * vF - fz * vL; this.vz = fz * vF + fx * vL;
-    this.h += this.w * dt;
+    // walking pace: plain rolling geometry (no tyre maths at a standstill)
     fx = Math.cos(this.h); fz = Math.sin(this.h);
     vF = this.vx * fx + this.vz * fz; vL = this.vx * -fz + this.vz * fx;
-    // ---- tyres: kill sideways velocity (slowly while drifting = slide)
-    const grip = handbrake ? 1.2 : this.slip > 0.3 ? 3.6 : 9;
-    const maxLat = mu * dt * (handbrake ? 0.45 : this.slip > 0.3 ? 0.8 : 1.5);
-    const dl = vL * (1 - Math.exp(-grip * dt));
-    vL -= clamp(dl, -maxLat, maxLat);
-    // part of the scrubbed sideways speed carries on forward (keeps drifts flowing)
-    if (!handbrake) vF += Math.abs(dl) * 0.1 * Math.sign(vF);
-    this.slip += ((Math.abs(vL) > 2 ? 1 : 0) - this.slip) * Math.min(1, dt * 4);
-    this.vx = fx * vF - fz * vL;
-    this.vz = fz * vF + fx * vL;
+    sp = Math.abs(vF);
+    if (sp < 3 && !handbrake) {
+      const k = clamp((sp - 1) / 2, 0, 1), wk = (vF / L) * Math.tan(this.steerVis);
+      this.w = wk + (this.w - wk) * k;
+      vL = wk * b + (vL - wk * b) * k;
+      if (sp < 0.05 && throttle === 0 && brake === 0) { vF = 0; vL *= 0.5; }
+      this.vx = fx * vF - fz * vL; this.vz = fz * vF + fx * vL;
+    }
+    if (world.inWater(this.x, this.z) && this.y < 0.5) { this.vx *= 1 - 2.5 * dt; this.vz *= 1 - 2.5 * dt; }
     this.speed = vF;
-    this.x += this.vx * dt;
-    this.z += this.vz * dt;
-    // body motion (suspension feel)
-    this.accLong += (a - this.accLong) * Math.min(1, dt * 5);
-    this.accLat += (vF * this.w - this.accLat) * Math.min(1, dt * 5);
+    this.wheelspin = spin && sp > 1;
+    const sliding = (slide > 0.2 && sp > 5) || (handbrake && sp > 4) || this.wheelspin ? 1 : 0;
+    this.slip += clamp(sliding - this.slip, -dt * 4, dt * 6);
+    this.accLat += (aySum / N - this.accLat) * Math.min(1, dt * 8);
+    void axSum;
     return this.collideWorld(world, dt);
   }
 
-  /** AI cars move on rails; keep their velocity in sync so crashes with them are physical. */
+  /** AI cars move on rails; keep their velocity, yaw rate and wheel angle in sync so crashes with them are physical and they lean in turns. */
+  private kinH: number | undefined;
   setKinematic(vxNew: number, vzNew: number, dt: number) {
-    this.accLong += ((Math.hypot(vxNew, vzNew) - Math.hypot(this.vx, this.vz)) / Math.max(dt, 1e-3) - this.accLong) * Math.min(1, dt * 4);
-    this.vx = vxNew; this.vz = vzNew; this.w = 0;
+    const sp = Math.hypot(vxNew, vzNew), idt = 1 / Math.max(dt, 1e-3);
+    const w = this.kinH === undefined ? 0 : angleDiff(this.kinH, this.h) * idt;
+    this.kinH = this.h;
+    this.accLong += ((sp - Math.hypot(this.vx, this.vz)) * idt - this.accLong) * Math.min(1, dt * 4);
+    this.accLat += (clamp(sp * w, -9, 9) - this.accLat) * Math.min(1, dt * 5);
+    this.vx = vxNew; this.vz = vzNew; this.w = w;
+    this.steerVis += (clamp(Math.atan((w * this.spec.wheelbase) / Math.max(sp, 1.5)), -this.spec.steer, this.spec.steer) - this.steerVis) * Math.min(1, dt * 6);
   }
 
   /** Bounce off buildings/trees/pillars; off-centre hits spin the vehicle. Returns impact speed. */
@@ -470,13 +564,34 @@ export class Vehicle {
     return impact > 3 ? impact * 0.8 : 0;
   }
 
+  /* ---------------- the person at the wheel ---------------- */
+  /** driver's health; shot dead (slumped over the wheel, the car rolls on) */
+  occHp = 100; occDead = false; deadSteer = 0; private slump = 0;
+  /** Where a bullet from o along d meets the driver (chest or head): distance and whether it is the head. */
+  occupantHit(o: THREE.Vector3, d: THREE.Vector3): { t: number; head: boolean } | null {
+    if (this.wrecked || this.flipped || this.deployed) return null;
+    if (!(this.driver === 'ai' || this.driver === 'police' || this.occDead)) return null;
+    const sp = this.seatSpot(), fx = Math.cos(this.h), fz = Math.sin(this.h);
+    const lean = this.slump * 0.35;
+    let best: { t: number; head: boolean } | null = null;
+    for (const [lx, ly, r, head] of [[sp.x - 0.04 + lean * 0.5, sp.y + 0.36 - lean * 0.1, 0.27, false], [sp.x + lean, sp.y + 0.72 - lean * 0.3, 0.15, true]] as [number, number, number, boolean][]) {
+      const cx = this.x + lx * fx - sp.z * fz, cz = this.z + lx * fz + sp.z * fx, cy = this.y + ly;
+      const ox = o.x - cx, oy = o.y - cy, oz = o.z - cz;
+      const b = ox * d.x + oy * d.y + oz * d.z, c = ox * ox + oy * oy + oz * oz - r * r, disc = b * b - c;
+      if (disc < 0) continue;
+      const t = -b - Math.sqrt(disc);
+      if (t > 0 && (!best || t < best.t)) best = { t, head };
+    }
+    return best;
+  }
+
   private holes = 0;
   private ray = new THREE.Raycaster();
   /** Body parts that take damage (not wheels, not the person in the seat). */
   private bodyMeshes(): THREE.Mesh[] {
     const out: THREE.Mesh[] = [];
     const walk = (o: THREE.Object3D) => {
-      if (o === this.seat || o.userData.wheel || o === this.rider) return;
+      if (o === this.seat || o.userData.wheel || o === this.rider || o.userData.decal) return;
       const m = o as THREE.Mesh;
       if (m.isMesh && !(m as THREE.SkinnedMesh).isSkinnedMesh && m.visible) out.push(m);
       for (const c of o.children) walk(c);
@@ -488,7 +603,7 @@ export class Vehicle {
   bulletHit(o: THREE.Vector3, d: THREE.Vector3): 'glass' | 'smash' | 'body' | null {
     this.group.updateMatrixWorld(true);
     this.ray.set(o, d); this.ray.far = 800;
-    const hits = this.ray.intersectObjects(this.bodyMeshes(), false).filter((h) => (h.object as THREE.Mesh).geometry !== holeGeo);
+    const hits = this.ray.intersectObjects(this.bodyMeshes(), false);
     const h = hits[0];
     if (!h) return null;
     const m = h.object as THREE.Mesh;
@@ -500,13 +615,30 @@ export class Vehicle {
     if (this.holes++ > 60) return 'body';
     const n = h.face ? h.face.normal.clone().transformDirection(m.matrixWorld) : d.clone().negate();
     const hole = new THREE.Mesh(holeGeo, holeMat);
-    hole.userData.shared = true;
+    hole.userData.shared = true; hole.userData.decal = true;
     this.group.add(hole);
     const p = h.point.clone().addScaledVector(n, 0.004);
     hole.position.copy(this.group.worldToLocal(p.clone()));
     hole.lookAt(p.clone().add(n));
     hole.scale.setScalar(0.7 + Math.random() * 0.6);
     return 'body';
+  }
+  /** The bullet went through the driver: blood on whatever is behind them (far window, door, roof lining). */
+  bloodSplat(o: THREE.Vector3, d: THREE.Vector3) {
+    this.group.updateMatrixWorld(true);
+    this.ray.set(o, d); this.ray.far = 2.4;
+    const h = this.ray.intersectObjects(this.bodyMeshes(), false)[0];
+    if (!h) return;
+    const n = h.face ? h.face.normal.clone().transformDirection(h.object.matrixWorld) : d.clone().negate();
+    if (n.dot(d) > 0) n.negate();   // the side facing the driver
+    const sp = new THREE.Mesh(splatGeo, bloodMat());
+    sp.userData.shared = true; sp.userData.decal = true;
+    this.group.add(sp);
+    const p = h.point.clone().addScaledVector(n, 0.008);
+    sp.position.copy(this.group.worldToLocal(p.clone()));
+    sp.lookAt(p.clone().add(n));
+    sp.rotateZ(Math.random() * Math.PI * 2);
+    sp.scale.setScalar(0.6 + Math.random() * 0.6);
   }
   /** Smash every window (explosions, rolling over). */
   smashGlass() { for (const m of this.bodyMeshes()) if (isGlass(m) || m.userData.cracked) m.visible = false; }
@@ -569,7 +701,7 @@ export class Vehicle {
   }
   /** A real person at the wheel while someone drives it (created lazily, only near the camera). */
   private updateSeat() {
-    const want = this.realModel && !this.wrecked && !this.flipped && (this.driver === 'ai' || this.driver === 'police' || this.driver === 'player');
+    const want = this.realModel && !this.wrecked && !this.flipped && (this.driver === 'ai' || this.driver === 'police' || this.driver === 'player' || this.occDead);
     const near = Math.hypot(this.x - Vehicle.cam.x, this.z - Vehicle.cam.z) < 90;
     if (!want || !near) { if (this.seat) this.seat.visible = false; return; }
     const isP = this.driver === 'player';
@@ -583,6 +715,13 @@ export class Vehicle {
       this.group.add(this.seat);
     }
     this.seat.visible = true;
+    // shot dead: slumps forward over the wheel and a little towards the door (pivoting at the hips)
+    this.slump += ((this.occDead ? 1 : 0) - this.slump) * 0.12;
+    if (this.slump > 0.001 || this.seat.rotation.z !== 0) {
+      const sp = this.seatSpot(), th = -0.6 * this.slump, hy = sp.y;
+      this.seat.rotation.set(0.1 * this.slump, 0, th);
+      this.seat.position.set(sp.x + hy * Math.sin(th), hy * (1 - Math.cos(th)), sp.z);
+    }
   }
   private wheels: { m: THREE.Object3D; front: boolean; r: number; sign: number; ci?: number; baseY?: number }[] = [];
   private wheelRot = 0; private lastSync = -1;
@@ -600,13 +739,20 @@ export class Vehicle {
         w.m.rotation.y = w.front ? -this.steerVis * 0.9 : 0;
       }
     }
+    if (this.occDead && !this.realModel && !this.wrecked) { this.rider.visible = true; this.rider.rotation.z = -0.5; }
     this.group.position.set(this.x, this.y, this.z);
     this.group.rotation.y = -this.h;
     const heavy = this.type === 'bus' || this.type === 'truck';
-    const kP = heavy ? 0.006 : 0.011, kR = heavy ? 0.008 : 0.014;
-    this.pitchVis += (clamp(this.accLong * kP, -0.07, 0.06) - this.pitchVis) * 0.18;
-    this.rollVis += (clamp(-this.accLat * kR, -0.09, 0.09) - this.rollVis) * 0.18;
-    if (this.type === 'bike' && !this.airborne) this.group.rotation.x = clamp(this.accLat * 0.06, -0.7, 0.7) + this.roll;
+    // body on its springs: squats under power, dives under braking, rolls out of turns, with a little overshoot
+    const kP = heavy ? 0.006 : 0.010, kR = heavy ? 0.009 : 0.013;
+    const tp = clamp(this.accLong * kP, -0.07, 0.05), trl = clamp(-this.accLat * kR, -0.09, 0.09);
+    const K = heavy ? 55 : 120, C = heavy ? 8 : 12;
+    for (let n = Math.ceil(sdt / 0.008), i = 0; i < n; i++) {
+      const hh = sdt / n;
+      this.pitchV += ((tp - this.pitchVis) * K - this.pitchV * C) * hh; this.pitchVis += this.pitchV * hh;
+      this.rollV += ((trl - this.rollVis) * K - this.rollV * C) * hh; this.rollVis += this.rollV * hh;
+    }
+    if (this.type === 'bike' && !this.airborne) this.group.rotation.x = clamp(Math.atan(this.accLat / 9.8), -0.75, 0.75) + this.roll;   // leans into the turn
     else {
       // sagging towards flat tyres
       const fl = this.flat, sag = this.wheels.length || !this.realModel ? 1 : 1;
