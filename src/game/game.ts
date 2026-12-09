@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { loadAssets, sky as skyTex } from './materials';
-import { loadVehicleModels, loadHumanModels, findArms, armIK, ArmRig, resetRig, orientHand, curlFingers, aimTorso } from './models';
+import { loadVehicleModels, loadHumanModels, forceVariant, findArms, armIK, ArmRig, resetRig, orientHand, curlFingers, aimTorso } from './models';
 import { Effects } from './fx';
-import { Arsenal, loadGuns, WEAPONS, WeaponId } from './weapons';
+import { Arsenal, loadGuns, npcGun, WEAPONS, WeaponId } from './weapons';
 import { StreetProps } from './props';
+import { loadTree, NearTrees } from './trees';
 import { buildPlaceBoard, GiantFlag } from './signs';
 import { World, MapData } from './world';
 import { axisPoint, AXIS_ANGLE } from './landmarks';
@@ -40,6 +41,7 @@ export class Game {
   paused = false;
   t = 0;
   camYaw = 0; camPitch = 0.22; camIdle = 0; camMode = 0;
+  private lookX = 0; private lookY = 0;
   private raf = 0;
   private last = 0;
   private hudT = 0;
@@ -52,6 +54,7 @@ export class Game {
   props!: StreetProps;
   flag!: GiantFlag;
   arsenal!: Arsenal;
+  nearTrees!: NearTrees;
   playerHp = 100;
   private lastHurtT = -99;
   private arms: ArmRig | null = null;
@@ -111,7 +114,7 @@ export class Game {
     onProgress('Loading textures and sky…');
     await loadAssets(base, this.renderer, this.mobile);
     onProgress('Loading vehicles…');
-    await Promise.all([loadVehicleModels(base), loadHumanModels(base), loadGuns(base)]);
+    await Promise.all([loadVehicleModels(base), loadHumanModels(base), loadGuns(base), loadTree(base)]);
     onProgress('Building Kartavya Path…');
     await new Promise((r) => setTimeout(r, 30));
     this.setupScene();
@@ -124,7 +127,12 @@ export class Game {
     this.effects = new Effects(this.scene);
     this.props = new StreetProps(this.world, this.start0.x, this.start0.z, this.mobile ? 900 : this.lowGpu ? 1600 : 2600);
     this.scene.add(this.props.group);
+    this.nearTrees = new NearTrees(this.world.treeGrid, this.world.treeCell, this.mobile ? 60 : this.lowGpu ? 120 : 220);
+    this.scene.add(this.nearTrees.group);
     this.flag = new GiantFlag(this.world, -952, -2210);   // Central Park, Connaught Place
+    // keep the view from the start to the flag clear (no tree right in front of it)
+    this.world.clearTrees(this.start0.x, this.start0.z, -952, -2210, 9);
+    this.world.clearTrees(-952, -2210, -952, -2210, 16);
     this.scene.add(this.flag.group);
     this.arsenal = new Arsenal(this.scene, {
       world: this.world, effects: this.effects, peds: this.peds, vehicles: this.traffic.vehicles, player: this.player,
@@ -209,10 +217,13 @@ export class Game {
       if (this.world.solidAt(bx, bz, 2)) { sm = sampleAt(r.p, r.cum, r.s0 + 22); off = r.w / 2 + 3; bx = sm.x + sm.dz * off; bz = sm.z - sm.dx * off; }
       const fx = st.x - bx, fz = st.z - bz, l = Math.hypot(fx, fz) || 1;
       this.scene.add(buildPlaceBoard(this.world, { x: bx, z: bz, fx: fx / l, fz: fz / l }));
-      this.camYaw = Math.atan2(-fz, -fx);
+      // first view: the board and the giant flag over Central Park both in frame, looking up a little
+      const toBoard = Math.atan2(-fz, -fx), toFlag = Math.atan2(-2210 - st.z, -952 - st.x);
+      this.camYaw = toBoard + angleDiff(toBoard, toFlag) * 0.55;
+      this.camPitch = 0.02;
       this.player.h = this.camYaw;
     }
-    park(4, 'car');
+    forceVariant(0); park(4, 'sport');   // open-roof Lamborghini right next to the player
     park(-4.5, 'auto');
     park(14, 'bike');
     park(-14, 'car');
@@ -251,7 +262,9 @@ export class Game {
       this.updatePeds(dt);
       for (const v of this.traffic.vehicles) v.sync(this.t);
       this.menuCam();
+      Vehicle.cam.x = this.camera.position.x; Vehicle.cam.z = this.camera.position.z;
       this.flag?.update(this.t);
+      this.nearTrees?.update(dt, this.camera.position.x, this.camera.position.z);
       this.world.update(this.camera.position.x, this.camera.position.z);
       const texel = 160 / 2048, sx = Math.round(this.camera.position.x / texel) * texel, sz = Math.round(this.camera.position.z / texel) * texel;
       this.sun.position.set(sx + 140, 160, sz + 80); this.sun.target.position.set(sx, 0, sz);
@@ -268,6 +281,8 @@ export class Game {
       this.introLook = new THREE.Vector3(-952, 6, -2210);
     }
     document.body.classList.remove('menu');
+    this.watchLock();
+    this.lockMouse();
     this.sound.start();
     if (this.introT < 0) { this.introT = 0; this.banner('Connaught Place', 5, false, 'कनॉट प्लेस · New Delhi'); }
     this.running = true;
@@ -285,8 +300,24 @@ export class Game {
     this.raf = requestAnimationFrame(loop);
   }
 
+  /** GTA-style mouse look: the cursor is captured so moving the mouse always turns the camera / aims. */
+  lockMouse() {
+    if (this.input.touchMode || document.pointerLockElement === this.canvas) return;
+    try { const r = this.canvas.requestPointerLock?.() as unknown; (r as Promise<void> | undefined)?.catch?.(() => {}); } catch { /* not allowed now: drag-to-look still works */ }
+  }
+  private lockWatch = false;
+  private watchLock() {
+    if (this.lockWatch) return;
+    this.lockWatch = true;
+    // Esc releases the mouse (the browser eats that key press) -> open the pause menu like a PC game
+    document.addEventListener('pointerlockchange', () => {
+      if (document.pointerLockElement !== this.canvas && this.running && !this.paused && !this.menu) this.setPaused(true);
+    });
+  }
+
   setPaused(p: boolean) {
     this.paused = p;
+    if (!p) this.lockMouse(); else if (document.pointerLockElement) document.exitPointerLock();
     $('pause')?.classList.toggle('hidden', !p);
     if (p) this.sound.ctx?.suspend(); else this.sound.ctx?.resume();
   }
@@ -299,9 +330,13 @@ export class Game {
     const pl = this.player;
     if (inp.hit('mute')) this.banner(this.sound.toggleMute() ? 'SOUND OFF' : 'SOUND ON', 0.8);
     if (inp.hit('cam')) this.camMode = (this.camMode + 1) % 3;
-    this.camYaw += inp.camYawDelta;
-    this.camPitch = clamp(this.camPitch + inp.camPitchDelta, this.arsenal?.current && !this.player.vehicle ? -0.6 : -0.35, 1.25);
-    if (inp.camYawDelta || inp.camPitchDelta) this.camIdle = 0; else this.camIdle += dt;
+    // smoothed mouse look: input goes into a small buffer that is played out over ~40 ms (no jitter, no lag feel)
+    this.lookX += inp.camYawDelta; this.lookY += inp.camPitchDelta;
+    const lk = 1 - Math.exp(-dt * 28), ax = this.lookX * lk, ay = this.lookY * lk;
+    this.lookX -= ax; this.lookY -= ay;
+    this.camYaw += ax;
+    this.camPitch = clamp(this.camPitch + ay, this.arsenal?.current && !this.player.vehicle ? -0.75 : -0.35, 1.25);
+    if (inp.camYawDelta || inp.camPitchDelta || Math.abs(this.lookX) > 1e-4) this.camIdle = 0; else this.camIdle += dt;
     this.crimeCooldown -= dt;
 
     if (this.downT >= 0) {
@@ -318,9 +353,17 @@ export class Game {
     for (const p of this.peds) if (p.down === 0) obstacles.push(p);
     this.traffic.update(dt, pl.x, pl.z, obstacles, this.t);
     // parked / abandoned vehicles coast to a stop
+    // road rage: a driver you rammed comes after you, then gets out
+    for (const v of this.traffic.vehicles) if (v.rageT > 0 && v.driver === 'ai' && !v.ai && !v.dead) {
+      v.rageT -= dt;
+      if (Math.floor(v.rageT * 2) !== Math.floor((v.rageT + dt) * 2)) v.hornUntil = this.t + 0.35;
+      this.police.pursue(v, pl.x, pl.z, dt, Math.random() < dt, true);
+      if (v.rageT <= 0 || v.wrecked) { v.rageT = 0; v.setDriver(null); this.ejectDriver(v, Math.random() < 0.6); }
+    }
     for (const v of this.traffic.vehicles) if (!v.driver && !v.dead && (Math.hypot(v.vx, v.vz) > 0.05 || Math.abs(v.w) > 0.02 || v.airborne || v.roll || v.pitch)) { const im = v.drive(dt, 0, 1, 0, false, this.world); if (im > 6) this.crashFx(v, im); this.vehicleVsProps(v); }
 
-    const res = this.police.update(dt, pl.x, pl.z, pl.vehicle ? Math.abs(pl.vehicle.speed) : pl.speed, this.t);
+    const res0 = this.police.update(dt, pl.x, pl.z, pl.vehicle ? Math.abs(pl.vehicle.speed) : 99, this.t);
+    const res = this.updateCops(dt) ?? res0;
     if (res === 'busted' && this.bustedT < 0) { this.bustedT = 0; this.banner('BUSTED', 2.6); this.sound.beep(220, 0.5); }
     if (res === 'evaded') { this.banner('LOST THEM', 1.8); this.sound.beep(1200, 0.15); }
 
@@ -330,12 +373,14 @@ export class Game {
     ctx.peds = this.peds; ctx.vehicles = this.traffic.vehicles;
     this.updateWeapons(dt);
     this.props?.update(dt);
+    this.nearTrees?.update(dt, this.camera.position.x, this.camera.position.z);
     this.flag?.update(this.t, this.camera.position.x, this.camera.position.z);
 
     for (const v of this.traffic.vehicles) v.sync(this.t);
     if (pl.vehicle) pl.human.group.visible = false;
 
     this.updateCamera(dt);
+    Vehicle.cam.x = this.camera.position.x; Vehicle.cam.z = this.camera.position.z;
     this.world.update(this.camera.position.x, this.camera.position.z);
     this.updateAudio();
     this.hud(dt);
@@ -409,8 +454,16 @@ export class Game {
     pl.human.animate(dt, pl.speed);
 
     const near = this.nearestVehicle(6.5);
-    this.hint(near ? `${inp.touchMode ? 'ENTER' : 'E'} — get in the ${near.spec.name}` : '');
+    // someone right next to you: you can become them
+    let who: Ped | null = null, wd = 2.6;
+    for (const p of this.peds) {
+      if (p.down > 0 || p.cop || p.angryT > 0) continue;
+      const d = Math.hypot(p.x - pl.x, p.z - pl.z);
+      if (d < wd) { wd = d; who = p; }
+    }
+    this.hint(near ? `${inp.touchMode ? 'ENTER' : 'E'} — get in the ${near.name}` : who && !inp.touchMode ? `T — play as ${who.name} (${who.roleLabel})` : '');
     if (inp.hit('enter') && near) this.enterVehicle(near);
+    else if (who && inp.tapped('t')) this.switchTo(who);
   }
 
   private updateDriving(dt: number) {
@@ -456,6 +509,164 @@ export class Game {
     if (v === this.player.vehicle && this.effects) this.effects.shake = Math.max(this.effects.shake, Math.min(0.8, impact * 0.05));
     this.effects?.impact(x, v.y + 0.7, z, impact > 8);
     if (impact > 7 && this.arsenal) this.arsenal.damageVehicle(v, (impact - 7) * 7);
+    if (impact > 13 && Math.random() < 0.45 && v.puncture(x, z)) this.sound.pop();
+    // crumple where it hit; a hard one breaks the glass
+    if (impact > 5) v.dent(x, v.y + 0.6, z, (impact - 5) * 0.012);
+    if (impact > 16) { v.smashGlass(); this.effects?.glass(x, v.y + 1.1, z, 1); }
+  }
+
+  /** The driver climbs out: angry ones come for the player, the rest run off. */
+  private ejectDriver(v: Vehicle, angry: boolean) {
+    const p = new Ped();
+    const sx = -Math.sin(v.h) * 1.9, sz = Math.cos(v.h) * 1.9;
+    if (!p.placeAt(this.world, v.x + sx, v.z + sz)) return;
+    p.x = v.x + sx; p.z = v.z + sz; p.h = v.h + Math.PI / 2;
+    if (angry) { p.angryT = 15; p.brave = true; }
+    else { p.flee(v.x, v.z, Math.cos(v.h), Math.sin(v.h)); p.fleeT = 2; p.panic(this.player.x, this.player.z); }
+    this.peds.push(p); this.scene.add(p.human.group);
+  }
+
+  /** How an ambient driver reacts to being hit hard. */
+  private driverReacts(v: Vehicle, byPlayer: boolean) {
+    v.ai = null;
+    if (v.type === 'police' || v.driver !== 'ai') { v.driver = null; return; }
+    const r = Math.random();
+    if (byPlayer && r < 0.2 + 0.5 * v.aggr && !v.wrecked) { v.rageT = 9 + 6 * v.aggr; v.hornUntil = this.t + 1; return; }   // stays in, comes after you
+    v.setDriver(null);
+    this.ejectDriver(v, byPlayer && r < 0.7);
+  }
+
+  /** Character switch: the player becomes this person; the old body walks on as a stranger. */
+  switchTo(p: Ped) {
+    const pl = this.player;
+    const mine = pl.human;
+    pl.human = p.human; p.human = mine;
+    const px = pl.x, pz = pl.z, ph = pl.h;
+    pl.x = p.x; pl.z = p.z; pl.h = p.h; this.pvx = this.pvz = 0;
+    p.x = px; p.z = pz; p.h = ph;
+    if (p.gun) { this.scene.remove(p.gun); p.gun = null; }
+    this.pedRigs.delete(p);
+    const name = p.name, role = p.roleLabel;
+    p.assignRole();
+    p.surrenderT = p.angryT = p.fleeT = 0; p.pauseT = 1.5;
+    pl.human.standUp();
+    pl.human.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+    p.human.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = false; });
+    this.arms = pl.human.real ? findArms(pl.human.real.root) : null;
+    Vehicle.playerModel = pl.human.real?.name;
+    this.playerHp = 100;
+    this.banner(name.toUpperCase(), 2.2, false, `Now playing · ${role}`);
+    this.sound.beep(880, 0.08);
+  }
+
+  private copBustT = 0;
+  /** Police on foot: officers get out of a stopped patrol car, arrest you (1 star, unarmed) or shoot,
+      and get back in to chase when you get away. */
+  private updateCops(dt: number): 'busted' | null {
+    const pl = this.player, pol = this.police;
+    const shootMode = pol.stars >= 2 || !!this.arsenal?.current;
+    for (const v of pol.chasers) {
+      const d = Math.hypot(v.x - pl.x, v.z - pl.z);
+      const crew = this.peds.filter((p) => p.copCar === v && !p.dead);
+      if (!v.deployed && pol.respondT <= 0 && d < 32 && Math.hypot(v.vx, v.vz) < 6 && (!pl.vehicle || Math.abs(pl.vehicle.speed) < 8)) {
+        v.deployed = true;
+        for (const side of [1, -1]) {
+          const p = new Ped();
+          const sx = -Math.sin(v.h) * 1.8 * side, sz = Math.cos(v.h) * 1.8 * side;
+          if (!p.placeAt(this.world, v.x + sx, v.z + sz)) continue;
+          p.x = v.x + sx; p.z = v.z + sz; p.h = v.h; p.cop = true; p.armed = true; p.brave = true; p.hp = 150; p.copCar = v;
+          p.angryT = 99;
+          this.peds.push(p); this.scene.add(p.human.group); p.sync();
+        }
+      } else if (v.deployed && (d > 85 || (pl.vehicle && Math.abs(pl.vehicle.speed) > 14 && d > 40))) {
+        // you got away: the officers get back in and the chase goes on (a car whose crew is down stays empty)
+        const allUp = crew.length > 0 && crew.every((p) => p.down === 0);
+        for (const p of crew) if (p.down === 0) p.dead = true;
+        if (allUp) v.deployed = false; else v.setDriver(null);
+      }
+    }
+    let near = Infinity;
+    for (const p of this.peds) {
+      if (!p.cop || p.down > 0) continue;
+      if (pol.stars === 0) { p.angryT = 0; p.keepDist = 1.15; continue; }
+      p.angryT = 99; p.keepDist = shootMode ? 9 : 1.3;
+      near = Math.min(near, Math.hypot(p.x - pl.x, p.z - pl.z));
+    }
+    // arrest: an officer right next to you while you stand still on foot
+    if (!pl.vehicle && near < 1.9 && Math.hypot(this.pvx, this.pvz) < 1.5 && this.bustedT < 0) {
+      this.copBustT += dt;
+      if (this.copBustT > 1.6) { this.copBustT = 0; return 'busted'; }
+    } else this.copBustT = Math.max(0, this.copBustT - dt);
+    return null;
+  }
+
+  /** Armed NPC (police officer or a rich, strong type) holding a hostile stance: aims and shoots at the player. */
+  private updateShooter(p: Ped, dt: number, d: number) {
+    const pl = this.player;
+    const hostile = p.angryT > 0 && p.down === 0 && this.downT < 0 && p.human.group.visible;
+    if (!hostile) { if (p.gun) p.gun.visible = false; return; }
+    if (!p.gun) {
+      p.gun = npcGun(p.cop && this.police.stars >= 3 && Math.random() < 0.5 ? 'ak' : 'pistol');
+      p.gun.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+      this.scene.add(p.gun);
+    }
+    p.gun.visible = true;
+    const tgtY = pl.vehicle ? pl.vehicle.y + 1.0 : pl.y + 1.3;
+    const root = p.human.real?.root;
+    let rig = root ? this.pedRigs.get(p) : null;
+    if (root && rig === undefined) { rig = findArms(root); this.pedRigs.set(p, rig); }
+    p.human.group.updateMatrixWorld(true);
+    const W = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
+    const sh = rig ? W(rig.ua) : new THREE.Vector3(p.x, p.y + 1.4, p.z);
+    const dir = new THREE.Vector3(pl.x - sh.x, tgtY - sh.y, pl.z - sh.z).normalize();
+    const right = new THREE.Vector3(-dir.z, 0, dir.x).normalize();
+    const hand = sh.clone().addScaledVector(dir, 0.5).addScaledVector(right, -0.1);
+    if (rig) {   // two-hand grip pointed at the player
+      const down = new THREE.Vector3(0, -1, 0);
+      armIK(rig.ua, rig.fa, rig.hand, hand, down.clone().addScaledVector(right, 0.9), 1);
+      if (rig.lua && rig.lfa && rig.lhand) armIK(rig.lua, rig.lfa, rig.lhand, hand.clone().addScaledVector(right, -0.04).addScaledVector(dir, -0.03), down.clone().addScaledVector(right, -0.6), 1);
+      p.human.group.updateMatrixWorld(true);
+      hand.copy(W(rig.hand));
+    }
+    const yaw = Math.atan2(dir.z, dir.x), pitch = -Math.asin(clamp(dir.y, -1, 1));
+    p.gun.position.copy(hand).addScaledVector(dir, 0.07).add(new THREE.Vector3(0, 0.04, 0));
+    p.gun.rotation.set(0, -yaw, -pitch, 'YZX');
+    // fire (an officer at one star with an unarmed suspect only arrests)
+    p.shootCool -= dt;
+    if (p.shootCool > 0 || d > 45 || (p.cop && this.police.stars < 2 && !this.arsenal.current)) return;
+    for (let s = 3; s < d - 1; s += 3) if (this.world.solidAt(p.x + (pl.x - p.x) * s / d, p.z + (pl.z - p.z) * s / d, 0)) { p.shootCool = 0.4; return; }
+    p.shootCool = (p.cop ? 0.6 : 0.9) + Math.random() * 0.8;
+    const mz = p.gun.position.clone().addScaledVector(dir, 0.2);
+    const pspd = pl.vehicle ? Math.abs(pl.vehicle.speed) : Math.hypot(this.pvx, this.pvz);
+    const hit = Math.random() < clamp((p.cop ? 0.55 : 0.45) - d * 0.01 - pspd * 0.025, 0.08, 0.6);
+    const tx = pl.x + (hit ? 0 : (Math.random() - 0.5) * 3), ty = tgtY + (hit ? 0 : (Math.random() - 0.3) * 1.4), tz = pl.z + (hit ? 0 : (Math.random() - 0.5) * 3);
+    this.effects.muzzle(mz.x, mz.y, mz.z, dir.x, dir.y, dir.z, false);
+    this.effects.tracer(mz.x, mz.y, mz.z, tx, ty, tz);
+    if (d < 90) this.sound.shot('pistol');
+    if (hit) { if (pl.vehicle) this.arsenal.damageVehicle(pl.vehicle, 5); this.hurtPlayer(pl.vehicle ? 4 : 9, p.x, p.z); }
+    else this.effects.impact(tx, Math.max(0.1, ty - 1), tz);
+  }
+
+  private pedRigs = new WeakMap<Ped, ArmRig | null>();
+  /** Hands up when held at gunpoint, a swing when punching. */
+  private posePed(p: Ped) {
+    const up = p.surrenderT > 0, punch = p.angryT > 0 && p.hitCool > 0.6;
+    if (!up && !punch) return;
+    const root = p.human.real?.root; if (!root) return;
+    let rig = this.pedRigs.get(p);
+    if (rig === undefined) { rig = findArms(root); this.pedRigs.set(p, rig); }
+    if (!rig) return;
+    p.human.group.updateMatrixWorld(true);
+    const W = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
+    const fwd = new THREE.Vector3(Math.cos(p.h), 0, Math.sin(p.h)), right = new THREE.Vector3(-Math.sin(p.h), 0, Math.cos(p.h));
+    const UP = new THREE.Vector3(0, 1, 0), down = UP.clone().negate();
+    if (up) {
+      armIK(rig.ua, rig.fa, rig.hand, W(rig.ua).addScaledVector(UP, 0.5).addScaledVector(right, 0.14).addScaledVector(fwd, 0.06), right.clone().addScaledVector(down, 0.4), 1);
+      if (rig.lua && rig.lfa && rig.lhand) armIK(rig.lua, rig.lfa, rig.lhand, W(rig.lua).addScaledVector(UP, 0.5).addScaledVector(right, -0.14).addScaledVector(fwd, 0.06), right.clone().negate().addScaledVector(down, 0.4), 1);
+    } else {
+      const k = Math.sin(Math.min(1, (1 - p.hitCool) / 0.4) * Math.PI);
+      armIK(rig.ua, rig.fa, rig.hand, W(rig.ua).addScaledVector(fwd, 0.62).addScaledVector(right, -0.12), down.clone().addScaledVector(right, 0.8), k);
+    }
   }
 
   nearestVehicle(maxD: number): Vehicle | null {
@@ -477,7 +688,7 @@ export class Game {
       // the driver gets pulled out and runs off
       const p = new Ped();
       p.x = v.x - Math.sin(v.h) * 2; p.z = v.z + Math.cos(v.h) * 2;
-      if (p.spawn(this.world, p.x, p.z, 0, 30)) {
+      if (p.placeAt(this.world, p.x, p.z)) {
         p.x = v.x - Math.sin(v.h) * 2; p.z = v.z + Math.cos(v.h) * 2;
         p.flee(v.x, v.z, Math.cos(v.h), Math.sin(v.h)); p.fleeT = 3;
         this.peds.push(p); this.scene.add(p.human.group);
@@ -525,9 +736,9 @@ export class Game {
   private updateHud() {
     const ars = this.arsenal, pl = this.player, v = pl.vehicle, ui = this.ui;
     const id = ars.current;
-    document.getElementById('wname')!.textContent = id ? WEAPONS[id].name : v ? v.spec.name : 'Fists';
+    document.getElementById('wname')!.textContent = id ? WEAPONS[id].name : v ? v.name : 'Fists';
     const ammo = document.getElementById('wammo')!;
-    ammo.textContent = id ? (ars.reloadT > 0 ? 'RELOADING…' : `${ars.ammo[id]} / ${WEAPONS[id].mag}`) : '';
+    ammo.textContent = id ? (ars.reloadT > 0 ? (id === 'grenade' ? 'GETTING GRENADE…' : 'CHANGING MAG…') : `${ars.ammo[id]} / ∞`) : '';
     ammo.classList.toggle('low', !!id && ars.ammo[id] <= Math.ceil(WEAPONS[id].mag * 0.2));
     for (const sp of ui.wpanel.querySelectorAll('span')) sp.classList.toggle('on', (sp as HTMLElement).dataset.k === (id ? WEAPONS[id].key : '0'));
     const hp = ui.bars.querySelector('.hp') as HTMLElement, vb = ui.bars.querySelector('.veh') as HTMLElement;
@@ -537,7 +748,7 @@ export class Game {
     vb.classList.toggle('hidden', !v);
     if (v) {
       (vb.firstChild as HTMLElement).style.width = `${clamp(v.hp, 0, 100)}%`;
-      (vb.lastChild as HTMLElement).textContent = `${v.spec.name.toUpperCase()} ${Math.max(0, Math.round(v.hp))}`;
+      (vb.lastChild as HTMLElement).textContent = `${v.name.toUpperCase()} ${Math.max(0, Math.round(v.hp))}`;
       vb.classList.toggle('low', v.hp < 45);
     }
     if (this.input.tapped('g')) ui.guide.classList.toggle('hidden');
@@ -545,12 +756,13 @@ export class Game {
     if (mode !== this.guideMode) {
       this.guideMode = mode;
       const row = (k: string, t: string) => `<div><kbd>${k}</kbd><span>${t}</span></div>`;
-      const common = row('1 2 3 4', 'Pistol · AK-47 · Sniper · RPG') + row('0 / Q', 'Fists / next weapon');
+      const common = row('1 2 3 4 5', 'Pistol · AK-47 · Sniper · RPG · Grenade') + row('0 / Q', 'Fists / next weapon');
       ui.guide.innerHTML = mode === 'touch' ? '' : mode === 'drive'
         ? row('W / S', 'Gas / brake, reverse') + row('A / D', 'Steer') + row('SPACE', 'Handbrake · drift') + row('H', 'Horn') + row('E', 'Get out') + row('MOUSE', 'Look around') + row('C', 'Camera distance') + row('G', 'Hide this guide')
         : mode === 'foot'
-          ? row('W A S D', 'Move (camera direction)') + row('SHIFT', 'Sprint') + row('E', 'Get in vehicle') + row('MOUSE', 'Look around') + common + row('ESC', 'Pause') + row('G', 'Hide this guide')
-          : row('RIGHT MB', 'Aim (hold)') + row('LEFT MB', 'Shoot') + row('R', 'Reload') + row('SHIFT', 'Sprint') + common + row('E', 'Get in vehicle') + row('G', 'Hide this guide');
+          ? row('W A S D', 'Move (camera direction)') + row('SHIFT', 'Sprint') + row('E', 'Get in vehicle') + row('T', 'Play as the person next to you') + row('MOUSE', 'Look around') + common + row('ESC', 'Pause') + row('G', 'Hide this guide')
+          : mode === 'gun-grenade' ? row('RIGHT MB', 'Show throw arc (hold)') + row('LEFT MB', 'Throw grenade') + row('SHIFT', 'Sprint') + common + row('E', 'Get in vehicle') + row('G', 'Hide this guide')
+          : row('RIGHT MB', 'Aim (hold)') + row('LEFT MB', 'Shoot') + row('R', 'Change magazine') + row('SHIFT', 'Sprint') + common + row('E', 'Get in vehicle') + row('G', 'Hide this guide');
       ui.guide.classList.toggle('touch', mode === 'touch');
     }
   }
@@ -567,11 +779,8 @@ export class Game {
       if (inp.tapped('r')) ars.reload();
     } else if (ars.current) ars.select(null);
     const armed = onFoot && !!ars.current;
-    const locked = document.pointerLockElement === this.canvas;
     const fireTap = inp.tapped('mouse0'), fireHeld = inp.fireHeld;
-    if (!locked && !inp.touchMode && fireTap && !this.paused) {
-      try { const r = this.canvas.requestPointerLock?.() as unknown; (r as Promise<void> | undefined)?.catch?.(() => {}); } catch { /* not allowed: keep shooting without mouse-look */ }
-    }
+    if ((fireTap || inp.aimHeld) && !this.paused) this.lockMouse();
     // aim ray through the crosshair
     this.camera.updateMatrixWorld();
     this.camRay.origin.copy(this.camera.position);
@@ -604,7 +813,7 @@ export class Game {
       const W = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
       const shR = this.arms ? W(this.arms.ua) : new THREE.Vector3(pl.x, pl.y + 1.45, pl.z).addScaledVector(right, 0.2);
       const shL = this.arms?.lua ? W(this.arms.lua) : shR.clone().addScaledVector(right, -0.36);
-      const pose = ars.holdPose(shR, shL, dir, right);
+      const pose = ars.holdPose(shR, shL, dir, right, this.aimK);
       if (this.arms) {
         const A = this.arms, down = new THREE.Vector3(0, -1, 0), k = this.holdK;
         armIK(A.ua, A.fa, A.hand, pose.rh, down.clone().addScaledVector(right, 0.9), k);
@@ -626,7 +835,7 @@ export class Game {
     ars.update(dt, armed && fireHeld && this.aimK > 0.6, armed && (fireTap || (this.aimK > 0.6 && inp.tapped('mouse0'))), inp.aimHeld, this.camRay);
     if (ars.shots > before && ars.current) {
       // recoil: kick the view up, most of it comes back down by itself
-      const k = { pistol: 0.022, ak: 0.011, sniper: 0.06, rpg: 0.05 }[ars.current] * (inp.aimHeld ? 0.7 : 1);
+      const k = { pistol: 0.022, ak: 0.011, sniper: 0.06, rpg: 0.05, grenade: 0 }[ars.current] * (inp.aimHeld ? 0.7 : 1);
       this.camPitch -= k; this.kickAcc += k * 0.75; this.camYaw += (Math.random() - 0.5) * k * 0.5;
       this.effects.shake = Math.max(this.effects.shake, ars.current === 'rpg' ? 0.45 : ars.current === 'sniper' ? 0.22 : 0.06);
       this.ui.xhair.classList.add('fire'); this.xhairT = 0.12;
@@ -634,7 +843,7 @@ export class Game {
     if (this.kickAcc > 0) { const r = this.kickAcc * Math.min(1, dt * 7); this.camPitch += r; this.kickAcc -= r; }
     this.xhairT -= dt; if (this.xhairT <= 0) this.ui.xhair.classList.remove('fire');
     ars.updateVehicles(dt);
-    if (this.downT < 0 && this.t - this.lastHurtT > 5 && this.playerHp < 60) this.playerHp = Math.min(60, this.playerHp + dt * 4);
+    if (this.downT < 0 && this.t - this.lastHurtT > 5 && this.playerHp < 100) this.playerHp = Math.min(100, this.playerHp + dt * 6);
     // the player's own vehicle blew up
     if (pl.vehicle?.wrecked) { const v = pl.vehicle; v.setDriver(null); pl.vehicle = null; pl.x = v.x + 3; pl.z = v.z + 3; }
     this.effects.setViewport(this.renderer.domElement.height, this.camera.fov);
@@ -675,6 +884,12 @@ export class Game {
       const d = Math.hypot(p.x - x, p.z - z);
       if (d < 55) { p.panic(x, z); witnesses++; }
     }
+    // drivers nearby: most floor it, some jump out and run
+    for (const v of this.traffic.vehicles) {
+      if (v.driver !== 'ai' || !v.ai || v.panicT > 0 || Math.hypot(v.x - x, v.z - z) > 45) continue;
+      if (Math.random() < 0.7 || Math.abs(v.speed) > 9) v.panicT = 6 + Math.random() * 4;
+      else { v.ai = null; v.speed = 0; v.vx *= 0.3; v.vz *= 0.3; v.setDriver(null); this.ejectDriver(v, false); }
+    }
     if (witnesses || this.police.nearestCop(x, z) < 80) this.crime(1, 'Shots fired');
   }
 
@@ -683,13 +898,13 @@ export class Game {
     this.police.chasers = this.police.chasers.filter((c) => !c.wrecked);
     this.crimeCooldown = 0;
     if (kind === 'ped') this.crime(2, 'Murder');
-    else if (kind === 'cop') this.crime(3, 'Police vehicle destroyed');
+    else if (kind === 'cop') this.crime(3, 'Attacked the police');
     else this.crime(1, 'Vehicle destroyed');
   }
 
   private hurtPlayer(dmg: number, fromX: number, fromZ: number) {
     if (this.downT >= 0) return;
-    this.playerHp -= dmg;
+    this.playerHp -= dmg * (this.player.vehicle ? 0.35 : 0.5);   // tough hero: takes a lot before going down
     this.lastHurtT = this.t;
     const pl = this.player;
     this.ui.hurt?.classList.remove('flash'); void this.ui.hurt?.offsetWidth; this.ui.hurt?.classList.add('flash');
@@ -731,7 +946,7 @@ export class Game {
           continue;
         }
         // a hard hit knocks an AI car out of traffic: it becomes a free rigid body
-        for (const v of [a, b]) if (kin(v) && -vn > 3.5) { v.ai = null; v.driver = null; v.hornUntil = this.t + 1.5; }
+        for (const v of [a, b]) if (kin(v) && -vn > 3.5) { v.hornUntil = this.t + 1.5; this.driverReacts(v, (v === a ? b : a).driver === 'player'); }
         const ia = kin(a) ? 0 : 1 / a.mass, ib = kin(b) ? 0 : 1 / b.mass;
         if (ia + ib === 0) continue;
         a.x -= nx * pen * ia / (ia + ib); a.z -= nz * pen * ia / (ia + ib);
@@ -752,6 +967,7 @@ export class Game {
           const other = mine === a ? b : a;
           if (mine && other.type === 'police' && -vn > 5) this.crime(1, 'Rammed a police car');
           if (mine && -vn > 7) this.arsenal?.damageVehicle(other, (-vn - 7) * 8);
+          if (-vn > 5) other.dent(px, other.y + 0.6, pz, (-vn - 5) * 0.012);
         }
       }
     }
@@ -762,11 +978,69 @@ export class Game {
   private updatePeds(dt: number) {
     const pl = this.player, v = pl.vehicle;
     const cam = this.camera.position;
+    // who you are looking at (name, job, health over the crosshair)
+    let look: Ped | null = null, lookD = this.aiming ? 45 : 9;
+    const ro = this.camRay.origin, rd = this.camRay.direction;
+    for (const p of this.peds) {
+      if (p.down > 0 || !p.human.group.visible) continue;
+      const t = (p.x - ro.x) * rd.x + (p.z - ro.z) * rd.z;
+      if (t <= 0 || t > lookD) continue;
+      if (Math.hypot(ro.x + rd.x * t - p.x, ro.z + rd.z * t - p.z) < 0.7) { look = p; lookD = t; }
+    }
+    const tag = this.ui.tag ?? (this.ui.tag = Object.assign(document.createElement('div'), { id: 'tag' }));
+    if (!tag.parentElement) document.body.appendChild(tag);
+    if (look && !v) {
+      const k = clamp(look.hp / look.maxHp, 0, 1);
+      const mood = look.angryT > 0 ? ' · <i>hostile</i>' : look.surrenderT > 0 ? ' · hands up' : look.fleeT > 0 ? ' · scared' : '';
+      tag.innerHTML = `<b>${look.name}</b> · ${look.roleLabel}${mood}<span><em style="width:${Math.round(k * 100)}%"></em></span>`;
+      tag.classList.add('show'); tag.classList.toggle('foe', look.angryT > 0);
+    } else tag.classList.remove('show');
     for (const p of this.peds) {
       // far people are not drawn or animated (skinned meshes are the most expensive thing to draw)
       p.human.group.visible = Math.hypot(p.x - cam.x, p.z - cam.z) < (this.lowGpu ? 70 : 100);
+      // two people stopping close together chat: they stop together and face each other
+      if (p.pauseT <= 0) p.chatWith = null;
+      else if (!p.chatWith && p.fleeT <= 0 && p.down === 0) {
+        for (const o of this.peds) {
+          if (o === p || o.down !== 0 || o.fleeT > 0 || Math.abs(o.x - p.x) > 2.4 || Math.abs(o.z - p.z) > 2.4) continue;
+          p.chatWith = o; o.chatWith = p; o.pauseT = p.pauseT = Math.max(p.pauseT, 4 + Math.random() * 5);
+          break;
+        }
+      }
+      p.target = p.angryT > 0 && this.downT < 0 ? pl : null;
       p.update(dt, this.world);
       const d = Math.hypot(p.x - pl.x, p.z - pl.z);
+      if (p.down === 0) {
+        // gun pointed at them
+        const ars = this.arsenal;
+        if (this.aiming && ars?.current && ars.current !== 'grenade' && d < 35 && p.reactCool <= 0) {
+          const o = this.camRay.origin, dv = this.camRay.direction;
+          const t = (p.x - o.x) * dv.x + (p.z - o.z) * dv.z;
+          if (t > 0 && Math.hypot(o.x + dv.x * t - p.x, o.z + dv.z * t - p.z) < 0.9) p.aimedAt(pl.x, pl.z);
+        }
+        // fists: an angry one hits you when close (gives up if you drive off)
+        p.hitCool -= dt;
+        if (p.angryT > 0) {
+          if (v && Math.abs(v.speed) > 6) p.angryT = Math.min(p.angryT, 2);
+          else if (!v && d < 1.35 && p.hitCool <= 0 && this.downT < 0) {
+            p.hitCool = 1.05;
+            this.hurtPlayer(7, p.x, p.z);
+            this.sound.crash(2);
+            if (this.effects) this.effects.shake = Math.max(this.effects.shake, 0.3);
+          }
+        }
+        // local goons don't like a gun being waved around near them
+        if (p.role === 'goon' && p.angryT <= 0 && !v && this.arsenal?.current && d < 9 && p.reactCool <= 0) { p.angryT = 16; p.reactCool = 8; }
+        // wounded: leaves a blood trail
+        if (p.hp < p.maxHp * 0.55 && Math.random() < dt * 2.5) this.effects?.blood(p.x, p.y + 0.85, p.z, 0, 0, 0.15);
+        // the horn clears the way
+        if (v && this.input.horn && d < 18) {
+          const ahead = (p.x - v.x) * v.dirX + (p.z - v.z) * v.dirZ, side = Math.abs((p.x - v.x) * -v.dirZ + (p.z - v.z) * v.dirX);
+          if (ahead > 0 && side < 3.5) p.flee(v.x, v.z, v.dirX, v.dirZ);
+        }
+        if (p.human.group.visible) this.posePed(p);
+      }
+      if (p.armed) this.updateShooter(p, dt, d);
       if (d > 260) p.dead = true;
       if (p.down === 0) for (const o of this.traffic.vehicles) {   // runaway / crashed cars hit people too
         if (o === v || o.dead || o.driver === 'ai' || Math.hypot(o.vx, o.vz) < 5) continue;
@@ -800,7 +1074,7 @@ export class Game {
         if (ahead > 0 && side < 2.5 && Math.random() < 0.6) p.flee(v.x, v.z, v.dirX, v.dirZ);
       }
     }
-    for (const p of this.peds) if (p.dead) this.scene.remove(p.human.group);
+    for (const p of this.peds) if (p.dead) { this.scene.remove(p.human.group); if (p.gun) this.scene.remove(p.gun); }
     this.peds = this.peds.filter((p) => !p.dead);
     const want = this.pedTarget;
     for (let i = 0; i < 2 && this.peds.length < want; i++) this.addPed(70, 200);
@@ -970,12 +1244,14 @@ export class Game {
       const name = this.world.placeName(pl.x, pl.z);
       if (place && name && place.textContent !== name) place.textContent = name;
       const vn = $('vehname');
-      if (vn) vn.textContent = v ? v.spec.name : 'On foot';
+      if (vn) vn.textContent = v ? v.name : 'On foot';
       const st = $('stars');
       if (st) {
         const s = this.police.stars;
         st.textContent = s ? '★'.repeat(s) + '☆'.repeat(5 - s) : '';
-        st.classList.toggle('flash', s > 0 && this.police.evadeT > 0.5);
+        st.classList.toggle('flash', s > 0 && (this.police.evadeT > 0.5 || this.police.respondT > 0));
+        const call = $('copcall');
+        if (call) call.textContent = s > 0 && this.police.respondT > 0 ? `Police on the way · ${Math.ceil(this.police.respondT)}s` : '';
       }
     }
     this.drawMinimap();

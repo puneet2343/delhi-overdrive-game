@@ -2,8 +2,8 @@
 const CODES: Record<string, string> = {
   KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyE: 'e', KeyF: 'f', KeyC: 'c', KeyM: 'm', KeyP: 'p', KeyH: 'h',
   ArrowUp: 'arrowup', ArrowDown: 'arrowdown', ArrowLeft: 'arrowleft', ArrowRight: 'arrowright',
-  Digit0: '0', Digit1: '1', Digit2: '2', Digit3: '3', Digit4: '4', Numpad0: '0', Numpad1: '1', Numpad2: '2', Numpad3: '3', Numpad4: '4',
-  KeyQ: 'q', KeyR: 'r', KeyG: 'g',
+  Digit0: '0', Digit1: '1', Digit2: '2', Digit3: '3', Digit4: '4', Digit5: '5', Numpad0: '0', Numpad1: '1', Numpad2: '2', Numpad3: '3', Numpad4: '4', Numpad5: '5',
+  KeyQ: 'q', KeyR: 'r', KeyG: 'g', KeyT: 't',
   Space: ' ', ShiftLeft: 'shift', ShiftRight: 'shift', Enter: 'enter', NumpadEnter: 'enter', Escape: 'escape',
 };
 function keyName(e: KeyboardEvent): string | null {
@@ -52,14 +52,21 @@ export class Input {
     on('mousedown', (e) => {
       if (e.target !== canvas && document.pointerLockElement !== canvas) return;
       if (e.button === 0) { mouseDown = true; lx = e.clientX; ly = e.clientY; this.fireHeld = true; this.pressed.add('mouse0'); }
-      if (e.button === 2) this.aimHeld = true;
+      if (e.button === 2) { this.aimHeld = true; mouseDown = true; lx = e.clientX; ly = e.clientY; }   // right-drag also turns the camera
     });
-    on('mouseup', (e) => { if (e.button === 0) { mouseDown = false; this.fireHeld = false; } if (e.button === 2) this.aimHeld = false; });
+    on('mouseup', (e) => {
+      if (e.button === 0) { this.fireHeld = false; }
+      if (e.button === 2) this.aimHeld = false;
+      if (!this.fireHeld && !this.aimHeld) mouseDown = false;
+    });
     on('contextmenu', (e) => { if (e.target === canvas) e.preventDefault(); });
     on('mousemove', (e) => {
       if (document.pointerLockElement === canvas) {   // mouse-look while a weapon is out
-        this.camYawDelta += e.movementX * 0.0029 * this.sens;
-        this.camPitchDelta += e.movementY * 0.0024 * this.sens;
+        // Chrome sometimes reports one huge jump right after locking: ignore it
+        if (Math.abs(e.movementX) > 250 || Math.abs(e.movementY) > 250) return;
+        const k = this.aimHeld ? 0.65 : 1;   // finer control while aiming down the sights
+        this.camYawDelta += e.movementX * 0.0024 * this.sens * k;
+        this.camPitchDelta += e.movementY * 0.002 * this.sens * k;
         return;
       }
       if (!mouseDown) return;

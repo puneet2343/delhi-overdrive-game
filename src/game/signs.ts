@@ -63,7 +63,7 @@ export class Atlas {
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
     const tex = new THREE.CanvasTexture(this.cv);
-    tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8; tex.generateMipmaps = true;
+    tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 16; tex.generateMipmaps = true;   // sharp at grazing angles
     const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5, metalness: 0.05, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.12 }));
     m.receiveShadow = true;
     return m;
@@ -279,7 +279,7 @@ export class GiantFlag {
       const a = (i / 24) * Math.PI * 2;
       g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r); g.stroke();
     }
-    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 16;
 
     this.geo = new THREE.PlaneGeometry(W, Hf, 28, 12);
     this.geo.translate(W / 2, 0, 0);

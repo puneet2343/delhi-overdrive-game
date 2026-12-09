@@ -242,6 +242,11 @@ export class Effects {
     if (dust) for (let i = 0; i < 3; i++) this.soft.emit(x + R(0.1), y, z + R(0.1), R(0.6), rnd(0.4, 1.2), R(0.6), { life: rnd(0.8, 1.4), size: 0.25, grow: 1.1, drag: 2.5, c0: 0xb3a892, a: 0.5, spin: R(1) });
   }
 
+  /** Shattering car glass: a spray of small bright shards falling. */
+  glass(x: number, y: number, z: number, amount = 1) {
+    for (let i = 0; i < 26 * amount; i++) this.glow.emit(x + R(0.3), y + R(0.15), z + R(0.3), R(2.2), Math.random() * 1.8, R(2.2), { life: rnd(0.4, 0.9), size: rnd(0.02, 0.05), grav: 9.8, c0: 0xeaf8ff, c1: 0x7f9aa8 });
+  }
+
   /** Smoke column (burning / damaged vehicles, rocket trails). */
   smoke(x: number, y: number, z: number, dark = true, fire = false) {
     // rises fast and leans with a light breeze, so it forms a thinning column instead of a black ball

@@ -11,6 +11,8 @@ interface Variant {
   wheelsNearby?: boolean;
   length: number;       // target length in metres (used only if the file's own scale is far off)
   flip?: boolean;       // model faces -x after alignment
+  skip?: RegExp;        // parts to leave out (e.g. the hardtop of a roadster)
+  wheelRe?: RegExp;     // wheel meshes, when their names do not say so
 }
 
 const VARIANTS: Record<VType, Variant[]> = {
@@ -21,7 +23,12 @@ const VARIANTS: Record<VType, Variant[]> = {
     { file: 'cars', node: 'minivanbody', wheelsNearby: true, length: 4.6 },
     { file: 'service', node: 'taxi', length: 4.5 },
   ],
-  police: [{ file: 'service', node: 'policesedan', length: 4.6, flip: true }],
+  police: [{ file: 'dpolice', length: 4.9, wheelRe: /^Object_(29|31|33|35)$/ }],   // Delhi PCR-style car
+  sport: [
+    { file: 'lambo', length: 4.8, skip: /^roof \d/i },   // open roof: leave the hardtop panels out
+    { file: 'bmw', length: 4.7 },
+    { file: 'merc', length: 4.6 },
+  ],
   bus: [{ file: 'service', node: 'citybus', length: 11 }],
   truck: [{ file: 'truck', length: 6.5 }],
   auto: [{ file: 'auto1', length: 2.6, flip: true }, { file: 'auto2', length: 2.7, flip: true }],
@@ -53,6 +60,7 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
   root.traverse((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh) return;
+    if (v.skip && v.skip.test(m.name + ' ' + (m.parent?.name ?? ''))) return;
     fixOpaque(m);
     // skip flat ground/shadow planes that some files ship under the model
     const s = new THREE.Box3().setFromObject(m).getSize(new THREE.Vector3());
@@ -72,10 +80,17 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
   // copy meshes in world space (keeps the file's axis conversion)
   const g = new THREE.Group();
   const pts: THREE.Vector3[] = [];
+  const isWheel = (m: THREE.Mesh) => {
+    const mats = (Array.isArray(m.material) ? m.material : [m.material]).map((x) => x.name).join(' ');
+    const n = m.name + ' ' + (m.parent?.name ?? '') + ' ' + mats;
+    if (v.wheelRe) return v.wheelRe.test(m.name);
+    return /wheel|tire|tyre|rim\d*mtl|wh(rear|front)/i.test(n) && !/steer/i.test(n);
+  };
   for (const m of meshes) {
     const geo = m.geometry.clone();
     geo.applyMatrix4(m.matrixWorld);
     const mesh = new THREE.Mesh(geo, m.material);
+    if (isWheel(m)) mesh.userData.wheel = true;
     mesh.castShadow = true; mesh.receiveShadow = false;
     g.add(mesh);
     const pos = geo.attributes.position;
@@ -105,7 +120,52 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
   g.userData.height = size.y * s;
   g.userData.length = len * s;
   g.userData.key = `${v.file}:${v.node ?? ''}`;
-  return mergeByMaterial(g);
+  // wheels: every wheel part (tyre, rim, badge...) is cut per corner of the car and hung on one pivot per corner,
+  // so the whole wheel rolls and the front ones steer
+  const parts = g.children.filter((c) => c.userData.wheel) as THREE.Mesh[];
+  for (const w of parts) g.remove(w);
+  const out = mergeByMaterial(g);
+  const corners = new Map<string, THREE.Mesh[]>();
+  for (const w of parts) {
+    const geo = w.geometry.index ? w.geometry.toNonIndexed() : w.geometry;
+    const pos = geo.attributes.position;
+    const byCorner = new Map<string, number[]>();
+    for (let t = 0; t < pos.count; t += 3) {
+      const cx = (pos.getX(t) + pos.getX(t + 1) + pos.getX(t + 2)) / 3, cz = (pos.getZ(t) + pos.getZ(t + 1) + pos.getZ(t + 2)) / 3;
+      const k = (cx > 0 ? 'f' : 'r') + (cz > 0 ? 'R' : 'L');
+      let a = byCorner.get(k); if (!a) byCorner.set(k, a = []); a.push(t);
+    }
+    for (const [k, tris] of byCorner) {
+      const part = new THREE.BufferGeometry();
+      for (const name of Object.keys(geo.attributes)) {
+        const src = geo.attributes[name] as THREE.BufferAttribute, n = src.itemSize;
+        const arr = new Float32Array(tris.length * 3 * n);
+        let o = 0;
+        for (const t of tris) for (let j = 0; j < 3; j++) for (let c = 0; c < n; c++) arr[o++] = src.getComponent(t + j, c);
+        part.setAttribute(name, new THREE.BufferAttribute(arr, n));
+      }
+      let list = corners.get(k); if (!list) corners.set(k, list = []);
+      list.push(new THREE.Mesh(part, w.material));
+    }
+  }
+  if (corners.size !== 4) {   // unexpected layout: keep the wheels as they were (static)
+    for (const w of parts) { w.userData = {}; out.add(w); }
+    return out;
+  }
+  for (const list of corners.values()) {
+    const bb = new THREE.Box3();
+    for (const m of list) { m.geometry.computeBoundingBox(); bb.union(m.geometry.boundingBox!); }
+    const c = bb.getCenter(new THREE.Vector3());
+    const tmp = new THREE.Group();
+    for (const m of list) { m.geometry.translate(-c.x, -c.y, -c.z); tmp.add(m); }
+    const pivot = mergeByMaterial(tmp);
+    pivot.position.copy(c);
+    pivot.rotation.order = 'YZX';   // steer (y) after roll (z)
+    pivot.userData = { wheel: true, front: c.x > 0, r: Math.max(0.15, (bb.max.y - bb.min.y) / 2) };
+    pivot.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+    out.add(pivot);
+  }
+  return out;
 }
 
 /** One mesh per material: far fewer draw calls per vehicle. */
@@ -165,13 +225,30 @@ export async function loadVehicleModels(base: string) {
     }
     if (list.length) templates.set(type, list);
   }
+  // lighter window tint, so the people driving can be seen through the glass (like GTA)
+  const seen = new Set<THREE.Material>();
+  for (const list of templates.values()) for (const t of list) t.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    for (const mat of (Array.isArray(m.material) ? m.material : [m.material]) as THREE.MeshStandardMaterial[]) {
+      if (seen.has(mat) || !mat.transparent || !/glass|_gla/i.test(mat.name)) continue;
+      seen.add(mat);
+      mat.opacity = Math.min(mat.opacity, 0.4);
+      mat.depthWrite = false;
+      mat.roughness = Math.min(mat.roughness, 0.1); mat.metalness = Math.max(mat.metalness, 0.3);   // still shiny
+    }
+  });
 }
 
 /** A new instance of a realistic model for this vehicle type (shares geometry/materials), or null. */
+let forced: number | null = null;
+/** The next vehicleModel() call uses this variant (e.g. the Lamborghini parked at the start). */
+export function forceVariant(i: number | null) { forced = i; }
 export function vehicleModel(type: VType): THREE.Group | null {
   const list = templates.get(type);
   if (!list) return null;
-  const t = list[Math.floor(Math.random() * list.length)];
+  const t = list[forced !== null ? Math.min(forced, list.length - 1) : Math.floor(Math.random() * list.length)];
+  forced = null;
   const c = t.clone(true);
   c.userData = { ...t.userData };
   return c;
@@ -365,12 +442,15 @@ export interface RealHuman {
   root: THREE.Group; mixer: THREE.AnimationMixer | null;
   walk: THREE.AnimationAction | null; idle: THREE.AnimationAction | null; run: THREE.AnimationAction | null; death: THREE.AnimationAction | null;
   walkSpeed: number; runSpeed: number;
+  /** template file it was made from (to build the same person again, e.g. in a driver's seat) */
+  name: string;
 }
 
 /** A realistic, animated person (forward = +x, feet at y = 0), or null if none loaded. */
-export function humanModel(player = false): RealHuman | null {
+export function humanModel(player = false, name?: string): RealHuman | null {
   if (!humanTemplates.length) return null;
-  const pool = player ? humanTemplates.filter((t) => t.family === 'hik' && t.clips.walk).concat(humanTemplates.filter((t) => t.name === 'rp_eric')).slice(0, 1)
+  const named = name ? humanTemplates.filter((t) => t.name === name) : [];
+  const pool = named.length ? named : player ? humanTemplates.filter((t) => t.family === 'hik' && t.clips.walk).concat(humanTemplates.filter((t) => t.name === 'rp_eric')).slice(0, 1)
     : humanTemplates.filter((t) => t.family === 'rp');
   const t = (pool.length ? pool : humanTemplates)[Math.floor(Math.random() * (pool.length || humanTemplates.length))];
   const inner = skClone(t.scene) as THREE.Object3D;
@@ -396,7 +476,7 @@ export function humanModel(player = false): RealHuman | null {
   for (const a of [walk, idle, run]) if (a) { a.play(); a.time = Math.random() * a.getClip().duration; a.setEffectiveWeight(0); }
   if (death) { death.setLoop(THREE.LoopOnce, 1); death.clampWhenFinished = true; }
   const mocapWalk = t.family === 'hik' && !!mocap;
-  return { root, mixer, walk, idle, run, death, walkSpeed: mocapWalk ? 1.45 : 1.35, runSpeed: 4.6 };
+  return { root, mixer, walk, idle, run, death, walkSpeed: mocapWalk ? 1.45 : 1.35, runSpeed: 4.6, name: t.name };
 }
 
 /* --- aiming pose: arms point the gun along the aim direction (applied after the animation) --- */
@@ -534,3 +614,40 @@ export function aimArms(rig: ArmRig, dir: THREE.Vector3, twoHand: boolean, gunLe
   }
 }
 
+
+/* --- seated drivers: a person posed once (no animation running) to sit at the wheel or on a scooter --- */
+export type SeatKind = 'car' | 'bike' | 'auto';
+export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?: string): THREE.Object3D | null {
+  const hm = humanModel(player, name);
+  if (!hm) return null;
+  const root = hm.root;
+  if (hm.idle) { hm.idle.setEffectiveWeight(1); hm.mixer?.update(0); }
+  root.updateMatrixWorld(true);
+  const m = new Map<string, THREE.Object3D>();
+  root.traverse((o) => {
+    if (!(o as THREE.Bone).isBone) return;
+    const k = canon(o.name).replace(/^(upperarm|lowerarm|hand)_([lr])$/, (_, a, s) => (s === 'r' ? 'right' : 'left') + ({ upperarm: 'arm', lowerarm: 'forearm', hand: 'hand' } as Record<string, string>)[a]);
+    if (!m.has(k)) m.set(k, o);
+  });
+  const B = (n: string) => m.get(n);
+  const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).normalize();
+  const point = (a: string, b: string, d: THREE.Vector3) => { const x = B(a), y = B(b); if (x && y) pointBone(x, y, d, 1); };
+  // +x forward, +y up, +z the person's right
+  const bike = kind === 'bike';
+  point('spine', 'spine1', V(bike ? 0.35 : -0.12, 1, 0));
+  for (const [side, sz] of [['left', -1], ['right', 1]] as const) {
+    point(`${side}upleg`, `${side}leg`, bike ? V(0.75, -0.35, sz * 0.22) : V(1, 0.16, sz * 0.08));
+    point(`${side}leg`, `${side}foot`, bike ? V(0.05, -1, sz * 0.05) : V(0.8, -0.62, 0));   // feet forward on the pedals, above the floor
+    point(`${side}foot`, `${side}toebase`, V(1, -0.15, 0));
+    point(`${side}arm`, `${side}forearm`, bike ? V(0.75, -0.45, sz * 0.28) : V(0.55, -0.6, sz * 0.1));
+    point(`${side}forearm`, `${side}hand`, bike ? V(1, -0.2, sz * 0.05) : V(1, 0.18, -sz * 0.18));
+  }
+  root.updateMatrixWorld(true);
+  const hips = B('hips');
+  const hp = hips ? hips.getWorldPosition(new THREE.Vector3()) : new THREE.Vector3(0, 0.9, 0);
+  const holder = new THREE.Group();
+  root.position.set(-hp.x, hipY - hp.y, -hp.z);
+  holder.add(root);
+  holder.userData.shared = true;   // geometry is shared with the people templates: never dispose
+  return holder;
+}

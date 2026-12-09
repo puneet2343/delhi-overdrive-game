@@ -117,4 +117,16 @@ export class Sound {
   }
 
   click() { this.beep(2400, 0.03); }
+  /** Short filtered noise burst: tyre pop, magazine clack, grenade bounce. */
+  private burst(secs: number, freq: number, gain: number, type: BiquadFilterType = 'bandpass') {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx, n = this.noise(secs, 3);
+    const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = 1.2;
+    const g = ctx.createGain(); g.gain.value = gain;
+    n.connect(f).connect(g).connect(this.master); n.start();
+  }
+  pop() { this.burst(0.35, 600, 1.1, 'lowpass'); }
+  magOut() { this.burst(0.08, 2600, 0.5); }
+  magIn() { this.burst(0.06, 1800, 0.7); setTimeout(() => this.burst(0.05, 3200, 0.45), 90); }
+  tink(k = 1) { this.burst(0.07, 3800, 0.35 * k); }
 }

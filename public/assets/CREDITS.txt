@@ -32,3 +32,8 @@ sky: kloofendal_48d_partly_cloudy_puresky
 - "SVD (Dragunov) *Updated*" by WillyG99 — https://sketchfab.com/3d-models/svd-dragunov-updated-d4a9412275aa4974b146ad8ce9dc5fc2
 - "RPG 7 ( Free Model )" by javadbayat — https://sketchfab.com/3d-models/rpg-7-free-model-99c0af8a1803490a86edc48cd3bfc700
 Map data © OpenStreetMap contributors (ODbL), openstreetmap.org/copyright
+- "BMW M4 (F82)" by Mona x Supercars - CC Attribution - https://sketchfab.com/3d-models/bmw-m4-f82-1d24aac71183435eb6a5ecaba5c0434d (file bmw.glb)
+- "Mercedes-Benz SL 65 AMG Black Series (R230)" by Mona x Supercars - CC Attribution - https://sketchfab.com/3d-models/mercedes-benz-sl-65-amg-black-series-r230-84c255b8a34b496bb1cb076df5ff6e70 (file merc.glb)
+- "2018 Lamborghini Aventador LP740-4 S Roadster" by Ddiaz Design - CC Attribution - https://sketchfab.com/3d-models/2018-lamborghini-aventador-lp740-4-s-roadster-0b9d25de3d904cafa19310bcfa8cd432 (file lambo.glb)
+- "Delhi Police Car-ITA Scene2" by Car Simulator 2-Preview - CC Attribution - https://sketchfab.com/3d-models/delhi-police-car-ita-scene2-26442df13d2c450bacf74b280e487a1a (file dpolice.glb)
+- "Acacia ( From "Tree It")" by Paul (Sketchfab) - CC Attribution - https://sketchfab.com/3d-models/acacia-from-tree-it-350e77196b424ebc8d28b8e7fc7b509e (file acacia.glb)

@@ -28,6 +28,28 @@ const TURBAN = [0xff9933, 0x1f3f8a, 0xc0392b, 0xf2c418];
 
 export type Look = 'man' | 'kurta' | 'sari' | 'player';
 
+/** Who a person is: a name, a job, and how that changes the way they walk, stop, react and fight. */
+export type RoleId = 'office' | 'student' | 'vendor' | 'tourist' | 'labourer' | 'jogger' | 'elder' | 'business' | 'goon';
+interface RoleDef { label: string; w: number; speed: [number, number]; pause: number; brave: number; armed: number; hp: number }
+export const ROLES: Record<RoleId, RoleDef> = {
+  office: { label: 'Office worker', w: 18, speed: [1.4, 1.75], pause: 0.5, brave: 0.12, armed: 0, hp: 100 },
+  student: { label: 'College student', w: 14, speed: [1.2, 1.5], pause: 1.6, brave: 0.25, armed: 0, hp: 100 },
+  vendor: { label: 'Street vendor', w: 8, speed: [0.8, 1.0], pause: 4, brave: 0.3, armed: 0, hp: 110 },
+  tourist: { label: 'Tourist', w: 10, speed: [0.85, 1.1], pause: 2.2, brave: 0.02, armed: 0, hp: 90 },
+  labourer: { label: 'Labourer', w: 12, speed: [1.1, 1.3], pause: 1, brave: 0.45, armed: 0, hp: 130 },
+  jogger: { label: 'Jogger', w: 6, speed: [2.9, 3.4], pause: 0.15, brave: 0.2, armed: 0, hp: 110 },
+  elder: { label: 'Retired uncle-ji', w: 8, speed: [0.65, 0.85], pause: 2, brave: 0.05, armed: 0, hp: 70 },
+  business: { label: 'Rich businessman', w: 5, speed: [1.2, 1.4], pause: 0.8, brave: 1, armed: 0.7, hp: 140 },
+  goon: { label: 'Local goon', w: 4, speed: [1.0, 1.25], pause: 2.5, brave: 1, armed: 0.85, hp: 150 },
+};
+const NAMES = ['Aarav', 'Rohan', 'Kabir', 'Ishaan', 'Vikram', 'Arjun', 'Rahul', 'Sameer', 'Aditya', 'Karan', 'Manish', 'Deepak', 'Harpreet', 'Gurpreet', 'Imran', 'Faizan', 'Ananya', 'Priya', 'Neha', 'Pooja', 'Simran', 'Kavya', 'Meera', 'Riya', 'Sana', 'Ayesha', 'Divya', 'Nisha', 'Raj', 'Sunil', 'Ramesh', 'Mohan', 'Lakshmi', 'Sunita', 'Tenzin', 'Joseph'];
+function pickRole(): RoleId {
+  const all = Object.entries(ROLES) as [RoleId, RoleDef][];
+  let r = Math.random() * all.reduce((a, [, d]) => a + d.w, 0);
+  for (const [k, d] of all) { r -= d.w; if (r <= 0) return k; }
+  return 'office';
+}
+
 export class Human {
   group = new THREE.Group();
   legL: THREE.Mesh; legR: THREE.Mesh; armL: THREE.Mesh; armR: THREE.Mesh; body = new THREE.Group();
@@ -141,10 +163,45 @@ export class Ped {
   human = new Human();
   x = 0; z = 0; y = 0; h = 0;
   road!: RoadData; cum!: number[]; s = 0; dir = 1; side = 1; speed = 1.3;
+  /** natural walking: real (eased) speed, occasional stops to look around / chat, turning on the spot */
+  curSpd = 0; pauseT = 0; nextPause = 6 + Math.random() * 25; turnErr = 0; blockT = 0;
+  chatWith: { x: number; z: number } | null = null;
   down = 0; vx = 0; vz = 0; vy = 0; fleeT = 0; fleeX = 0; fleeZ = 0;
   dead = false;
   hp = 100;
   killed = false;
+  /** hands up while a gun is pointed at them (s); angry: goes for the player (s); who: the target */
+  surrenderT = 0; angryT = 0; reactCool = 0; hitCool = 0;
+  /** armed: carries a gun and shoots when hostile (rich / strong NPCs, police). keepDist: how close they come. */
+  armed = false; cop = false; keepDist = 1.15; shootCool = 1;
+  gun: THREE.Object3D | null = null;
+  copCar: object | null = null;
+  brave = Math.random() < 0.22;
+  target: { x: number; z: number } | null = null;
+  role: RoleId = 'office';
+  name = '';
+  get roleLabel() { return this.cop ? 'Delhi Police officer' : ROLES[this.role].label; }
+  get maxHp() { return this.cop ? 150 : ROLES[this.role].hp; }
+  /** Give this person a name and a job (sets speed, habits, courage, weapon, health). */
+  assignRole(role: RoleId = pickRole()) {
+    const d = ROLES[role];
+    this.role = role;
+    this.name = NAMES[Math.floor(Math.random() * NAMES.length)];
+    this.speed = d.speed[0] + Math.random() * (d.speed[1] - d.speed[0]);
+    this.brave = Math.random() < d.brave;
+    this.armed = Math.random() < d.armed;
+    this.hp = d.hp;
+    this.keepDist = this.armed ? 9 + Math.random() * 4 : 1.15;
+    this.nextPause = (6 + Math.random() * 25) / d.pause;
+  }
+  /** Someone pointed a gun at them: most freeze with their hands up, a few brave ones charge. */
+  aimedAt(fromX: number, fromZ: number) {
+    if (this.down > 0 || this.reactCool > 0 || this.angryT > 0) return;
+    this.reactCool = 6;
+    if (this.armed || (this.brave && Math.random() < 0.5)) { this.angryT = 14; this.fleeT = 0; return; }
+    this.surrenderT = 2.5 + Math.random() * 2.5; this.fleeT = 0;
+    this.fleeX = fromX; this.fleeZ = fromZ;   // remembered, to face and then run from
+  }
 
   spawn(world: World, px: number, pz: number, minD: number, maxD: number, rnd = Math.random): boolean {
     const roads = world.map.roads;
@@ -168,11 +225,39 @@ export class Ped {
       this.speed = 1.0 + rnd() * 0.7;
       this.x = x; this.z = z; this.down = 0; this.dead = false; this.hp = 100; this.killed = false; this.fleeT = 0;
       this.human.standUp();
+      this.assignRole();
       return true;
     }
     return false;
   }
   offset = 2;
+
+  /** Put this person at (x, z) (a driver climbing out, police leaving their car), walking the nearest footpath. */
+  placeAt(world: World, x: number, z: number): boolean {
+    let best = 120, br: RoadData | null = null, bs = 0;
+    for (const r of world.map.roads) {
+      if (r.b || r.w < 4) continue;
+      const p0 = r.p[0];
+      if (Math.abs(p0[0] - x) > 3000 || Math.abs(p0[1] - z) > 3000) continue;
+      let acc = 0;
+      for (let i = 1; i < r.p.length; i++) {
+        const a = r.p[i - 1], b = r.p[i], dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz) || 1;
+        const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (L * L)));
+        const d = Math.hypot(a[0] + dx * t - x, a[1] + dz * t - z);
+        if (d < best) { best = d; br = r; bs = acc + t * L; }
+        acc += L;
+      }
+    }
+    if (!br) return false;
+    this.road = br; this.cum = cumulative(br.p); this.s = bs;
+    this.side = br.d ? (Math.random() < 0.5 ? 1 : -1) : 0;
+    this.offset = br.d ? br.w / 2 + 1.6 : 0;
+    this.dir = Math.random() < 0.5 ? 1 : -1;
+    this.x = x; this.z = z; this.down = 0; this.dead = false; this.killed = false; this.fleeT = 0;
+    this.human.standUp();
+    this.assignRole();
+    return true;
+  }
 
   /** Knock over (hit by a vehicle). */
   spinRate = 0; tumble = 0;
@@ -192,7 +277,7 @@ export class Ped {
       this.down += dt;
       this.x += this.vx * dt; this.z += this.vz * dt; this.y += this.vy * dt;
       this.vy -= 9.8 * dt;
-      if (this.y <= 0) { this.y = 0; this.vy = 0; this.vx *= 0.8; this.vz *= 0.8; }
+      if (this.y <= 0.06) { this.y = 0.06; this.vy = 0; this.vx *= 0.8; this.vz *= 0.8; }
       const p = { x: this.x, z: this.z };
       world.resolveCircle(p, 0.3);
       this.x = p.x; this.z = p.z;
@@ -213,12 +298,42 @@ export class Ped {
       return;
     }
     let mvx: number, mvz: number, spd = this.speed;
-    if (this.fleeT > 0) {
+    this.reactCool -= dt;
+    if (this.surrenderT > 0) {   // hands up, facing the gun; then run
+      this.surrenderT -= dt;
+      this.curSpd += (0 - this.curSpd) * Math.min(1, dt * 8);
+      mvx = this.fleeX - this.x; mvz = this.fleeZ - this.z;
+      if (this.surrenderT <= 0) this.panic(this.fleeX, this.fleeZ);
+    } else if (this.angryT > 0 && this.target) {   // charging at the player
+      this.angryT -= dt;
+      mvx = this.target.x - this.x; mvz = this.target.z - this.z;
+      const l = Math.hypot(mvx, mvz) || 1;
+      const want = l > this.keepDist ? (l > this.keepDist + 4 ? 4.6 : 2.2) : 0;
+      this.curSpd += (want - this.curSpd) * Math.min(1, dt * 6);
+      this.x += (mvx / l) * this.curSpd * dt; this.z += (mvz / l) * this.curSpd * dt;
+      if (l > (this.cop ? 120 : 60)) this.angryT = 0;
+    } else if (this.fleeT > 0) {
       this.fleeT -= dt;
       mvx = this.fleeX; mvz = this.fleeZ; spd = 4.5;
-      this.x += mvx * spd * dt; this.z += mvz * spd * dt;
+      this.curSpd += (spd - this.curSpd) * Math.min(1, dt * 5);
+      this.x += mvx * this.curSpd * dt; this.z += mvz * this.curSpd * dt;
+      this.pauseT = 0;
     } else {
       const L = this.cum[this.cum.length - 1];
+      // stop now and then (look around, wait, chat), then walk on
+      let target = this.speed;
+      if (this.pauseT > 0) { this.pauseT -= dt; target = 0; }
+      else if ((this.nextPause -= dt) < 0) {
+        const pm = ROLES[this.role].pause;
+        this.pauseT = (2 + Math.random() * 6) * (this.role === 'vendor' ? 5 : this.role === 'tourist' ? 1.6 : 1);
+        this.nextPause = (12 + Math.random() * 30) / pm;
+      }
+      if (this.hp < this.maxHp * 0.55) target *= 0.55;   // wounded: limping
+      // a sharp change of direction is made slowly, nearly on the spot
+      const turnErr = Math.abs(this.turnErr);
+      target *= turnErr > 1.2 ? 0.12 : turnErr > 0.5 ? 0.55 : 1;
+      this.curSpd += (target - this.curSpd) * Math.min(1, dt * (target < this.curSpd ? 4 : 2.2));
+      spd = this.curSpd;
       this.s += this.dir * spd * dt;
       if (this.s > L || this.s < 0) { this.dir *= -1; this.s = Math.max(0, Math.min(L, this.s)); }
       const smp = sampleAt(this.road.p as P2[], this.cum, this.s);
@@ -226,19 +341,26 @@ export class Ped {
       const tx = smp.x - smp.dz * this.offset * sd, tz = smp.z + smp.dx * this.offset * sd;
       mvx = tx - this.x; mvz = tz - this.z;
       const l = Math.hypot(mvx, mvz) || 1;
-      const step = Math.min(l, spd * dt * 1.6);
-      this.x += (mvx / l) * step; this.z += (mvz / l) * step;
+      const step = Math.min(l, Math.max(spd, 0.2) * dt * 1.6);
+      if (l > 0.02) { this.x += (mvx / l) * step; this.z += (mvz / l) * step; }
       mvx /= l; mvz /= l;
+      if (l < 0.05) { mvx = Math.cos(this.h); mvz = Math.sin(this.h); }   // standing: keep facing
+      // standing next to someone: turn to them (looks like a chat)
+      if (this.pauseT > 0 && this.chatWith) { mvx = this.chatWith.x - this.x; mvz = this.chatWith.z - this.z; }
     }
     const p = { x: this.x, z: this.z };
-    if (world.resolveCircle(p, 0.3).hit && this.fleeT <= 0) { this.dir *= -1; }
+    if (world.resolveCircle(p, 0.3).hit && this.fleeT <= 0 && this.angryT <= 0 && this.blockT <= 0) { this.dir *= -1; this.blockT = 1.5; }
+    this.blockT -= dt;
     this.x = p.x; this.z = p.z;
     const th = Math.atan2(mvz, mvx);
     let d = th - this.h;
     while (d > Math.PI) d -= Math.PI * 2;
     while (d < -Math.PI) d += Math.PI * 2;
-    this.h += d * Math.min(1, dt * 8);
-    this.human.animate(dt, spd);
+    this.turnErr = d;
+    // human turn speed: quick for small corrections, ~3 rad/s when turning round
+    const maxTurn = (this.fleeT > 0 || this.angryT > 0 || this.surrenderT > 0 ? 7 : 3.2) * dt;
+    this.h += Math.max(-maxTurn, Math.min(maxTurn, d * Math.min(1, dt * 6)));
+    this.human.animate(dt, this.fleeT > 0 ? this.curSpd : this.curSpd);
     this.sync();
   }
 
@@ -246,7 +368,12 @@ export class Ped {
   damage(dmg: number, dx: number, dz: number, push = 1.5): boolean {
     if (this.killed) return false;
     this.hp -= dmg;
-    if (this.hp > 0) { this.panic(this.x - dx, this.z - dz); return false; }
+    if (this.hp > 0) {
+      // wounded: most run, the brave ones come for you
+      if (this.brave && this.hp > 40) { this.angryT = 14; this.fleeT = 0; this.surrenderT = 0; }
+      else this.panic(this.x - dx, this.z - dz);
+      return false;
+    }
     this.killed = true;
     if (this.down > 0) return true;
     this.down = 0.0001;
@@ -257,7 +384,9 @@ export class Ped {
 
   /** Run away from a danger point for several seconds. */
   panic(fromX: number, fromZ: number) {
-    if (this.down > 0) return;
+    if (this.down > 0 || this.angryT > 0) return;
+    this.surrenderT = 0;
+    if (this.armed && Math.hypot(this.x - fromX, this.z - fromZ) < 30) { this.angryT = 14; this.fleeT = 0; return; }   // armed: fights back
     let dx = this.x - fromX, dz = this.z - fromZ; const l = Math.hypot(dx, dz) || 1;
     dx /= l; dz /= l;
     const a = (Math.random() - 0.5) * 0.8, c = Math.cos(a), s = Math.sin(a);
@@ -273,6 +402,7 @@ export class Ped {
   }
 
   sync() {
+    if (this.down <= 0 && this.y < 0.06) this.y = 0.06;   // stand on the footpath, not in it
     this.human.group.position.set(this.x, this.y, this.z);
     this.human.group.rotation.y = -this.h;
   }

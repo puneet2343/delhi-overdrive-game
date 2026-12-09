@@ -3,7 +3,7 @@ import { angleDiff, clamp, pick, sampleAt } from './util';
 import { Vehicle, VType } from './vehicles';
 import type { World, GRef, GEdge } from './world';
 
-const TRAFFIC_MIX: VType[] = ['auto', 'auto', 'auto', 'car', 'car', 'car', 'car', 'bike', 'bike', 'bus', 'erick', 'truck', 'police'];
+const TRAFFIC_MIX: VType[] = ['auto', 'auto', 'auto', 'car', 'car', 'car', 'car', 'sport', 'bike', 'bike', 'bus', 'erick', 'truck', 'police'];
 
 /** Position + heading of an AI vehicle at distance s along its current edge, in travel direction. */
 function edgePose(e: GEdge, forward: boolean, s: number, lane: number) {
@@ -45,15 +45,22 @@ export class Traffic {
 
   remove(v: Vehicle) {
     this.scene.remove(v.group);
-    // Realistic models share their geometry with every other car of that model: never free it, or those cars vanish.
-    const shared = v.realModel ? v.group.children[0] : null;
-    v.group.traverse((o) => {
+    // Realistic vehicles and seated drivers share geometry with their templates: never free it, or every
+    // other car / person of that model vanishes. Only the vehicle's own built meshes are freed.
+    const free = (o: THREE.Object3D) => {
+      if (o.userData.shared) {   // shared model: only free what this car made its own (dents, cracked glass)
+        o.traverse((c) => {
+          const m = c as THREE.Mesh;
+          if (m.userData.ownGeo) m.geometry.dispose();
+          if (m.userData.cracked) (m.material as THREE.Material).dispose();
+        });
+        return;
+      }
       const m = o as THREE.Mesh;
-      if (!m.isMesh) return;
-      let p: THREE.Object3D | null = m;
-      while (p && p !== shared) p = p.parent;
-      if (!p) m.geometry.dispose();
-    });
+      if (m.isMesh) m.geometry.dispose();
+      for (const c of o.children) free(c);
+    };
+    free(v.group);
     v.dead = true;
   }
 
@@ -80,8 +87,24 @@ export class Traffic {
       if (v.dead || !v.ai || v.driver === 'player' || v.driver === 'police') continue;
       const ai = v.ai;
       const e = ai.ref.edge;
-      let target = (e.major ? 13 : 9) * (v.type === 'bus' || v.type === 'truck' ? 0.75 : v.type === 'erick' ? 0.6 : v.type === 'auto' ? 0.85 : v.type === 'bike' ? 1.1 : 1);
-      if (e.len - ai.s < 18) target = Math.min(target, 7);
+      const ag = v.aggr;
+      let target = (e.major ? 13 : 9) * (v.type === 'bus' || v.type === 'truck' ? 0.75 : v.type === 'erick' ? 0.6 : v.type === 'auto' ? 0.85 : v.type === 'bike' ? 1.1 : v.type === 'sport' ? 1.3 : 1) * (1 + 0.35 * ag);
+      // plan the junction ahead and brake for the corner: the sharper the turn, the slower
+      if (!ai.next && e.len - ai.s < 40) {
+        ai.next = this.nextRef(ai.ref);
+        ai.nextLane = this.laneFor(ai.next.edge, v.type);
+        const hOut = edgePose(e, ai.ref.forward, e.len, 0).h, hIn = edgePose(ai.next.edge, ai.next.forward, 0, 0).h;
+        ai.turn = Math.abs(angleDiff(hOut, hIn));
+      }
+      if (ai.next) {
+        const turn = ai.turn ?? 0, left = e.len - ai.s;
+        const corner = (turn > 2.6 ? 3 : turn > 1.2 ? 5.5 : turn > 0.5 ? 8 : 30) * (1 + 0.3 * ag);
+        // v^2 = vc^2 + 2 a d: be at corner speed when reaching the junction
+        target = Math.min(target, Math.sqrt(corner * corner + 2 * 3.2 * Math.max(0, left - 3)));
+      }
+      // scared (gunfire nearby): floor it and lean on the horn
+      if (v.panicT > 0) { v.panicT -= dt; target *= 1.8; if (t > v.hornUntil) v.hornUntil = t + 0.4 + Math.random() * 0.6; }
+      if (v.flatCount) target *= 0.45;   // limping along on a flat
       // brake for anything ahead in our lane
       const fx = Math.cos(v.h), fz = Math.sin(v.h);
       let nearest = 40;
@@ -94,18 +117,36 @@ export class Traffic {
       };
       for (const o of this.vehicles) if (o !== v && !o.dead) check(o.x, o.z, 2.2);
       for (const o of obstacles) check(o.x, o.z, 2.0);
-      const gap = v.spec.halfLen + 3.5;
-      if (nearest < 40) target = Math.min(target, Math.max(0, (nearest - gap) * 0.9));
-      if (nearest < gap + 1 && t > v.hornUntil + 4 && Math.random() < 0.02) v.hornUntil = t + 0.5;
-      v.speed += clamp(target - v.speed, -v.spec.brake * dt, v.spec.accel * dt);
+      const gap = v.spec.halfLen + 3.5 - 1.8 * ag;   // aggressive drivers tailgate
+      if (nearest < 40) target = Math.min(target, Math.max(0, (nearest - gap) * (0.9 + 0.4 * ag)));
+      if (nearest < gap + 1.5 && t > v.hornUntil + 4 - 3 * ag && Math.random() < 0.02 + 0.1 * ag) v.hornUntil = t + 0.4 + ag * 0.8;
+      // smooth speed changes: gentle for calm drivers, hard on the pedals for aggressive ones
+      v.speed += clamp(target - v.speed, -v.spec.brake * (0.6 + 0.4 * ag) * dt, v.spec.accel * (0.55 + 0.6 * ag) * dt);
       if (v.speed < 0) v.speed = 0;
       ai.s += v.speed * dt;
       while (ai.s > ai.ref.edge.len) {
         ai.s -= ai.ref.edge.len;
-        ai.ref = this.nextRef(ai.ref);
-        ai.lane = this.laneFor(ai.ref.edge, v.type);
+        ai.prev = ai.ref; ai.prevLane = ai.lane;
+        ai.ref = ai.next ?? this.nextRef(ai.ref);
+        ai.lane = ai.next ? ai.nextLane! : this.laneFor(ai.ref.edge, v.type);
+        ai.next = undefined;
       }
-      const pose = edgePose(ai.ref.edge, ai.ref.forward, ai.s, ai.lane);
+      // corners: a curve from a few metres before the junction to a few metres after it (no snapping)
+      let pose = edgePose(ai.ref.edge, ai.ref.forward, ai.s, ai.lane);
+      const cr = (a: GEdge, b: GEdge) => Math.min(8, a.len / 3, b.len / 3);
+      const curve = (A: GRef, la: number, B: GRef, lb: number, u: number, R: number) => {
+        const p0 = edgePose(A.edge, A.forward, A.edge.len - R, la), p1 = edgePose(A.edge, A.forward, A.edge.len, (la + lb) / 2), p2 = edgePose(B.edge, B.forward, R, lb);
+        const a = (1 - u) * (1 - u), b = 2 * u * (1 - u), c = u * u;
+        const dx = 2 * (1 - u) * (p1.x - p0.x) + 2 * u * (p2.x - p1.x), dz = 2 * (1 - u) * (p1.z - p0.z) + 2 * u * (p2.z - p1.z);
+        return { x: a * p0.x + b * p1.x + c * p2.x, z: a * p0.z + b * p1.z + c * p2.z, h: Math.atan2(dz, dx) };
+      };
+      if (ai.next && ai.next.edge !== ai.ref.edge) {
+        const R = cr(ai.ref.edge, ai.next.edge), left = ai.ref.edge.len - ai.s;
+        if (left < R) pose = curve(ai.ref, ai.lane, ai.next, ai.nextLane!, (R - left) / (2 * R), R);
+      } else if (ai.prev && ai.prev.edge !== ai.ref.edge) {
+        const R = cr(ai.prev.edge, ai.ref.edge);
+        if (ai.s < R) pose = curve(ai.prev, ai.prevLane!, ai.ref, ai.lane, 0.5 + ai.s / (2 * R), R);
+      }
       // knocked off line by a crash: ease back
       ai.pushX *= Math.max(0, 1 - dt * 1.2); ai.pushZ *= Math.max(0, 1 - dt * 1.2);
       const nx = pose.x + ai.pushX, nz = pose.z + ai.pushZ;
@@ -113,7 +154,7 @@ export class Traffic {
       v.z += (nz - v.z) * Math.min(1, dt * 10);
       v.h += angleDiff(v.h, pose.h) * Math.min(1, dt * 6);
       v.setKinematic(Math.cos(v.h) * v.speed, Math.sin(v.h) * v.speed, dt);
-      v.y = ai.ref.edge.bridge ? this.world.heightAt(v.x, v.z, v.y) : v.y * 0.8;
+      v.y = ai.ref.edge.bridge ? this.world.heightAt(v.x, v.z, v.y) : 0.08 + (v.y - 0.08) * 0.8;
     }
     // keep the population around the player
     for (const v of this.vehicles) {
@@ -144,9 +185,17 @@ export class Police {
 
   constructor(private world: World, private traffic: Traffic) {}
 
+  /** Seconds until the police turn up (someone has to call them first). Longer early in the game. */
+  respondT = 0;
+  playTime = 0;
   addStar(n = 1) {
+    const was = this.stars;
     this.stars = Math.min(5, this.stars + n);
     this.evadeT = 0;
+    if (was === 0 && this.stars > 0) {
+      const base = this.playTime < 240 ? 45 : 28;   // first minutes: let people enjoy the city
+      this.respondT = base / Math.sqrt(this.stars);
+    } else this.respondT = Math.min(this.respondT, 12 / this.stars);
   }
 
   clear() {
@@ -202,17 +251,22 @@ export class Police {
 
   update(dt: number, px: number, pz: number, playerSpeed: number, t: number): 'busted' | 'evaded' | null {
     const world = this.world;
+    this.playTime += dt;
     if (this.stars === 0) { this.bustT = 0; return null; }
-    // recruit nearby patrol cars, spawn more as the stars grow
-    const want = Math.min(1 + this.stars, 5);
+    this.respondT -= dt;
+    // recruit patrol cars, spawn more as the stars grow -- only once the call has gone through
+    // (a patrol car that saw it happen, very close, reacts after a few seconds)
+    const want = Math.min(this.stars, 4);
     for (const v of this.traffic.vehicles) {
       if (this.chasers.length >= want) break;
-      if (v.type === 'police' && !v.dead && !this.chasers.includes(v) && v.driver !== 'player' && Math.hypot(v.x - px, v.z - pz) < 300) {
+      const dd = Math.hypot(v.x - px, v.z - pz);
+      if (this.respondT > 0 && !(dd < 45 && this.respondT < this.stars * 12)) continue;
+      if (v.type === 'police' && !v.dead && !this.chasers.includes(v) && v.driver !== 'player' && dd < 300) {
         v.setDriver('police'); v.ai = null; this.chasers.push(v);
       }
     }
     this.chasers = this.chasers.filter((v) => !v.dead && v.driver === 'police');
-    if (this.chasers.length < want && Math.random() < dt * 0.8) {
+    if (this.respondT <= 0 && this.chasers.length < want && Math.random() < dt * 0.35) {
       const v = this.traffic.spawnOne(px, pz, 140, 260, 'police');
       if (v) { v.setDriver('police'); v.ai = null; this.chasers.push(v); }
     }
@@ -224,7 +278,28 @@ export class Police {
       const d = Math.hypot(px - v.x, pz - v.z);
       closest = Math.min(closest, d);
       if (d > 650) { this.traffic.remove(v); continue; }
-      // direct pursuit when close or in clear line, else follow the road route
+      if (v.deployed) { v.drive(dt, 0, 1, 0, true, world); continue; }   // parked, officers out
+      this.pursue(v, px, pz, dt, replan);
+    }
+    // bust when a cop is right next to a (nearly) stopped player
+    if (closest < 8 && playerSpeed < 2.2) {
+      this.bustT += dt;
+      if (this.bustT > 3.5) { this.bustT = 0; return 'busted'; }
+    } else this.bustT = Math.max(0, this.bustT - dt);
+    // evade when no cop is close
+    if (closest > 150 && (this.respondT <= 0 || this.stars <= 1)) {
+      this.evadeT += dt;
+      if (this.evadeT > (this.respondT > 0 ? 14 : 8 + this.stars * 2)) { this.evadeT = 0; this.clear(); return 'evaded'; }
+    } else this.evadeT = 0;
+    void t;
+    return null;
+  }
+
+  /** Drive a free vehicle after a target: straight at it when close / in view, else along the road route. */
+  pursue(v: Vehicle, px: number, pz: number, dt: number, replan: boolean, ram = false) {
+    const world = this.world;
+    {
+      const d = Math.hypot(px - v.x, pz - v.z);
       let tx = px, tz = pz;
       const clear = d < 45 || this.lineClear(v.x, v.z, px, pz);
       if (!clear) {
@@ -235,7 +310,10 @@ export class Police {
       const want = Math.atan2(tz - v.z, tx - v.x);
       const diff = angleDiff(v.h, want);
       let throttle = 1, brake = 0, steer = clamp(diff * 2.2, -1, 1);
-      if (d < 9) { throttle = 0; brake = 1; }
+      // police keep their distance (no ramming): ease off inside 30 m, stop at 13 m
+      const vsp = Math.hypot(v.vx, v.vz), sd = 13 + (vsp * vsp) / (2 * v.spec.brake * 0.8);   // stopping distance
+      if (!ram && d < sd) { throttle = 0; brake = 1; }
+      else if (!ram && d < sd + 17) throttle = (d - sd) / 17;
       else if (Math.abs(diff) > 1.6 && v.speed > 12) { throttle = 0; brake = 0.6; }
       // unstick: reverse for a moment
       if (Math.abs(v.speed) < 1 && d > 10) v.stuckT += dt; else v.stuckT = 0;
@@ -243,18 +321,6 @@ export class Police {
       if (v.reverseT > 0) { v.reverseT -= dt; throttle = 0; brake = 1; steer = -steer; }
       v.drive(dt, throttle, brake, steer, false, world);
     }
-    // bust when a cop is right next to a (nearly) stopped player
-    if (closest < 8 && playerSpeed < 2.2) {
-      this.bustT += dt;
-      if (this.bustT > 2.2) { this.bustT = 0; return 'busted'; }
-    } else this.bustT = Math.max(0, this.bustT - dt);
-    // evade when no cop is close
-    if (closest > 150) {
-      this.evadeT += dt;
-      if (this.evadeT > 7 + this.stars * 2) { this.evadeT = 0; this.clear(); return 'evaded'; }
-    } else this.evadeT = 0;
-    void t;
-    return null;
   }
 
   private lineClear(ax: number, az: number, bx: number, bz: number) {

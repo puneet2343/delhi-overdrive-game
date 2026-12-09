@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { TreeRef } from './trees';
 import { triMat, TexName } from './materials';
 import {
   Builder, Grid, P2, clamp, closestOnSeg, cumulative, hash2, mulberry32, pointInPoly, polyArea, sampleAt,
@@ -39,6 +40,9 @@ function triFacing(out: number[], a: number[], b: number[], c: number[], nx: num
   if (cx * nx + cy * ny + cz * nz < 0) out.push(...a, ...c, ...b);
   else out.push(...a, ...b, ...c);
 }
+
+/** Height of the road surface above the ground plane: vehicles and people stand on it, not in it. */
+export const ROAD_Y = 0.08;
 
 /** Flat ribbon along a polyline at height y (or per-point heights ys). */
 function ribbon(out: number[], pts: P2[], hw: number, y: number, ys?: number[]) {
@@ -650,13 +654,18 @@ export class World {
       const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, list.length);
       const crowns = new THREE.InstancedMesh(crownGeo, crownMat, list.length);
       list.forEach(([x, z], i) => {
-        const s = 0.8 + hash2(x, z) * 0.7;
-        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), hash2(z, x) * 6.28);
-        m.compose(pos.set(x, 0, z), q, sc.set(s, s * (0.9 + hash2(x + 1, z) * 0.4), s));
+        const s = 0.8 + hash2(x, z) * 0.7, sy = 0.9 + hash2(x + 1, z) * 0.4, rot = hash2(z, x) * 6.28;
+        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rot);
+        m.compose(pos.set(x, 0, z), q, sc.set(s, s * sy, s));
         trunks.setMatrixAt(i, m);
         crowns.setMatrixAt(i, m);
+        const ref: TreeRef = { x, z, s, sy, rot, trunks, crowns, i, m: m.clone() };
+        const gk = `${Math.floor(x / this.treeCell)},${Math.floor(z / this.treeCell)}`;
+        let gl = this.treeGrid.get(gk); if (!gl) this.treeGrid.set(gk, gl = []); gl.push(ref);
         crowns.setColorAt(i, col.set(greens[Math.floor(hash2(x, z + 3) * greens.length)]));
-        this.addSolid({ kind: 'circle', x, z, r: 0.45 * s });
+        const solid: Solid = { kind: 'circle', x, z, r: 0.45 * s };
+        this.addSolid(solid);
+        ref.solid = solid;
       });
       trunks.computeBoundingSphere(); crowns.computeBoundingSphere();
       crowns.castShadow = true;
@@ -667,6 +676,27 @@ export class World {
     this.treeCount = spots.length;
   }
   treeCount = 0;
+  /** every tree, bucketed in 80 m cells (the realistic near-tree swap looks them up) */
+  treeGrid = new Map<string, TreeRef[]>();
+  readonly treeCell = 80;
+  /** Take out the trees within w metres of the segment a-b (keeps a view clear, e.g. to the flag). */
+  clearTrees(ax: number, az: number, bx: number, bz: number, w: number) {
+    const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
+    const gone = new Set<object>(), zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (const [k, list] of this.treeGrid) {
+      const keep = list.filter((t) => {
+        const u = Math.max(0, Math.min(1, ((t.x - ax) * dx + (t.z - az) * dz) / L2));
+        if (Math.hypot(ax + dx * u - t.x, az + dz * u - t.z) >= w) return true;
+        t.trunks.setMatrixAt(t.i, zero); t.crowns.setMatrixAt(t.i, zero);
+        t.trunks.instanceMatrix.needsUpdate = t.crowns.instanceMatrix.needsUpdate = true;
+        t.m.copy(zero);
+        if (t.solid) gone.add(t.solid);
+        return false;
+      });
+      this.treeGrid.set(k, keep);
+    }
+    if (gone.size) for (const [k, c] of this.solids.cells) this.solids.cells.set(k, c.filter((s) => !gone.has(s)));
+  }
 
   private buildMinimap() {
     const { minx, maxx, minz, maxz } = this.bounds;
@@ -797,7 +827,7 @@ export class World {
 
   /** Ground height: 0, or the flyover deck when the mover was already up there / climbing a ramp. */
   heightAt(x: number, z: number, prevY: number): number {
-    let out = 0;
+    let out = ROAD_Y;   // road surface (roads are drawn 8 cm up)
     for (const b of this.bridges) {
       if (x < b.minx || x > b.maxx || z < b.minz || z > b.maxz) continue;
       let best = Infinity, bs = 0;

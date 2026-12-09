@@ -42,6 +42,7 @@ export default function GameView() {
         <div id="topbar">
           <div id="place">Kartavya Path</div>
           <div id="stars" />
+          <div id="copcall" />
         </div>
         <div id="speedo"><span id="speed">0</span><small>km/h</small><div id="vehname">On foot</div></div>
         <canvas id="minimap" width={180} height={180} />
