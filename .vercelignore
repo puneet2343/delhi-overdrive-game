@@ -1,0 +1,15 @@
+.sketchfab-token
+CLAUDE.md
+COPILOT_TASKS.md
+.claude
+data
+shots
+shots-3d
+shots-3d-final
+node_modules
+.next
+out
+tools/__pycache__
+*.log
+.vercel
+.env*

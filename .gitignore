@@ -13,3 +13,6 @@ shots*/
 CLAUDE.md
 COPILOT_TASKS.md
 .claude/
+
+.vercel
+.env*
