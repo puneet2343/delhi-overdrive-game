@@ -20,7 +20,7 @@ export default function GameView() {
         const game = new Game(canvasRef.current);
         gameRef.current = game;
         await game.init(setStatus);
-        if (!disposed) setReady(true);
+        if (!disposed) { setReady(true); game.attract(); }
       } catch (e) {
         console.error(e);
         setError('Could not start the game. Please use a browser with WebGL (Chrome, Edge, Safari, Firefox).');
@@ -61,21 +61,29 @@ export default function GameView() {
       </div>
 
       {!playing && (
-        <div id="start">
-          <div className="card">
-            <h1>Delhi <span>Overdrive</span></h1>
-            <p className="tag">Connaught Place · India Gate · New Delhi</p>
-            {error ? <div id="loading">{error}</div> : !ready ? <div id="loading">{status}</div> : (
-              <button id="play" onClick={play}>PLAY</button>
+        <div id="start" className={ready ? 'live' : ''}>
+          <div className="hero">
+            <div className="kicker">NEW DELHI · OPEN WORLD</div>
+            <h1>DELHI<br /><span>OVERDRIVE</span></h1>
+            <p className="tag">Connaught Place · India Gate · Kartavya Path</p>
+            {error ? <div id="loading">{error}</div> : !ready ? (
+              <div id="loading"><div className="lbar"><i /></div>{status}</div>
+            ) : (
+              <button id="play" onClick={play}>PRESS TO PLAY</button>
             )}
-            <div className="keys">
-              <div><b>W A S D</b> / arrows — walk · drive</div>
-              <div><b>E</b> — get in / out of a vehicle</div>
-              <div><b>1</b> pistol · <b>2</b> AK-47 · <b>3</b> sniper · <b>4</b> RPG · <b>0</b> fists · <b>Q</b> next</div>
-              <div><b>Left click</b> shoot · <b>Right click</b> aim/zoom · <b>R</b> reload</div>
-              <div><b>Shift</b> run · <b>Space</b> brake · <b>H</b> horn</div>
-              <div><b>C</b> camera · <b>M</b> sound · <b>G</b> guide · <b>Esc</b> pause · click to look with the mouse</div>
-              <div>Phones: left stick + buttons</div>
+          </div>
+          <div className="controls">
+            <div className="col"><h3>ON FOOT</h3>
+              <p><kbd>W A S D</kbd>Move</p><p><kbd>SHIFT</kbd>Sprint</p><p><kbd>MOUSE</kbd>Look around</p><p><kbd>E</kbd>Get in a vehicle</p>
+            </div>
+            <div className="col"><h3>DRIVING</h3>
+              <p><kbd>W / S</kbd>Gas / brake, reverse</p><p><kbd>A / D</kbd>Steer</p><p><kbd>SPACE</kbd>Handbrake · drift</p><p><kbd>H</kbd>Horn</p>
+            </div>
+            <div className="col"><h3>WEAPONS</h3>
+              <p><kbd>1 2 3 4</kbd>Pistol · AK-47 · Sniper · RPG</p><p><kbd>0</kbd>Fists</p><p><kbd>RIGHT MB</kbd>Aim</p><p><kbd>LEFT MB</kbd>Shoot · <kbd>R</kbd>Reload</p>
+            </div>
+            <div className="col"><h3>GAME</h3>
+              <p><kbd>C</kbd>Camera distance</p><p><kbd>G</kbd>Show / hide guide</p><p><kbd>M</kbd>Sound</p><p><kbd>ESC</kbd>Pause</p>
             </div>
           </div>
         </div>

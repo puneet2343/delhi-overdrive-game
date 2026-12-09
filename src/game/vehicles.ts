@@ -235,6 +235,17 @@ export class Vehicle {
      (less with the handbrake -> drift), steering sets a target yaw rate limited by grip (understeer
      at speed), engine force falls off near top speed, body pitches/rolls with the forces. */
   vx = 0; vz = 0; w = 0;
+  /* vertical + tumble state: cars can jump, fall off ledges, roll over and land on their roof */
+  vy = 0; airborne = false; flipped = false;
+  pitch = 0; roll = 0; wp = 0; wr = 0;
+  private groundPitch = 0;
+  landImpact = 0;
+  /** Throw the vehicle (explosions, big crashes): upward speed, push, spin. */
+  launch(vx: number, vy: number, vz: number, spin: number) {
+    this.vx += vx; this.vz += vz; this.vy = Math.max(this.vy, vy);
+    this.airborne = vy > 0.5 || this.airborne;
+    this.wr += (Math.random() - 0.5) * spin * 2; this.wp += (Math.random() - 0.5) * spin; this.w += (Math.random() - 0.5) * spin * 0.6;
+  }
   pitchVis = 0; rollVis = 0; slip = 0;
   private accLong = 0; private accLat = 0;
   get mass() { return this.spec.mass; }
@@ -243,6 +254,13 @@ export class Vehicle {
 
   drive(dt: number, throttle: number, brake: number, steer: number, handbrake: boolean, world: World): number {
     const s = this.spec;
+    if (this.airborne) {   // no grip in the air: keep momentum, spin freely
+      this.x += this.vx * dt; this.z += this.vz * dt;
+      this.h += this.w * dt; this.w *= 1 - 0.3 * dt;
+      this.steerVis += (clamp(steer, -1, 1) * s.steer - this.steerVis) * Math.min(1, dt * 5);
+      return this.collideWorld(world, dt);
+    }
+    if (this.flipped) { throttle = 0; brake = 1; steer = 0; handbrake = true; }
     const two = this.type === 'bike';
     const heavy = this.type === 'bus' || this.type === 'truck';
     const mu = two ? 10 : heavy ? 5.5 : this.type === 'auto' || this.type === 'erick' ? 6.5 : 9.5;   // max sideways accel (m/s^2)
@@ -327,9 +345,50 @@ export class Vehicle {
       this.w += ((ox + r.nx * c.r) * jz - (oz + r.nz * c.r) * jx) / this.inertia * 0.5;
     }
     if (impact > 0) this.speed = this.vx * this.dirX + this.vz * this.dirZ;
+    return Math.max(impact, this.vertical(world, dt));
+  }
+
+  /** Gravity, leaving the ground over crests / ledges, landing, and tilt on slopes. Returns landing impact. */
+  private vertical(world: World, dt: number): number {
+    const s = this.spec;
     const ny = world.heightAt(this.x, this.z, this.y);
-    this.y += (ny - this.y) * Math.min(1, dt * 20);
-    return impact;
+    let impact = 0;
+    if (!this.airborne) {
+      const want = (ny - this.y) / dt;   // vertical speed needed to stay on the road
+      if ((this.vy > 1.2 && want < this.vy - 9.8 * dt * 2.5) || ny < this.y - 0.45) this.airborne = true;   // crest at speed / off a ledge
+      else {
+        this.vy = clamp(want, -25, 25);
+        this.y = ny;
+        // nose follows the road slope (flyover ramps)
+        const fx = Math.cos(this.h), fz = Math.sin(this.h), hl = s.halfLen * 0.8;
+        const a = world.heightAt(this.x + fx * hl, this.z + fz * hl, this.y), b = world.heightAt(this.x - fx * hl, this.z - fz * hl, this.y);
+        this.groundPitch += (Math.atan2(a - b, hl * 2) - this.groundPitch) * Math.min(1, dt * 10);
+        // back on the wheels after a tumble (unless it is lying on its roof)
+        if (!this.flipped) {
+          this.wr += (-this.roll * 60 - this.wr * 9) * dt; this.wp += (-this.pitch * 60 - this.wp * 9) * dt;
+          this.roll += this.wr * dt; this.pitch += this.wp * dt;
+          if (Math.abs(this.roll) < 0.002 && Math.abs(this.wr) < 0.01) { this.roll = 0; this.wr = 0; }
+        }
+      }
+    }
+    if (this.airborne) {
+      this.vy -= 9.8 * dt;
+      this.y += this.vy * dt;
+      this.roll += this.wr * dt; this.pitch += this.wp * dt;
+      this.wp -= 0.35 * dt;   // nose drops a little in flight
+      if (this.y <= ny) {
+        this.y = ny;
+        impact = -this.vy;
+        const rollN = Math.atan2(Math.sin(this.roll), Math.cos(this.roll));
+        if (Math.abs(rollN) > 1.35 && this.type !== 'bike') {   // came down on its side / roof
+          this.flipped = true; this.roll = Math.sign(rollN) * Math.PI; this.pitch = 0; this.wr = this.wp = 0;
+        } else { this.roll = rollN; this.wr *= -0.3; this.wp *= -0.3; }
+        if (impact > 4) { this.vy = impact * 0.22; this.vx *= 0.8; this.vz *= 0.8; }
+        else { this.vy = 0; this.airborne = false; }
+      }
+    }
+    this.landImpact = impact;
+    return impact > 3 ? impact * 0.8 : 0;
   }
 
   sync(t: number) {
@@ -339,8 +398,11 @@ export class Vehicle {
     const kP = heavy ? 0.006 : 0.011, kR = heavy ? 0.008 : 0.014;
     this.pitchVis += (clamp(this.accLong * kP, -0.07, 0.06) - this.pitchVis) * 0.18;
     this.rollVis += (clamp(-this.accLat * kR, -0.09, 0.09) - this.rollVis) * 0.18;
-    if (this.type === 'bike') this.group.rotation.x = clamp(this.accLat * 0.06, -0.7, 0.7);
-    else { this.group.rotation.x = this.rollVis; this.group.rotation.z = this.pitchVis; }
+    if (this.type === 'bike' && !this.airborne) this.group.rotation.x = clamp(this.accLat * 0.06, -0.7, 0.7) + this.roll;
+    else { this.group.rotation.x = this.rollVis + this.roll; this.group.rotation.z = this.pitchVis + this.pitch + this.groundPitch; }
+    // keep the body above the road when it is tipped over
+    const bodyH = this.type === 'bus' ? 3 : this.type === 'truck' ? 2.8 : this.type === 'bike' ? 1.1 : 1.5;
+    this.group.position.y = this.y + bodyH * 0.5 * (1 - Math.cos(this.roll)) * (this.airborne ? 0.4 : 1) + Math.abs(Math.sin(this.roll)) * 0.9 * (this.airborne ? 0 : 1);
     if (this.lights) {
       const on = Math.floor(t * 6) % 2 === 0;
       const active = this.driver === 'police';

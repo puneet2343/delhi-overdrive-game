@@ -298,7 +298,13 @@ export class Arsenal {
     for (const v of c.vehicles) {
       if (v.dead || v.wrecked) continue;
       const d = Math.hypot(v.x - x, v.z - z);
-      if (d < R) this.damageVehicle(v, 260 * (1 - d / R) + 30);
+      if (d < R) {
+        this.damageVehicle(v, 260 * (1 - d / R) + 30);
+        // blast throws it: up, away from the centre, spinning (lighter vehicles fly further)
+        const k = (1 - d / R) * size / Math.sqrt(v.mass), dx = (v.x - x) / (d || 1), dz = (v.z - z) / (d || 1);
+        if (v.ai) { v.ai = null; if (v.driver === 'ai') v.driver = null; }
+        v.launch(dx * Math.min(9, 6 * k), Math.min(10, 3 + 5 * k), dz * Math.min(9, 6 * k), Math.min(5, 3 * k));   // car ~3-4 m, bike ~5 m, bus ~1.5 m
+      }
     }
     const dp = Math.hypot(pl.x - x, pl.z - z);
     if (dp < R) c.hurtPlayer(110 * (1 - dp / R), x, z);
@@ -309,9 +315,10 @@ export class Arsenal {
     for (const v of this.ctx.vehicles) {
       if (v.dead || v.wrecked) continue;
       if (v.hp < 45 && Math.random() < dt * 10) this.ctx.effects.smoke(v.x, v.y + 1.2, v.z, v.hp < 25, false);
+      if (v.flipped) this.damageVehicle(v, dt * 11);   // upside-down cars catch fire after a while
       if (v.burnT >= 0) {
         v.burnT += dt;
-        if (Math.random() < dt * 30) this.ctx.effects.smoke(v.x + Math.cos(v.h) * v.spec.halfLen * 0.6, v.y + 1, v.z + Math.sin(v.h) * v.spec.halfLen * 0.6, true, true);
+        if (Math.random() < dt * 16) this.ctx.effects.smoke(v.x + Math.cos(v.h) * v.spec.halfLen * 0.6, v.y + 1, v.z + Math.sin(v.h) * v.spec.halfLen * 0.6, true, true);
         if (v.burnT > 3.5) {
           v.wreck();
           v.driver = null;

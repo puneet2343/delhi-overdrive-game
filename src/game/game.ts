@@ -3,6 +3,8 @@ import { loadAssets, sky as skyTex } from './materials';
 import { loadVehicleModels, loadHumanModels, findArms, armIK, ArmRig, resetRig, orientHand, curlFingers, aimTorso } from './models';
 import { Effects } from './fx';
 import { Arsenal, loadGuns, WEAPONS, WeaponId } from './weapons';
+import { StreetProps } from './props';
+import { buildPlaceBoard, GiantFlag } from './signs';
 import { World, MapData } from './world';
 import { axisPoint, AXIS_ANGLE } from './landmarks';
 import { Vehicle, VType } from './vehicles';
@@ -20,7 +22,7 @@ export class Game {
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(62, 1, 0.5, 2600);
-  sun = new THREE.DirectionalLight(0xfff4e2, 2.6);
+  sun = new THREE.DirectionalLight(0xfff7ec, 3.0);
   world!: World;
   traffic!: Traffic;
   police!: Police;
@@ -47,6 +49,8 @@ export class Game {
   private mm: CanvasRenderingContext2D | null = null;
   fps = 0;
   effects!: Effects;
+  props!: StreetProps;
+  flag!: GiantFlag;
   arsenal!: Arsenal;
   playerHp = 100;
   private lastHurtT = -99;
@@ -84,7 +88,7 @@ export class Game {
     this.pixelRatio = this.maxPixelRatio;
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.85;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = !this.mobile;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.input = new Input(canvas);
@@ -118,6 +122,10 @@ export class Game {
     this.police = new Police(this.world, this.traffic);
     this.setupPlayer();
     this.effects = new Effects(this.scene);
+    this.props = new StreetProps(this.world, this.start0.x, this.start0.z, this.mobile ? 900 : this.lowGpu ? 1600 : 2600);
+    this.scene.add(this.props.group);
+    this.flag = new GiantFlag(this.world, -952, -2210);   // Central Park, Connaught Place
+    this.scene.add(this.flag.group);
     this.arsenal = new Arsenal(this.scene, {
       world: this.world, effects: this.effects, peds: this.peds, vehicles: this.traffic.vehicles, player: this.player,
       sound: this.sound,
@@ -141,16 +149,16 @@ export class Game {
   private setupScene() {
     // real sky photo (CC0 HDRI) as background + image-based lighting
     const haze = new THREE.Color(0xb7cbe0);
-    this.scene.fog = new THREE.Fog(haze, 300, this.lowGpu ? 1500 : 2000);
+    this.scene.fog = new THREE.Fog(haze, 380, this.lowGpu ? 1600 : 2200);
     if (skyTex) {
       this.scene.background = skyTex;
       this.scene.environment = skyTex;
-      this.scene.backgroundIntensity = 0.9;
+      this.scene.backgroundIntensity = 1.0;
       this.scene.environmentIntensity = 1.0;
     } else this.scene.background = haze;
-    const hemi = new THREE.HemisphereLight(0xcfe2ff, 0x5f5a48, 0.35);
+    const hemi = new THREE.HemisphereLight(0xd6e8ff, 0x5c5f55, 0.45);
     this.scene.add(hemi);
-    this.sun.position.set(120, 200, 70);
+    this.sun.position.set(140, 160, 80);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(this.lowGpu ? 1024 : 2048, this.lowGpu ? 1024 : 2048);
     const sc = this.sun.shadow.camera;
@@ -194,6 +202,16 @@ export class Game {
       this.scene.add(v.group);
       v.sync(0);
     };
+    // big green "Connaught Place" board across the road, facing the player; the camera starts looking at it
+    if (r) {
+      let sm = sampleAt(r.p, r.cum, r.s0 + 17), off = r.w / 2 + 3.4;
+      let bx = sm.x - sm.dz * off, bz = sm.z + sm.dx * off;
+      if (this.world.solidAt(bx, bz, 2)) { sm = sampleAt(r.p, r.cum, r.s0 + 22); off = r.w / 2 + 3; bx = sm.x + sm.dz * off; bz = sm.z - sm.dx * off; }
+      const fx = st.x - bx, fz = st.z - bz, l = Math.hypot(fx, fz) || 1;
+      this.scene.add(buildPlaceBoard(this.world, { x: bx, z: bz, fx: fx / l, fz: fz / l }));
+      this.camYaw = Math.atan2(-fz, -fx);
+      this.player.h = this.camYaw;
+    }
     park(4, 'car');
     park(-4.5, 'auto');
     park(14, 'bike');
@@ -208,9 +226,50 @@ export class Game {
     p.sync();
   }
 
+  /* Menu background: the live city (traffic, people) seen from a slow aerial orbit around Connaught Place. */
+  private menu = false;
+  private menuT = 0;
+  private menuCam() {
+    const C = { x: -952, z: -2210 };
+    const a = 0.9 + this.menuT * 0.045, R = 235 + Math.sin(this.menuT * 0.11) * 45;
+    this.camera.position.set(C.x + Math.cos(a) * R, 62 + Math.sin(this.menuT * 0.13) * 22, C.z + Math.sin(a) * R);
+    this.camera.lookAt(C.x + Math.cos(a + 0.5) * 40, 6, C.z + Math.sin(a + 0.5) * 40);
+  }
+  attract() {
+    if (this.running || this.menu) return;
+    this.menu = true;
+    document.body.classList.add('menu');
+    this.last = performance.now();
+    const loop = (now: number) => {
+      if (!this.menu) return;
+      this.raf = requestAnimationFrame(loop);
+      const dt = Math.min(0.05, (now - this.last) / 1000);
+      this.last = now;
+      this.menuT += dt; this.t += dt;
+      const pl = this.player;
+      this.traffic.update(dt, pl.x, pl.z, this.peds.filter((p) => p.down === 0), this.t);
+      this.updatePeds(dt);
+      for (const v of this.traffic.vehicles) v.sync(this.t);
+      this.menuCam();
+      this.flag?.update(this.t);
+      this.world.update(this.camera.position.x, this.camera.position.z);
+      const texel = 160 / 2048, sx = Math.round(this.camera.position.x / texel) * texel, sz = Math.round(this.camera.position.z / texel) * texel;
+      this.sun.position.set(sx + 140, 160, sz + 80); this.sun.target.position.set(sx, 0, sz);
+      this.renderFrame(dt);
+    };
+    this.raf = requestAnimationFrame(loop);
+  }
+
   start() {
+    if (this.menu) {   // fly from the menu view down to the player
+      this.menu = false;
+      cancelAnimationFrame(this.raf);
+      this.introFrom = this.camera.position.clone();
+      this.introLook = new THREE.Vector3(-952, 6, -2210);
+    }
+    document.body.classList.remove('menu');
     this.sound.start();
-    if (this.introT < 0 && this.t < 1) { this.introT = 0; this.banner('CONNAUGHT PLACE · NEW DELHI', 4.5); }
+    if (this.introT < 0) { this.introT = 0; this.banner('Connaught Place', 5, false, 'कनॉट प्लेस · New Delhi'); }
     this.running = true;
     this.last = performance.now();
     const loop = (now: number) => {
@@ -259,7 +318,7 @@ export class Game {
     for (const p of this.peds) if (p.down === 0) obstacles.push(p);
     this.traffic.update(dt, pl.x, pl.z, obstacles, this.t);
     // parked / abandoned vehicles coast to a stop
-    for (const v of this.traffic.vehicles) if (!v.driver && !v.dead && (Math.hypot(v.vx, v.vz) > 0.05 || Math.abs(v.w) > 0.02)) v.drive(dt, 0, 1, 0, false, this.world);
+    for (const v of this.traffic.vehicles) if (!v.driver && !v.dead && (Math.hypot(v.vx, v.vz) > 0.05 || Math.abs(v.w) > 0.02 || v.airborne || v.roll || v.pitch)) { const im = v.drive(dt, 0, 1, 0, false, this.world); if (im > 6) this.crashFx(v, im); this.vehicleVsProps(v); }
 
     const res = this.police.update(dt, pl.x, pl.z, pl.vehicle ? Math.abs(pl.vehicle.speed) : pl.speed, this.t);
     if (res === 'busted' && this.bustedT < 0) { this.bustedT = 0; this.banner('BUSTED', 2.6); this.sound.beep(220, 0.5); }
@@ -270,6 +329,8 @@ export class Game {
     const ctx = (this.arsenal as unknown as { ctx: { peds: Ped[]; vehicles: Vehicle[] } }).ctx;
     ctx.peds = this.peds; ctx.vehicles = this.traffic.vehicles;
     this.updateWeapons(dt);
+    this.props?.update(dt);
+    this.flag?.update(this.t, this.camera.position.x, this.camera.position.z);
 
     for (const v of this.traffic.vehicles) v.sync(this.t);
     if (pl.vehicle) pl.human.group.visible = false;
@@ -322,6 +383,7 @@ export class Game {
     pl.z += this.pvz * dt;
     const p = { x: pl.x, z: pl.z };
     if (this.world.resolveCircle(p, 0.35, pl.y).hit) { this.pvx *= 0.6; this.pvz *= 0.6; }   // brush along walls
+    this.props?.pushOut(p, 0.35);
     // vehicles: blocked by parked ones, knocked down by moving ones
     for (const v of this.traffic.vehicles) {
       if (v.dead || Math.abs(v.x - p.x) > 8 || Math.abs(v.z - p.z) > 8) continue;
@@ -357,6 +419,7 @@ export class Game {
     // W = gas, S = brake then reverse, Space = handbrake (drift)
     const impact = v.drive(dt, Math.max(0, f), Math.max(0, -f), r, inp.brake, this.world);
     if (impact > 3) this.crashFx(v, impact);
+    this.vehicleVsProps(v);
     pl.x = v.x; pl.z = v.z; pl.y = v.y; pl.h = v.h; pl.speed = Math.abs(v.speed);
     // tyre smoke while drifting / burnouts
     if (v.slip > 0.4 && Math.random() < dt * 30) {
@@ -364,6 +427,25 @@ export class Game {
     }
     this.hint(Math.abs(v.speed) < 4 && this.t % 6 < 2.5 ? `${inp.touchMode ? 'ENTER' : 'E'} — get out` : '');
     if (inp.hit('enter') && Math.abs(v.speed) < 5) this.exitVehicle();
+  }
+
+  /** Lamp posts: snap when hit fast, block when bumped slowly. */
+  private vehicleVsProps(v: Vehicle) {
+    if (!this.props) return;
+    for (const c of v.circles()) {
+      const r = this.props.hitByVehicle(c.x, c.z, c.r, v.vx, v.vz, (x, z, sp) => {
+        this.sound.crash(Math.min(8, sp * 0.5));
+        this.effects.impact(x, 1, z, true);
+        if (v === this.player.vehicle) this.effects.shake = Math.max(this.effects.shake, 0.25);
+        v.vx *= 0.86; v.vz *= 0.86; v.w += (Math.random() - 0.5) * 0.6;
+        this.arsenal?.damageVehicle(v, 3);
+      });
+      if (r.blocked) {
+        const vn = v.vx * r.nx + v.vz * r.nz;
+        if (vn < 0) { v.vx -= r.nx * vn * 1.2; v.vz -= r.nz * vn * 1.2; }
+        v.x += r.nx * 0.05; v.z += r.nz * 0.05;
+      }
+    }
   }
 
   /** Crash feedback: sound, shake, sparks, damage. */
@@ -662,6 +744,8 @@ export class Game {
         a.w -= (rax * jz - raz * jx) * ia / a.inertia * 0.6;
         b.w += (rbx * jz - rbz * jx) * ib / b.inertia * 0.6;
         for (const v of [a, b]) v.speed = v.vx * v.dirX + v.vz * v.dirZ;
+        // very hard hits lift the lighter car and can roll it over
+        if (-vn > 13) { const lt = ia >= ib ? a : b; if (!kin(lt)) lt.launch(0, 1.2 + (-vn - 13) * 0.16, 0, (-vn - 13) * 0.22); }
         const mine = a.driver === 'player' ? a : b.driver === 'player' ? b : null;
         if (-vn > 2.5) {
           this.crashFx(mine ?? a, -vn, px, pz);
@@ -741,6 +825,8 @@ export class Game {
   private camPivot = new THREE.Vector3();
   private camDist = 4;
   introT = -1;
+  private introFrom: THREE.Vector3 | null = null;
+  private introLook: THREE.Vector3 | null = null;
   private updateCamera(dt: number) {
     const pl = this.player, v = pl.vehicle;
     const damp = (rate: number) => 1 - Math.exp(-rate * dt);
@@ -800,14 +886,17 @@ export class Game {
     if (cam.y < ground) cam.y = ground;
     this.camInit = true;
     this.camTarget.copy(this.camPivot);
-    // cinematic opening shot: slow orbit down onto the player
+    // cinematic opening shot: from the menu's aerial view, swoop down behind the player
     if (this.introT >= 0) {
       this.introT += dt;
-      const T = 4, k = Math.min(1, this.introT / T), e = k * k * (3 - 2 * k);
-      const ang = this.camYaw + Math.PI + Math.PI * 1.15 * (1 - e);
-      const ox = pl.x + Math.cos(ang) * 28, oz = pl.z + Math.sin(ang) * 28, oy = pl.y + 17;
-      cam.set(ox + (cam.x - ox) * e, oy + (cam.y - oy) * e, oz + (cam.z - oz) * e);
-      if (k >= 1 || this.input.keys.size || this.input.fireHeld) this.introT = -1;
+      const T = 4.2, k = Math.min(1, this.introT / T), e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+      const from = this.introFrom ?? new THREE.Vector3(pl.x - Math.cos(this.camYaw) * 30, pl.y + 18, pl.z - Math.sin(this.camYaw) * 30);
+      const look = this.introLook ?? new THREE.Vector3(pl.x, pl.y, pl.z);
+      // arc: rise a little above the straight line so the city stays in view on the way down
+      const mid = Math.sin(e * Math.PI) * 25;
+      cam.set(from.x + (cam.x - from.x) * e, from.y + (cam.y - from.y) * e + mid, from.z + (cam.z - from.z) * e);
+      this.camTarget.copy(look).lerp(this.camPivot, Math.min(1, e * 1.15));
+      if (k >= 1 || this.input.keys.size || this.input.fireHeld) { this.introT = -1; this.introFrom = null; this.introLook = null; this.camTarget.copy(this.camPivot); }
     }
     this.camera.lookAt(this.camTarget);
     if (armed) this.camera.rotateX(0.05);
@@ -824,7 +913,7 @@ export class Game {
     // shadow box follows the player, snapped to shadow-map texels so shadows don't shimmer
     const texel = 160 / 2048;
     const sx = Math.round(pl.x / texel) * texel, sz = Math.round(pl.z / texel) * texel;
-    this.sun.position.set(sx + 120, 200, sz + 70);
+    this.sun.position.set(sx + 140, 160, sz + 80);
     this.sun.target.position.set(sx, 0, sz);
   }
 
@@ -849,10 +938,11 @@ export class Game {
     el.classList.toggle('show', !!text);
   }
 
-  banner(text: string, secs: number, small = false) {
+  banner(text: string, secs: number, small = false, sub = '') {
     const el = $('banner');
     if (!el) return;
     el.textContent = text;
+    if (sub) { const s2 = document.createElement('small'); s2.textContent = sub; el.appendChild(s2); }
     el.style.fontSize = small ? '28px' : '';
     el.classList.add('show');
     this.bannerUntil = this.t + secs;
@@ -900,7 +990,7 @@ export class Game {
     g.save();
     g.clearRect(0, 0, W, W);
     g.beginPath(); g.arc(R, R, R, 0, Math.PI * 2); g.clip();
-    g.fillStyle = '#8f8a66'; g.fillRect(0, 0, W, W);
+    g.fillStyle = '#3b4245'; g.fillRect(0, 0, W, W);
     g.translate(R, R);
     g.rotate(-Math.PI / 2 - this.camYaw);
     g.scale(k, k);
@@ -918,7 +1008,7 @@ export class Game {
     g.save();
     g.translate(R, R);
     g.rotate(pl.h - this.camYaw - Math.PI / 2);
-    g.fillStyle = '#ff9933'; g.strokeStyle = '#2a1200'; g.lineWidth = 1.5;
+    g.fillStyle = '#ffffff'; g.strokeStyle = '#111'; g.lineWidth = 1.5;
     g.beginPath(); g.moveTo(9, 0); g.lineTo(-6, 6); g.lineTo(-3, 0); g.lineTo(-6, -6); g.closePath(); g.fill(); g.stroke();
     g.restore();
     g.fillStyle = '#fff'; g.font = 'bold 11px sans-serif'; g.textAlign = 'center';

@@ -124,6 +124,12 @@ export class Human {
     this.body.quaternion.setFromAxisAngle(this.fallAxis, ang);
     this.body.position.y = 0.12 * k;
   }
+  /** Rotate the body by `ang` about the fall axis (around its middle while airborne). */
+  tumbleTo(ang: number) {
+    this.body.quaternion.setFromAxisAngle(this.fallAxis, ang);
+    const lying = Math.abs(Math.sin(ang));
+    this.body.position.y = 0.12 * lying;
+  }
   standUp() {
     this.body.quaternion.identity(); this.body.position.y = 0; this.dying = false;
     const r = this.real; if (r?.death) r.death.stop();
@@ -169,12 +175,15 @@ export class Ped {
   offset = 2;
 
   /** Knock over (hit by a vehicle). */
+  spinRate = 0; tumble = 0;
   hit(vx: number, vz: number) {
     if (this.down > 0) return false;
     const sp = Math.hypot(vx, vz);
     this.down = 0.0001;
     this.vx = vx * 0.75; this.vz = vz * 0.75; this.vy = 1.5 + sp * 0.28;
     if (sp > 9) { this.killed = true; this.hp = 0; }
+    this.spinRate = sp > 6 ? sp * (0.9 + Math.random() * 0.5) : 0;   // fast hits send people tumbling
+    this.tumble = 0;
     return true;
   }
 
@@ -190,7 +199,14 @@ export class Ped {
       if (!this.human.dying) {
         const c = Math.cos(this.h), sn = Math.sin(this.h);
         if (this.down < 0.02) this.human.setFall(this.vx * c + this.vz * sn, -this.vx * sn + this.vz * c);
-        this.human.lieDown(this.down);
+        if (this.spinRate > 0) {   // tumbling through the air, then settles flat on the ground
+          if (this.y > 0.01) this.tumble += this.spinRate * dt;
+          else {
+            const rest = Math.PI / 2 + Math.round((this.tumble - Math.PI / 2) / (Math.PI * 2)) * Math.PI * 2;
+            this.tumble += (rest - this.tumble) * Math.min(1, dt * 7);
+          }
+          this.human.tumbleTo(this.tumble);
+        } else this.human.lieDown(this.down);
       } else this.human.animate(dt, 0);
       if (this.down > (this.killed ? 45 : 9)) this.dead = true;
       this.sync();

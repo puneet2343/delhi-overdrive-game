@@ -4,7 +4,7 @@ import {
   Builder, Grid, P2, clamp, closestOnSeg, cumulative, hash2, mulberry32, pointInPoly, polyArea, sampleAt,
 } from './util';
 import { buildLandmarks, Zone } from './landmarks';
-import { buildSigns } from './signs';
+import { buildSigns, Atlas } from './signs';
 
 export interface RoadData { p: P2[]; w: number; k: string; n: string; o: 0 | 1; b: 0 | 1; d: 0 | 1; l?: number }
 export interface MetroData { p: P2[]; l: number; n: string }
@@ -176,6 +176,7 @@ export class World {
     }
     this.tileBuilders.clear();
   }
+  addCulled(obj: THREE.Object3D, x: number, z: number, r: number) { this.culled.push({ obj, x, z, r }); }
   update(cx: number, cz: number) {
     for (const c of this.culled) c.obj.visible = Math.hypot(c.x - cx, c.z - cz) < c.r * this.cullScale;
   }
@@ -220,7 +221,7 @@ export class World {
     const w = maxx - minx + 3000, d = maxz - minz + 3000;
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(w, d),
-      triMat({ tex: 'grass', scale: 0.18, color: 0x9aa072, boost: 1.1, planar: true }),
+      triMat({ tex: 'grass', scale: 0.18, color: 0x74a86a, boost: 1.1, planar: true }),
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.set((minx + maxx) / 2, 0, (minz + maxz) / 2);
@@ -231,7 +232,7 @@ export class World {
     for (const p of this.map.parks) fillPoly(parks, p, 0.02);
     const water: number[] = [];
     for (const p of this.map.water) fillPoly(water, p, 0);
-    const pb = new Builder().tris(parks, 0x9cc07a);
+    const pb = new Builder().tris(parks, 0x84c27c);
     const pm = pb.mesh(roadMaterial(1, 'grass', 0.2));
     pm.receiveShadow = true;
     this.group.add(pm);
@@ -287,9 +288,10 @@ export class World {
       m.receiveShadow = true;
       this.group.add(m);
     };
-    add(paving, 0xd8cdb8, 3, 'pave', 0.4);
-    add(walk, 0xc8c2b6, 3, 'pave', 0.4);
-    add(curbs, 0xeeeeee, 4, 'pave', 0.6);
+    // pave texture is warm brick: tint it cool so footpaths read as grey stone, not orange
+    add(paving, 0xd1efff, 3, 'pave', 0.4);
+    add(walk, 0xc6e4f4, 3, 'pave', 0.4);
+    add(curbs, 0xe2f6ff, 4, 'pave', 0.6);
     add(minor, 0xbdbdbd, 4, 'road', 0.2);
     add(major, 0xa8a8a8, 5, 'road', 0.2);
     add(marks, 0xf0efe6, 7);
@@ -407,15 +409,25 @@ export class World {
   private buildBuildings() {
     // Buildings are grouped into 300 m tiles so off-screen tiles are culled (and skipped in the
     // shadow pass). Windows are single flat quads, not boxes (6x fewer triangles).
-    interface Tile { walls: number[][]; roofs: number[]; wins: number[]; details: Builder }
+    interface Tile { walls: number[][]; roofs: number[]; wins: number[]; shops: number[]; details: Builder }
     const tiles = new Map<string, Tile>();
     const tileAt = (x: number, z: number) => {
       const key = `${Math.floor(x / 300)},${Math.floor(z / 300)}`;
       let t = tiles.get(key);
-      if (!t) tiles.set(key, t = { walls: [[], [], [], [], [], []], roofs: [], wins: [], details: new Builder() });
+      if (!t) tiles.set(key, t = { walls: [[], [], [], [], [], [], []], roofs: [], wins: [], shops: [], details: new Builder() });
       return t;
     };
-    const palette = [0xe8dcc0, 0xefe9dd, 0xd9b68c, 0xe7d5a2, 0xc9806a, 0xbfc2c4];
+    // neutral city colours (off-white, cream, light and cool greys); index 6 = Connaught Place white
+    const palette = [0xe9e5dc, 0xf1eee7, 0xd6d1c6, 0xe2dccd, 0xbcbfc2, 0xc9cdd1, 0xf6f3ec];
+    // Connaught Place: two rings of white Georgian blocks with ground-floor colonnades
+    const CP = { x: -952, z: -2210 };
+    const shopAtlas: Atlas[] = [new Atlas(512, 112, 4, 24)];
+    const SHOPS = ['SHARMA SWEETS', 'DELHI BOOK DEPOT', 'GUPTA OPTICALS', 'ROYAL TAILORS', 'CAFE CENTRAL', 'MOBILE HUB', 'KAPOOR JEWELLERS',
+      'PUNJABI RASOI', 'FASHION POINT', 'SHOE PALACE', 'RAJ ELECTRONICS', 'CHAI ADDA', 'KHADI EMPORIUM', 'SILVER ARTS', 'TRAVEL DESK',
+      'LASSI CORNER', 'AGARWAL SAREES', 'VERMA WATCH CO.', 'HOTEL SAPNA', 'BOOK NOOK', 'SPORTS ZONE', 'MEHTA PHARMACY', 'PAPER & INK', 'SOUTH CAFE',
+      'DENIM STREET', 'KULFI HOUSE', 'PHOTO STUDIO', 'MUSIC WORLD', 'LEATHER ART', 'SPICE ROUTE', 'GIFT GALLERY', 'TEA HOUSE'];
+    const SHOP_BG = ['#0d3b66', '#8c1c13', '#1d6b44', '#f2c14e', '#ffffff', '#222831', '#5b2a86', '#0f7173'];
+    let shopN = 0;
     for (const b of this.map.buildings) {
       const pts = dedupe(b.p);
       if (pts.length < 3) continue;
@@ -429,7 +441,11 @@ export class World {
       const r = hash2(cx, cz);
       let h = b.h;
       if (!h) h = area < 500 ? 6 + r * 4 : area < 3000 ? 9 + r * 8 : 13 + r * 10;
-      const ci = area < 500 ? Math.floor(r * 4) : Math.floor(r * palette.length);
+      const dcp = Math.hypot(cx - CP.x, cz - CP.z);
+      if (dcp < 118) continue;   // Central Park (Palika Bazaar / metro are underground)
+      const isCP = dcp > 128 && dcp < 350 && area > 150;
+      if (isCP) h = 13.5 + r * 1.5;
+      const ci = isCP ? 6 : area < 500 ? Math.floor(r * 4) : Math.floor(r * 6);
       const out = T.walls[ci];
       for (let i = 0; i < pts.length; i++) {
         const a = pts[i], c = pts[(i + 1) % pts.length];
@@ -440,7 +456,49 @@ export class World {
         if (pointInPoly(mx + nx * 0.05, mz + nz * 0.05, pts)) { nx = -nx; nz = -nz; }
         triFacing(out, [a[0], 0, a[1]], [c[0], 0, c[1]], [c[0], h, c[1]], nx, 0, nz);
         triFacing(out, [a[0], 0, a[1]], [c[0], h, c[1]], [a[0], h, a[1]], nx, 0, nz);
-        if (el > 5) {
+        if (isCP && el > 7 && !this.onRoad(mx + nx * 2.7, mz + nz * 2.7, 0.3)) {
+          // colonnade: square white pillars 2.5 m out from the shop fronts, verandah roof, shop boards on its edge
+          const ux = ex / el, uz = ez / el, ang = Math.atan2(-ez, ex);
+          const bays = Math.max(2, Math.floor(el / 3.6)), bay = el / bays;
+          T.details.box(el, 0.45, 2.75, 0xf6f3ec, mx + nx * 1.35, 4.65, mz + nz * 1.35, ang);    // verandah roof slab
+          T.details.box(el, 0.3, 0.35, 0xe4e0d6, mx + nx * 2.6, 5.0, mz + nz * 2.6, ang);         // cornice
+          for (let j = 0; j <= bays; j++) {
+            const px = a[0] + ux * bay * j + nx * 2.5, pz = a[1] + uz * bay * j + nz * 2.5;
+            T.details.box(0.55, 4.45, 0.55, 0xf3f0e8, px, 2.2, pz, ang);
+            T.details.box(0.75, 0.22, 0.75, 0xe4e0d6, px, 4.35, pz, ang);
+            T.details.box(0.75, 0.25, 0.75, 0xd9d4c8, px, 0.12, pz, ang);
+            this.addSolid({ kind: 'circle', x: px, z: pz, r: 0.38 });
+          }
+          // shop fronts (dark glass) under the verandah
+          const sy0 = 0.35, sy1 = 3.9, o = 0.05;
+          triFacing(T.shops, [a[0] + nx * o, sy0, a[1] + nz * o], [c[0] + nx * o, sy0, c[1] + nz * o], [c[0] + nx * o, sy1, c[1] + nz * o], nx, 0, nz);
+          triFacing(T.shops, [a[0] + nx * o, sy0, a[1] + nz * o], [c[0] + nx * o, sy1, c[1] + nz * o], [a[0] + nx * o, sy1, a[1] + nz * o], nx, 0, nz);
+          // shop name boards on the verandah edge, one per bay
+          for (let j = 0; j < bays; j++) {
+            if (hash2(cx + j * 7.1, cz + i * 3.3) < 0.25) continue;
+            const t = (j + 0.5) * bay, bx2 = a[0] + ux * t + nx * 2.79, bz2 = a[1] + uz * t + nz * 2.79;
+            let at = shopAtlas[shopAtlas.length - 1]; if (at.full) shopAtlas.push(at = new Atlas(512, 112, 4, 24));
+            const name = SHOPS[shopN % SHOPS.length], bg = SHOP_BG[(shopN * 7 + 3) % SHOP_BG.length]; shopN++;
+            at.add((g, x0, y0, w, hh) => {
+              g.fillStyle = bg; g.fillRect(x0, y0, w, hh);
+              g.fillStyle = bg === '#ffffff' || bg === '#f2c14e' ? '#1a1a1a' : '#ffffff';
+              g.font = 'bold 52px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+              g.fillText(name, x0 + w / 2, y0 + hh / 2 + 2, w - 24); g.textAlign = 'start';
+            }, bx2, 4.45, bz2, nx, nz, bay * 0.86, 0.62);
+          }
+          // upper floors: tall white-framed windows
+          for (let j = 0; j < bays; j++) {
+            const t = (j + 0.5) / bays, wx = a[0] + ex * t + nx * 0.06, wz = a[1] + ez * t + nz * 0.06, ww = Math.min(0.75, bay * 0.22);
+            for (const y0 of [6.4, 9.9]) {
+              const y1 = y0 + 2.2;
+              const p0 = [wx - ux * ww, y0, wz - uz * ww], p1 = [wx + ux * ww, y0, wz + uz * ww], p2 = [wx + ux * ww, y1, wz + uz * ww], p3 = [wx - ux * ww, y1, wz - uz * ww];
+              triFacing(T.wins, p0, p1, p2, nx, 0, nz); triFacing(T.wins, p0, p2, p3, nx, 0, nz);
+              T.details.box(ww * 2 + 0.3, 0.14, 0.12, 0xffffff, wx, y0 - 0.07, wz, ang);
+              T.details.box(ww * 2 + 0.3, 0.14, 0.12, 0xffffff, wx, y1 + 0.07, wz, ang);
+            }
+          }
+          T.details.box(el * 0.98, 0.7, 0.3, 0xf6f3ec, mx, h + 0.35, mz, ang);   // parapet
+        } else if (el > 5) {
           const edgeAngle = Math.atan2(-ez, ex);   // box length (local x) along the wall edge
           T.details.box(el * 0.92, 0.42, 0.18, 0xb7ad9c, mx, h + 0.21, mz, edgeAngle);
           const count = Math.min(7, Math.max(1, Math.floor(el / 5)));
@@ -462,11 +520,12 @@ export class World {
       this.addSolid({ kind: 'poly', pts, ...bbox(pts) });
     }
     const wallMat = triMat({ tex: 'plaster', scale: 0.22, vertexColors: true, roughness: 0.9, boost: 1.5 });
-    const glassMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.2, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+    // glass reflects the sky (scene environment map)
+    const glassMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.08, metalness: 0.75, envMapIntensity: 1.2, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     for (const T of tiles.values()) {
       const bd = new Builder();
       T.walls.forEach((w, i) => { if (w.length) bd.tris(w, palette[i]); });
-      if (T.roofs.length) bd.tris(T.roofs, 0x9d9488);
+      if (T.roofs.length) bd.tris(T.roofs, 0x8f8e8a);
       bd.parts.push(...T.details.parts);
       const mesh = bd.mesh(wallMat);
       mesh.castShadow = true;
@@ -475,11 +534,21 @@ export class World {
       mesh.geometry.computeBoundingSphere();
       const c = mesh.geometry.boundingSphere!.center;
       this.culled.push({ obj: mesh, x: c.x, z: c.z, r: 1500 });
-      if (T.wins.length) {
-        const wm = new Builder().tris(T.wins, 0x7d93a3).mesh(glassMat);
+      if (T.wins.length || T.shops.length) {
+        const wb = new Builder();
+        if (T.wins.length) wb.tris(T.wins, 0x8fa6b5);
+        if (T.shops.length) wb.tris(T.shops, 0x4a4038);
+        const wm = wb.mesh(glassMat);
         this.group.add(wm);
         this.culled.push({ obj: wm, x: c.x, z: c.z, r: 600 });
       }
+    }
+    for (const at of shopAtlas) {
+      const m = at.mesh();
+      if (!m) continue;
+      (m.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.25;
+      this.group.add(m);
+      this.culled.push({ obj: m, x: CP.x, z: CP.z, r: 1100 });
     }
   }
 
@@ -562,15 +631,14 @@ export class World {
         if (pointInPoly(x, z, p)) tryAdd(x, z);
       }
     }
-    const trunkGeo = new THREE.CylinderGeometry(0.22, 0.35, 3.2, 5);
-    trunkGeo.translate(0, 1.6, 0);
-    const crownGeo = new THREE.IcosahedronGeometry(2.6, 0);
-    crownGeo.translate(0, 4.6, 0);
+    const trunkGeo = new THREE.CylinderGeometry(0.17, 0.3, 3.6, 6);
+    trunkGeo.translate(0, 1.8, 0);
+    const crownGeo = crownGeometry();
     // trees are split into 300 m tiles so off-screen tiles are culled (big frame-rate win)
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5e4630, roughness: 0.95 });
-    const crownMat = new THREE.MeshStandardMaterial({ roughness: 0.85, flatShading: true });
+    const crownMat = new THREE.MeshStandardMaterial({ roughness: 0.9, vertexColors: true });
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pos = new THREE.Vector3();
-    const greens = [0x4a7530, 0x5a8638, 0x416a2a, 0x648f40, 0x537a33];
+    const greens = [0x4d6e33, 0x5b7a3a, 0x42622c, 0x66843f, 0x506f35, 0x6b7f3c];
     const col = new THREE.Color();
     const tiles = new Map<string, [number, number][]>();
     for (const sp of spots) {
@@ -608,25 +676,25 @@ export class World {
     c.width = W; c.height = H;
     const g = c.getContext('2d')!;
     const tx = (x: number) => (x - minx) / s + 20, tz = (z: number) => (z - minz) / s + 20;
-    g.fillStyle = '#8f8a66'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#3b4245'; g.fillRect(0, 0, W, H);
     const poly = (pts: P2[], fill: string) => {
       g.beginPath();
       pts.forEach((p, i) => (i ? g.lineTo(tx(p[0]), tz(p[1])) : g.moveTo(tx(p[0]), tz(p[1]))));
       g.closePath(); g.fillStyle = fill; g.fill();
     };
-    this.map.parks.forEach((p) => poly(p, '#5f8a3c'));
-    this.map.water.forEach((p) => poly(p, '#3f7f9c'));
-    this.map.buildings.forEach((b) => poly(b.p, '#6e675a'));
+    this.map.parks.forEach((p) => poly(p, '#41693f'));
+    this.map.water.forEach((p) => poly(p, '#2f6f9a'));
+    this.map.buildings.forEach((b) => poly(b.p, '#566064'));
     g.lineCap = 'round'; g.lineJoin = 'round';
     for (const pass of [0, 1]) for (const r of this.map.roads) {
       g.beginPath();
       r.p.forEach((p, i) => (i ? g.lineTo(tx(p[0]), tz(p[1])) : g.moveTo(tx(p[0]), tz(p[1]))));
-      g.strokeStyle = pass === 0 ? '#2a2620' : r.d ? (MAJOR.has(r.k) ? '#f5e6c8' : '#ddd5c4') : '#c4b59a';
+      g.strokeStyle = pass === 0 ? '#202426' : r.d ? (MAJOR.has(r.k) ? '#e8ecee' : '#bfc6c9') : '#9aa2a6';
       g.lineWidth = Math.max(1, r.w / s) + (pass === 0 ? 1.5 : 0);
       g.stroke();
     }
     for (const z of this.zones) {
-      g.fillStyle = '#ff9933';
+      g.fillStyle = '#ffffff';
       g.beginPath(); g.arc(tx(z.x), tz(z.z), Math.max(3, z.r / s * 0.5), 0, Math.PI * 2); g.fill();
     }
     this.minimap = c;
@@ -769,4 +837,43 @@ export function bbox(pts: P2[]) {
   let minx = Infinity, minz = Infinity, maxx = -Infinity, maxz = -Infinity;
   for (const p of pts) { minx = Math.min(minx, p[0]); maxx = Math.max(maxx, p[0]); minz = Math.min(minz, p[1]); maxz = Math.max(maxz, p[1]); }
   return { minx, minz, maxx, maxz };
+}
+
+/** A leafy tree crown: a clump of overlapping blobs, softly shaded (normals point out of the whole crown)
+ *  and darker underneath, so it reads as foliage instead of a faceted ball. ~140 triangles. */
+function crownGeometry(): THREE.BufferGeometry {
+  const blobs: [number, number, number, number][] = [
+    [0, 4.9, 0, 2.0], [1.35, 4.5, 0.45, 1.55], [-1.25, 4.55, -0.35, 1.6], [0.35, 4.35, -1.35, 1.45],
+    [-0.45, 4.45, 1.35, 1.5], [0.15, 6.0, 0.2, 1.35], [-0.9, 5.6, -0.9, 1.1],
+  ];
+  const C = new THREE.Vector3(0, 4.9, 0);
+  const pos: number[] = [], nor: number[] = [], col: number[] = [];
+  const v = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3();
+  const j = (x: number, y: number, z: number) => {   // same jitter for shared corners -> no cracks
+    const h = Math.sin(Math.round(x * 50) * 12.9898 + Math.round(y * 50) * 78.233 + Math.round(z * 50) * 37.719) * 43758.5453;
+    return 0.86 + (h - Math.floor(h)) * 0.28;
+  };
+  for (const [bx, by, bz, r] of blobs) {
+    const g = new THREE.IcosahedronGeometry(r, 0);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i);
+      const k = j(v.x + bx, v.y + by, v.z + bz);
+      v.multiplyScalar(k).add(a.set(bx, by, bz));
+      pos.push(v.x, v.y, v.z);
+      b.copy(v).sub(a).normalize().lerp(a.copy(v).sub(C).normalize(), 0.6).normalize();
+      a.set(bx, by, bz);
+      nor.push(b.x, b.y, b.z);
+      const t = Math.min(1, Math.max(0, (v.y - 3.0) / 4.0));
+      const sh = 0.55 + t * 0.55;                                 // darker underneath
+      col.push(sh * 0.95, sh, sh * 0.9);
+    }
+    g.dispose();
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.computeBoundingSphere();
+  return geo;
 }

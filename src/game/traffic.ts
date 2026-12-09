@@ -45,7 +45,15 @@ export class Traffic {
 
   remove(v: Vehicle) {
     this.scene.remove(v.group);
-    v.group.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); });
+    // Realistic models share their geometry with every other car of that model: never free it, or those cars vanish.
+    const shared = v.realModel ? v.group.children[0] : null;
+    v.group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      let p: THREE.Object3D | null = m;
+      while (p && p !== shared) p = p.parent;
+      if (!p) m.geometry.dispose();
+    });
     v.dead = true;
   }
 

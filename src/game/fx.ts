@@ -244,8 +244,9 @@ export class Effects {
 
   /** Smoke column (burning / damaged vehicles, rocket trails). */
   smoke(x: number, y: number, z: number, dark = true, fire = false) {
-    this.soft.emit(x + R(0.35), y, z + R(0.35), R(0.35), rnd(1.4, 2.4), R(0.35),
-      { life: rnd(2.4, 3.4), size: rnd(0.7, 1.0), grow: 1.9, drag: 0.5, c0: dark ? 0x34312e : 0x8a8783, c1: dark ? 0x6a6662 : 0xb2afaa, a: dark ? 0.5 : 0.38, spin: R(0.6), fadeIn: 0.12 });
+    // rises fast and leans with a light breeze, so it forms a thinning column instead of a black ball
+    this.soft.emit(x + R(0.35), y, z + R(0.35), 0.7 + R(0.3), rnd(2.2, 3.4), 0.35 + R(0.3),
+      { life: rnd(2.6, 3.6), size: rnd(0.6, 0.9), grow: 2.3, drag: 0.35, c0: dark ? 0x3f3c39 : 0x8a8783, c1: dark ? 0x8e8a86 : 0xb8b5b0, a: dark ? 0.3 : 0.3, spin: R(0.6), fadeIn: 0.15 });
     if (fire) this.glow.emit(x + R(0.4), y, z + R(0.4), R(0.3), rnd(1.5, 3), R(0.3), { life: rnd(0.35, 0.6), size: rnd(0.6, 1.0), grow: -0.9, c0: 0xffc060, c1: 0xa01800 });
   }
 
