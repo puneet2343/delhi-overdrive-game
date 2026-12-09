@@ -11,18 +11,20 @@ export interface Spec {
   /** tyre grip (1 = good road tyre on dry tarmac), share of the weight on the front axle,
    *  centre-of-gravity height / wheelbase (weight transfer), driven wheels, stability control strength */
   mu: number; front: number; cgh: number; drv: 'f' | 'r' | 'a'; esc: number;
+  /** how much damage it takes before it catches fire */
+  hp: number;
 }
 /* Real-world-ish numbers: accel = launch acceleration (m/s^2), brake = full braking (m/s^2, never more
    than the tyres can give), maxSpeed in m/s (x3.6 = km/h). */
 export const SPECS: Record<VType, Spec> = {
-  auto:   { name: 'Auto Rickshaw', maxSpeed: 16, accel: 2.8, brake: 6.5, steer: 0.62, wheelbase: 1.9, radius: 0.9, halfLen: 1.35, mass: 1, camDist: 6.5, camHeight: 2.8, mu: 0.8, front: 0.38, cgh: 0.3, drv: 'r', esc: 3 },
-  erick:  { name: 'E-Rickshaw', maxSpeed: 9.5, accel: 1.9, brake: 5.5, steer: 0.6, wheelbase: 1.9, radius: 0.85, halfLen: 1.4, mass: 1, camDist: 6.5, camHeight: 2.8, mu: 0.75, front: 0.45, cgh: 0.32, drv: 'r', esc: 3 },
-  car:    { name: 'Hatchback', maxSpeed: 44, accel: 4.6, brake: 9, steer: 0.58, wheelbase: 2.4, radius: 1.0, halfLen: 1.85, mass: 1.5, camDist: 7.5, camHeight: 2.9, mu: 0.95, front: 0.6, cgh: 0.22, drv: 'f', esc: 4 },
-  bike:   { name: 'Motorbike', maxSpeed: 38, accel: 6, brake: 8.5, steer: 0.55, wheelbase: 1.3, radius: 0.55, halfLen: 1.0, mass: 0.6, camDist: 5.5, camHeight: 2.4, mu: 1.0, front: 0.48, cgh: 0.3, drv: 'r', esc: 10 },
-  bus:    { name: 'City Bus', maxSpeed: 22, accel: 1.4, brake: 5, steer: 0.55, wheelbase: 6, radius: 1.45, halfLen: 5.6, mass: 6, camDist: 15, camHeight: 5.5, mu: 0.8, front: 0.38, cgh: 0.22, drv: 'r', esc: 6 },
-  truck:  { name: 'Goods Truck', maxSpeed: 25, accel: 1.6, brake: 5.5, steer: 0.55, wheelbase: 4.2, radius: 1.3, halfLen: 3.6, mass: 4, camDist: 12, camHeight: 4.8, mu: 0.8, front: 0.45, cgh: 0.3, drv: 'r', esc: 6 },
-  sport:  { name: 'Supercar', maxSpeed: 84, accel: 9, brake: 10.8, steer: 0.52, wheelbase: 2.7, radius: 1.0, halfLen: 2.2, mass: 1.6, camDist: 7.2, camHeight: 2.5, mu: 1.15, front: 0.43, cgh: 0.16, drv: 'r', esc: 2 },
-  police: { name: 'Police Car', maxSpeed: 50, accel: 5.5, brake: 9.2, steer: 0.56, wheelbase: 2.5, radius: 1.0, halfLen: 2.0, mass: 1.6, camDist: 7.5, camHeight: 2.9, mu: 1.0, front: 0.55, cgh: 0.26, drv: 'a', esc: 5 },
+  auto:   { name: 'Auto Rickshaw', maxSpeed: 16, accel: 2.8, brake: 6.5, steer: 0.62, wheelbase: 1.9, radius: 0.9, halfLen: 1.35, mass: 1, camDist: 6.5, camHeight: 2.8, mu: 0.8, front: 0.38, cgh: 0.3, drv: 'r', esc: 3, hp: 220 },
+  erick:  { name: 'E-Rickshaw', maxSpeed: 9.5, accel: 1.9, brake: 5.5, steer: 0.6, wheelbase: 1.9, radius: 0.85, halfLen: 1.4, mass: 1, camDist: 6.5, camHeight: 2.8, mu: 0.75, front: 0.45, cgh: 0.32, drv: 'r', esc: 3, hp: 200 },
+  car:    { name: 'Hatchback', maxSpeed: 44, accel: 4.6, brake: 9, steer: 0.58, wheelbase: 2.4, radius: 1.0, halfLen: 1.85, mass: 1.5, camDist: 7.5, camHeight: 2.9, mu: 0.95, front: 0.6, cgh: 0.22, drv: 'f', esc: 4, hp: 320 },
+  bike:   { name: 'Motorbike', maxSpeed: 38, accel: 6, brake: 8.5, steer: 0.55, wheelbase: 1.3, radius: 0.55, halfLen: 1.0, mass: 0.6, camDist: 5.5, camHeight: 2.4, mu: 1.0, front: 0.48, cgh: 0.3, drv: 'r', esc: 10, hp: 170 },
+  bus:    { name: 'City Bus', maxSpeed: 22, accel: 1.4, brake: 5, steer: 0.55, wheelbase: 6, radius: 1.45, halfLen: 5.6, mass: 6, camDist: 15, camHeight: 5.5, mu: 0.8, front: 0.38, cgh: 0.22, drv: 'r', esc: 6, hp: 650 },
+  truck:  { name: 'Goods Truck', maxSpeed: 25, accel: 1.6, brake: 5.5, steer: 0.55, wheelbase: 4.2, radius: 1.3, halfLen: 3.6, mass: 4, camDist: 12, camHeight: 4.8, mu: 0.8, front: 0.45, cgh: 0.3, drv: 'r', esc: 6, hp: 600 },
+  sport:  { name: 'Supercar', maxSpeed: 84, accel: 9, brake: 10.8, steer: 0.52, wheelbase: 2.7, radius: 1.0, halfLen: 2.2, mass: 1.6, camDist: 7.2, camHeight: 2.5, mu: 1.15, front: 0.43, cgh: 0.16, drv: 'r', esc: 2, hp: 360 },
+  police: { name: 'Police Car', maxSpeed: 50, accel: 5.5, brake: 9.2, steer: 0.56, wheelbase: 2.5, radius: 1.0, halfLen: 2.0, mass: 1.6, camDist: 7.5, camHeight: 2.9, mu: 1.0, front: 0.55, cgh: 0.26, drv: 'a', esc: 5, hp: 400 },
 };
 
 const TYRE = 0x1d1c1b, GLASS = 0x2f4250, CHROME = 0xb9bcbf, SKIN = [0x8d5a3b, 0xa56b45, 0x7a4b2f, 0xc08860];
@@ -227,6 +229,7 @@ export class Vehicle {
   dead = false;
   realModel = false;
   hp = 100;
+  get maxHp() { return this.spec.hp; }
   burnT = -1;      // >= 0: on fire, explodes at 4 s
   wrecked = false;
   /** Burnt-out shell: blacken every material once. */
@@ -249,6 +252,7 @@ export class Vehicle {
 
   constructor(public type: VType, colour?: number) {
     this.spec = SPECS[type];
+    this.hp = this.spec.hp;
     this.group.rotation.order = 'YXZ'; // yaw, then lean about the forward axis (bikes)
     const real = vehicleModel(type);
     const m = real ? { body: real, lights: undefined as THREE.Mesh[] | undefined } : model(type, colour);
@@ -335,7 +339,7 @@ export class Vehicle {
         w.ci = (dx * fx + dz * fz > 0 ? 0 : 2) + (-dx * fz + dz * fx > 0 ? 1 : 0);
         w.baseY = w.m.position.y;
       }
-      w.m.position.y = w.baseY! - (this.flat[w.ci] ? w.r * 0.28 : 0);
+      w.m.position.y = w.baseY!;   // the wheel stays on the road; the body sags towards it (see sync)
     }
   }
   /** Throw the vehicle (explosions, big crashes): upward speed, push, spin. */
@@ -362,7 +366,7 @@ export class Vehicle {
      between driving/braking and cornering (traction circle): too much power in a rear-drive car
      mid-corner and the tail steps out, the handbrake locks the rear and it slides. Speeds,
      acceleration and braking are close to the real vehicles. */
-  drive(dt: number, throttle: number, brake: number, steer: number, handbrake: boolean, world: World): number {
+  drive(dt: number, throttle: number, brake: number, steer: number, handbrake: boolean, world: World, hold = false): number {
     const s = this.spec;
     if (this.airborne) {   // no grip in the air: keep momentum, spin freely
       this.x += this.vx * dt; this.z += this.vz * dt;
@@ -371,7 +375,7 @@ export class Vehicle {
       return this.collideWorld(world, dt);
     }
     if (this.flipped) { throttle = 0; brake = 1; steer = 0; handbrake = true; }
-    if (this.type === 'bike' && handbrake) { brake = Math.max(brake, 0.7); throttle = 0; handbrake = false; }   // a bike's handbrake is just the back brake
+    if (this.type === 'bike' && handbrake) { brake = Math.max(brake, 0.7); throttle = 0; handbrake = false; hold = true; }   // a bike's handbrake is just the back brake
     const g = 9.8, nFlat = this.flatCount;
     const L = s.wheelbase, b = L * s.front, a = L - b;          // CG to front axle (a), to rear axle (b)
     const mu = s.mu * (1 - 0.14 * nFlat);
@@ -410,7 +414,8 @@ export class Vehicle {
       }
       if (brake > 0) {
         if (vF > 0.5) Fb += brake * s.brake;
-        else { const vr = Math.min(s.maxSpeed * 0.28, 9); if (vF > -vr) Fd -= brake * s.accel * 0.7 * Math.max(0, 1 - (vF / vr) ** 2); }   // reverse gear (about 30 km/h tops)
+        else if (!hold) { const vr = Math.min(s.maxSpeed * 0.28, 9); if (vF > -vr) Fd -= brake * s.accel * 0.7 * Math.max(0, 1 - (vF / vr) ** 2); }   // reverse gear (about 30 km/h tops)
+        else Fb += brake * s.brake;   // no driver / parked: the brakes just hold it
       }
       Fb = Math.min(Fb, sp / h);                          // brakes stop the car, they don't push it back
       // four-wheel drive sends the power to whichever axle has the weight on it
@@ -469,7 +474,8 @@ export class Vehicle {
       const k = clamp((sp - 1) / 2, 0, 1), wk = (vF / L) * Math.tan(this.steerVis);
       this.w = wk + (this.w - wk) * k;
       vL = wk * b + (vL - wk * b) * k;
-      if (sp < 0.05 && throttle === 0 && brake === 0) { vF = 0; vL *= 0.5; }
+      if (sp < 0.05 && throttle === 0 && (brake === 0 || hold)) { vF = 0; vL *= 0.5; }
+      if (hold && brake > 0 && sp < 0.6) { vF = 0; vL = 0; this.w = 0; }
       this.vx = fx * vF - fz * vL; this.vz = fz * vF + fx * vL;
     }
     if (world.inWater(this.x, this.z) && this.y < 0.5) { this.vx *= 1 - 2.5 * dt; this.vz *= 1 - 2.5 * dt; }
@@ -762,7 +768,16 @@ export class Vehicle {
     }
     // keep the body above the road when it is tipped over
     const bodyH = this.type === 'bus' ? 3 : this.type === 'truck' ? 2.8 : this.type === 'bike' ? 1.1 : 1.5;
-    this.group.position.y = this.y - this.flatCount * 0.025 + bodyH * 0.5 * (1 - Math.cos(this.roll)) * (this.airborne ? 0.4 : 1) + Math.abs(Math.sin(this.roll)) * 0.9 * (this.airborne ? 0 : 1);
+    // the model tilts about its middle at road level: lift it so the lowest tyre touches the road, never goes into it
+    let lift = 0;
+    if (!this.airborne && !this.flipped) {
+      const fl2 = this.flat;
+      const pz = this.pitchVis + (this.type === 'bike' ? 0 : ((fl2[2] ? 1 : 0) + (fl2[3] ? 1 : 0) - (fl2[0] ? 1 : 0) - (fl2[1] ? 1 : 0)) * 0.02);
+      const rx = this.type === 'bike' ? 0 : this.rollVis + ((fl2[1] ? 1 : 0) + (fl2[3] ? 1 : 0) - (fl2[0] ? 1 : 0) - (fl2[2] ? 1 : 0)) * 0.03;
+      const track = this.type === 'bus' || this.type === 'truck' ? 1.1 : this.type === 'auto' || this.type === 'erick' ? 0.65 : 0.82;
+      lift = (this.spec.wheelbase / 2) * Math.abs(Math.sin(pz)) + track * Math.abs(Math.sin(rx));
+    }
+    this.group.position.y = this.y + lift + bodyH * 0.5 * (1 - Math.cos(this.roll)) * (this.airborne ? 0.4 : 1) + Math.abs(Math.sin(this.roll)) * 0.9 * (this.airborne ? 0 : 1);
     if (this.lights) {
       const on = Math.floor(t * 6) % 2 === 0;
       const active = this.driver === 'police';

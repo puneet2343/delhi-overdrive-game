@@ -282,7 +282,7 @@ export class Police {
       const d = Math.hypot(px - v.x, pz - v.z);
       closest = Math.min(closest, d);
       if (d > 650) { this.traffic.remove(v); continue; }
-      if (v.deployed) { v.drive(dt, 0, 1, 0, true, world); continue; }   // parked, officers out
+      if (v.deployed) { v.drive(dt, 0, 1, 0, false, world, true); continue; }   // parked, officers out
       this.pursue(v, px, pz, dt, replan);
     }
     // bust when a cop is right next to a (nearly) stopped player

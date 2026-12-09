@@ -719,7 +719,7 @@ export class World {
     for (const pass of [0, 1]) for (const r of this.map.roads) {
       g.beginPath();
       r.p.forEach((p, i) => (i ? g.lineTo(tx(p[0]), tz(p[1])) : g.moveTo(tx(p[0]), tz(p[1]))));
-      g.strokeStyle = pass === 0 ? '#202426' : r.d ? (MAJOR.has(r.k) ? '#e8ecee' : '#bfc6c9') : '#9aa2a6';
+      g.strokeStyle = pass === 0 ? '#202426' : r.b ? '#f0a030' : r.d ? (MAJOR.has(r.k) ? '#e8ecee' : '#bfc6c9') : '#9aa2a6';   // flyovers in orange
       g.lineWidth = Math.max(1, r.w / s) + (pass === 0 ? 1.5 : 0);
       g.stroke();
     }
@@ -838,7 +838,7 @@ export class World {
         if (d < best) { best = d; bs = b.cum[i - 1] + cc.t * (b.cum[i] - b.cum[i - 1]); }
       }
       if (best < b.hw + 0.8) {
-        const y = this.bridgeProfile(b, bs);
+        const y = this.bridgeProfile(b, bs) + 0.12;   // the deck surface is drawn 12 cm above the profile
         if (Math.abs(y - prevY) < 1.6 && y > out) out = y;
       }
     }

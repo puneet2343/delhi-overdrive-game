@@ -531,7 +531,7 @@ export class Arsenal {
   updateVehicles(dt: number) {
     for (const v of this.ctx.vehicles) {
       if (v.dead || v.wrecked) continue;
-      if (v.hp < 45 && Math.random() < dt * 10) this.ctx.effects.smoke(v.x, v.y + 1.2, v.z, v.hp < 25, false);
+      if (v.hp < v.maxHp * 0.3 && Math.random() < dt * 10) this.ctx.effects.smoke(v.x, v.y + 1.2, v.z, v.hp < v.maxHp * 0.15, false);
       // riding on a rim: sparks off the road
       const nf = v.flatCount, sp = Math.hypot(v.vx, v.vz);
       if (nf && sp > 5 && Math.random() < dt * 14 * nf && Math.abs(v.x - this.ctx.player.x) < 120 && Math.abs(v.z - this.ctx.player.z) < 120) {

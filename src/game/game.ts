@@ -363,7 +363,7 @@ export class Game {
     }
     // parked / abandoned vehicles coast to a stop; one whose driver was shot rolls on, drifting off line
     for (const v of this.traffic.vehicles) if (!v.driver && !v.dead && (Math.hypot(v.vx, v.vz) > 0.05 || Math.abs(v.w) > 0.02 || v.airborne || v.roll || v.pitch)) {
-      const im = v.occDead ? v.drive(dt, 0, 0, v.deadSteer, false, this.world) : v.drive(dt, 0, 1, 0, false, this.world);
+      const im = v.occDead ? v.drive(dt, 0, 0, v.deadSteer, false, this.world, true) : v.drive(dt, 0, 1, 0, false, this.world, true);
       if (im > 6) this.crashFx(v, im);
       this.vehicleVsProps(v);
     }
@@ -764,9 +764,9 @@ export class Game {
     hp.classList.toggle('low', this.playerHp < 35);
     vb.classList.toggle('hidden', !v);
     if (v) {
-      (vb.firstChild as HTMLElement).style.width = `${clamp(v.hp, 0, 100)}%`;
+      (vb.firstChild as HTMLElement).style.width = `${clamp((v.hp / v.maxHp) * 100, 0, 100)}%`;
       (vb.lastChild as HTMLElement).textContent = `${v.name.toUpperCase()} ${Math.max(0, Math.round(v.hp))}`;
-      vb.classList.toggle('low', v.hp < 45);
+      vb.classList.toggle('low', v.hp < v.maxHp * 0.3);
     }
     if (this.input.tapped('g')) ui.guide.classList.toggle('hidden');
     const mode = this.input.touchMode ? 'touch' : v ? 'drive' : id ? `gun-${id}` : 'foot';
