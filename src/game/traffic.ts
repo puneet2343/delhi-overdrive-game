@@ -3,11 +3,11 @@ import { angleDiff, clamp, pick, sampleAt } from './util';
 import { Vehicle, VType } from './vehicles';
 import type { World, GRef, GEdge } from './world';
 
-/** Luxury cars only on this map (Range Rover, Rolls-Royce, G-Class, S-Class, 7 Series, Urus; supercars; police). */
-const TRAFFIC_MIX: VType[] = ['car', 'car', 'car', 'car', 'car', 'car', 'car', 'car', 'sport', 'sport', 'police'];
+/** Luxury cars (Range Rover, Rolls-Royce, G-Class, S-Class, 7 Series, Urus), supercars, police, delivery / bike-taxi riders. */
+const TRAFFIC_MIX: VType[] = ['car', 'car', 'car', 'car', 'car', 'car', 'car', 'car', 'sport', 'sport', 'police', 'bike', 'bike', 'bike'];
 
 /** Position + heading of an AI vehicle at distance s along its current edge, in travel direction. */
-function edgePose(e: GEdge, forward: boolean, s: number, lane: number) {
+export function edgePose(e: GEdge, forward: boolean, s: number, lane: number) {
   const smp = sampleAt(e.pts, e.cum, forward ? s : e.len - s);
   const dx = forward ? smp.dx : -smp.dx, dz = forward ? smp.dz : -smp.dz;
   // India drives on the left: the driver's left of travel direction (dx,dz) is (dz,-dx).
@@ -37,7 +37,10 @@ export class Traffic {
     v.x = pose.x; v.z = pose.z; v.h = pose.h;
     v.speed = 6;
     v.setDriver(t === 'police' ? 'police' : 'ai');
-    if (t === 'police') v.driver = 'ai'; // patrol car: lights steady until it joins a chase
+    if (t === 'police') { v.driver = 'ai'; v.crewDress = 'police'; } // patrol car: lights steady until it joins a chase
+    // delivery partners and bike taxis on two wheels; some cars are app cabs
+    if (t === 'bike') v.setLivery(pick(['zomato', 'zomato', 'swiggy', 'swiggy', 'rapido'] as const));
+    else if (t === 'car' && Math.random() < 0.28) v.setLivery(pick(['ola', 'uber'] as const));
     v.rider.visible = !v.realModel;
     this.vehicles.push(v);
     this.scene.add(v.group);
@@ -92,7 +95,8 @@ export class Traffic {
   /** Move ambient traffic along the road graph. `others` = things to brake for. */
   update(dt: number, px: number, pz: number, obstacles: { x: number; z: number }[], t: number) {
     for (const v of this.vehicles) {
-      if (v.dead || !v.ai || v.driver === 'player' || v.driver === 'police') continue;
+      // nobody at the wheel (crew got out, driver shot / pulled out): it stays put, never drives itself
+      if (v.dead || !v.ai || !v.driver || v.driver === 'player' || v.driver === 'police') continue;
       const ai = v.ai;
       const e = ai.ref.edge;
       const ag = v.aggr;
@@ -111,24 +115,62 @@ export class Traffic {
         // v^2 = vc^2 + 2 a d: be at corner speed when reaching the junction
         target = Math.min(target, Math.sqrt(corner * corner + 2 * 3.2 * Math.max(0, left - 3)));
       }
-      // scared (gunfire nearby): floor it and lean on the horn
-      if (v.panicT > 0) { v.panicT -= dt; target *= 1.8; if (t > v.hornUntil) v.hornUntil = t + 0.4 + Math.random() * 0.6; }
+      // scared (gunfire nearby): floor it (no horn: honking is only for a player blocking the road)
+      if (v.panicT > 0) { v.panicT -= dt; target *= 1.8; }
       if (v.flatCount) target *= 0.45;   // limping along on a flat
+      // pulling over (police check, errand, pick-up): ease to the kerb and stop; then ease back out
+      if (ai.hold) { ai.pull = Math.min(1, (ai.pull ?? 0) + dt * 0.7 * Math.min(1, v.speed / 3 + 0.3)); target = Math.min(target, ai.pull < 0.9 ? 5 : 0); }
+      else if (ai.pull) ai.pull = Math.max(0, ai.pull - dt * 0.5);
+      if (ai.stop) target = 0;
       // brake for anything ahead in our lane
       const fx = Math.cos(v.h), fz = Math.sin(v.h);
       let nearest = 40;
-      const check = (ox: number, oz: number, rad: number) => {
+      // gridlock breaker: stuck a while with nothing official holding us → creep for a few seconds
+      if (v.speed < 0.3 && !ai.hold && !ai.stop) ai.stuckT = (ai.stuckT ?? 0) + dt; else ai.stuckT = 0;
+      v.jamT = v.speed < 0.5 && !ai.hold && !ai.stop ? v.jamT + dt : 0;
+      if ((ai.stuckT ?? 0) > 5) { ai.stuckT = 0; ai.creepT = 4; }
+      const creep = (ai.creepT ?? 0) > 0;
+      if (creep) ai.creepT! -= dt;
+      const check = (ox: number, oz: number, rad: number, oh?: number) => {
         const dx = ox - v.x, dz = oz - v.z;
         const ahead = dx * fx + dz * fz;
         if (ahead <= 0 || ahead > 40) return;
         const side = Math.abs(dx * -fz + dz * fx);
-        if (side < rad) nearest = Math.min(nearest, ahead);
+        if (creep && oh !== undefined && (Math.abs(angleDiff(v.h, oh)) > 0.6 || side > 1.1) && ahead > v.spec.halfLen + 0.6) return;
+        if (side < rad) nearest = Math.min(nearest, creep && oh !== undefined ? ahead + 1.2 : ahead);
       };
-      for (const o of this.vehicles) if (o !== v && !o.dead) check(o.x, o.z, 2.2);
+      // a car parked at the kerb (errand, pick-up, abandoned): steer round it if the road has room, else wait
+      let dodge = 0;
+      const lx = Math.sin(v.h), lz = -Math.cos(v.h);
+      for (const o of this.vehicles) {
+        if (o === v || o.dead) continue;
+        const parked = (o.ai?.hold && (o.ai.pull ?? 0) > 0.5) || (!o.driver && Math.hypot(o.vx, o.vz) < 0.5);
+        if (parked && v.type !== 'bus') {
+          const dx = o.x - v.x, dz = o.z - v.z, ahead = dx * fx + dz * fz, lat = dx * lx + dz * lz;
+          if (ahead > 0 && ahead < 30 && lat > -1.2 && lat < 2.6) {
+            const need = (ai.dodge ?? 0) + (2.6 - lat);
+            const laneNow = ai.lane - need, room = ai.ref.edge.oneway ? -ai.ref.edge.w / 2 + 1.3 : 0.6;
+            if (laneNow >= room) { dodge = Math.max(dodge, need); if (lat < 1.7) check(o.x, o.z, 2.2, o.h); continue; }
+          }
+        }
+        check(o.x, o.z, 2.2, o.h);
+      }
+      ai.dodge = (ai.dodge ?? 0) + clamp(dodge - (ai.dodge ?? 0), -dt * 0.9, dt * 1.4);
+      const before = nearest;
+      check(px, pz, 2.0);
+      const blockedByPlayer = nearest < before;
       for (const o of obstacles) check(o.x, o.z, 2.0);
+      // don't block the junction: if the road we turn into is jammed at its start, wait before the line
+      if (ai.next && e.len - ai.s < 14) {
+        const nx = ai.next;
+        for (const o of this.vehicles) if (o !== v && !o.dead && o.ai && o.ai.ref.edge === nx.edge && o.ai.ref.forward === nx.forward && o.ai.s < 7 && o.speed < 1) {
+          target = Math.min(target, Math.max(0, (e.len - ai.s - 3) * 0.8)); break;
+        }
+      }
       const gap = v.spec.halfLen + 3.5 - 1.8 * ag;   // aggressive drivers tailgate
       if (nearest < 40) target = Math.min(target, Math.max(0, (nearest - gap) * (0.9 + 0.4 * ag)));
-      if (nearest < gap + 1.5 && t > v.hornUntil + 4 - 3 * ag && Math.random() < 0.02 + 0.1 * ag) v.hornUntil = t + 0.4 + ag * 0.8;
+      // one short honk only when YOU block the road for a while (no random honking)
+      if (blockedByPlayer && nearest < gap + 1.5) { ai.honkT = (ai.honkT ?? 0) + dt; if (ai.honkT > 4 && ai.honkT - dt <= 4) v.hornUntil = t + 0.35; } else ai.honkT = 0;
       // smooth speed changes: gentle for calm drivers, hard on the pedals for aggressive ones
       v.braking = target < v.speed - 0.4 || (v.speed < 0.3 && target < 0.5);
       // indicate before a turn at the junction ahead (and through it)
@@ -144,7 +186,8 @@ export class Traffic {
         ai.next = undefined;
       }
       // corners: a curve from a few metres before the junction to a few metres after it (no snapping)
-      let pose = edgePose(ai.ref.edge, ai.ref.forward, ai.s, ai.lane);
+      const kerb = ai.pull ? (ai.ref.edge.w / 2 - (v.type === 'bike' ? 0.8 : 1.25)) : 0;
+      let pose = edgePose(ai.ref.edge, ai.ref.forward, ai.s, (ai.pull ? ai.lane + (kerb - ai.lane) * ai.pull : ai.lane) - (ai.dodge ?? 0));
       const cr = (a: GEdge, b: GEdge) => Math.min(8, a.len / 3, b.len / 3);
       const curve = (A: GRef, la: number, B: GRef, lb: number, u: number, R: number) => {
         const p0 = edgePose(A.edge, A.forward, A.edge.len - R, la), p1 = edgePose(A.edge, A.forward, A.edge.len, (la + lb) / 2), p2 = edgePose(B.edge, B.forward, R, lb);
@@ -174,6 +217,8 @@ export class Traffic {
       const d = Math.hypot(v.x - px, v.z - pz);
       if (v.keep) continue;
       if (d > 520 && v.driver !== 'police') this.remove(v);
+      // hopelessly stuck well away from you: quietly taken off the road (fresh traffic comes in elsewhere)
+      else if (v.ai && v.driver === 'ai' && v.jamT > 14 && d > 70) this.remove(v);
       else if (!v.driver && d > 400) this.remove(v); // parked/abandoned far away
     }
     this.vehicles = this.vehicles.filter((v) => !v.dead);

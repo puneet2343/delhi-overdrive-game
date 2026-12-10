@@ -5,6 +5,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
 import type { VType } from './vehicles';
+import { clamp } from './util';
 
 interface Variant {
   file: string;
@@ -975,4 +976,121 @@ export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?:
   holder.add(root);
   holder.userData.shared = true;   // geometry is shared with the people templates: never dispose
   return holder;
+}
+
+/* ================= uniforms: the same real people, dressed for the job ================= */
+export type Dress = 'police' | 'zomato' | 'swiggy' | 'rapido';
+const DRESS: Record<Dress, { top: number; bottom: number | null; hat: 'cap' | 'helmet'; hatCol: number }> = {
+  police: { top: 0xb39a6c, bottom: 0xa48c60, hat: 'cap', hatCol: 0xa88f62 },     // Delhi Police khaki, peaked cap
+  zomato: { top: 0xcb202d, bottom: null, hat: 'helmet', hatCol: 0xcb202d },     // red tee, red helmet
+  swiggy: { top: 0xfc8019, bottom: null, hat: 'helmet', hatCol: 0xfc8019 },     // orange tee, orange helmet
+  rapido: { top: 0xf5c518, bottom: null, hat: 'helmet', hatCol: 0xf5c518 },     // yellow tee, yellow helmet
+};
+/** height map of each texture (0 feet .. 1 top of head), drawn from the model's own triangles, per template mesh */
+const heightMaps = new WeakMap<THREE.BufferGeometry, HTMLCanvasElement>();
+function heightMap(m: THREE.Mesh, S = 256): HTMLCanvasElement | null {
+  const g = m.geometry as THREE.BufferGeometry;
+  const hit = heightMaps.get(g);
+  if (hit) return hit;
+  const pos = g.attributes.position, uv = g.attributes.uv;
+  if (!pos || !uv) return null;
+  // bind-pose heights in world space (the template stands upright at the origin)
+  m.updateMatrixWorld(true);
+  const v = new THREE.Vector3(), ys = new Float32Array(pos.count);
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld); ys[i] = v.y; lo = Math.min(lo, v.y); hi = Math.max(hi, v.y); }
+  const H = Math.max(1e-4, hi - lo);
+  const cv = document.createElement('canvas'); cv.width = cv.height = S;
+  const c = cv.getContext('2d', { willReadFrequently: true })!;
+  c.fillStyle = '#000'; c.fillRect(0, 0, S, S);
+  const idx = g.index ? g.index.array : null, n = idx ? idx.length : pos.count;
+  for (let t = 0; t < n; t += 3) {
+    const a = idx ? idx[t] : t, b = idx ? idx[t + 1] : t + 1, d = idx ? idx[t + 2] : t + 2;
+    const k = Math.round((((ys[a] + ys[b] + ys[d]) / 3 - lo) / H) * 250) + 3;
+    c.fillStyle = `rgb(${k},${k},${k})`;
+    c.beginPath();
+    c.moveTo(uv.getX(a) * S, uv.getY(a) * S); c.lineTo(uv.getX(b) * S, uv.getY(b) * S); c.lineTo(uv.getX(d) * S, uv.getY(d) * S);
+    c.closePath(); c.fill(); c.lineWidth = 1.5; c.strokeStyle = c.fillStyle; c.stroke();
+  }
+  heightMaps.set(g, cv);
+  return cv;
+}
+const dressMats = new Map<string, THREE.Material>();
+/** Recolour the clothes in a person's texture (skin, hair and shoes kept): shirt (and trousers) in the uniform colour. */
+function dressMaterial(m: THREE.Mesh, mat: THREE.MeshStandardMaterial, d: Dress): THREE.Material {
+  const key = mat.uuid + d;
+  const hit = dressMats.get(key);
+  if (hit) return hit;
+  const img = mat.map?.image as CanvasImageSource & { width: number; height: number } | undefined;
+  const hm = heightMap(m);
+  if (!img || !hm) { const c = mat.clone(); c.color.setHex(DRESS[d].top); dressMats.set(key, c); return c; }
+  const W = Math.min(1024, img.width), H = Math.min(1024, img.height);
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const c = cv.getContext('2d', { willReadFrequently: true })!;
+  c.drawImage(img, 0, 0, W, H);
+  const px = c.getImageData(0, 0, W, H), p = px.data;
+  const hc = hm.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, hm.width, hm.height).data, HS = hm.width;
+  const D = DRESS[d], top = new THREE.Color(D.top), bot = D.bottom !== null ? new THREE.Color(D.bottom) : null;
+  const T = [top.r, top.g, top.b].map((x) => Math.pow(x, 1 / 2.2) * 255), B = bot ? [bot.r, bot.g, bot.b].map((x) => Math.pow(x, 1 / 2.2) * 255) : null;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4;
+    const hh = hc[((Math.floor((y / H) * HS)) * HS + Math.floor((x / W) * HS)) * 4];
+    if (hh < 3) continue;                       // not on the body
+    const h = (hh - 3) / 250;
+    if (h > 0.84 || h < 0.07) continue;         // head / hair, shoes
+    const r = p[i], g = p[i + 1], b = p[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const skin = r > 70 && g > 35 && b > 18 && r > g && g >= b * 0.85 && r - b > 28 && mx - mn > 22 && r - g < 90;
+    if (skin && (h > 0.62 || h < 0.5)) continue;  // hands, arms, face kept (shirt band can't be mistaken for skin much)
+    const lum = (0.3 * r + 0.59 * g + 0.11 * b) / 255;
+    const upper = h >= 0.5, C = upper ? T : B;
+    if (!C) continue;
+    const k = clamp(0.55 + lum * 0.9, 0.45, 1.25);
+    p[i] = Math.min(255, C[0] * k); p[i + 1] = Math.min(255, C[1] * k); p[i + 2] = Math.min(255, C[2] * k);
+  }
+  c.putImageData(px, 0, 0);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.flipY = false;
+  tex.anisotropy = mat.map!.anisotropy; tex.wrapS = mat.map!.wrapS; tex.wrapT = mat.map!.wrapT;
+  const out = mat.clone(); out.map = tex;
+  dressMats.set(key, out);
+  return out;
+}
+/** Dress a person (walking or seated copy of a template) in a uniform. */
+export function dressHuman(root: THREE.Object3D, d: Dress) {
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const src = (m.userData.srcMesh as THREE.Mesh | undefined) ?? m;
+    if (Array.isArray(m.material)) m.material = m.material.map((x) => dressMaterial(src, x as THREE.MeshStandardMaterial, d));
+    else m.material = dressMaterial(src, m.material as THREE.MeshStandardMaterial, d);
+  });
+}
+const hatGeo = {
+  crown: new THREE.CylinderGeometry(0.115, 0.1, 0.075, 16), band: new THREE.CylinderGeometry(0.104, 0.104, 0.03, 16),
+  brim: (() => { const g = new THREE.CylinderGeometry(0.1, 0.1, 0.012, 16, 1, false, -Math.PI / 2, Math.PI); g.scale(0.85, 1, 1.05); return g; })(),
+  shell: new THREE.SphereGeometry(0.145, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), visor: new THREE.SphereGeometry(0.148, 12, 6, -0.9, 1.8, Math.PI * 0.32, Math.PI * 0.22),
+};
+const hatMats = new Map<number, THREE.MeshStandardMaterial>();
+const hatMat = (c: number, rough = 0.55, metal = 0.05) => { let m = hatMats.get(c); if (!m) hatMats.set(c, m = new THREE.MeshStandardMaterial({ color: c, roughness: rough, metalness: metal })); return m; };
+/** A peaked police cap (khaki, red band, black peak, badge) or a rider's helmet in the brand colour. Origin = top of the head. */
+export function makeHat(d: Dress): THREE.Group {
+  const D = DRESS[d], g = new THREE.Group();
+  if (D.hat === 'cap') {
+    const crown = new THREE.Mesh(hatGeo.crown, hatMat(D.hatCol, 0.8)); crown.position.y = -0.005;
+    const band = new THREE.Mesh(hatGeo.band, hatMat(0x8c1c1c, 0.7)); band.position.y = -0.035;
+    const brim = new THREE.Mesh(hatGeo.brim, hatMat(0x111111, 0.3, 0.2)); brim.position.set(0.06, -0.05, 0); brim.rotation.z = -0.2;
+    const badge = new THREE.Mesh(new THREE.CircleGeometry(0.018, 10), hatMat(0xd4af37, 0.3, 0.8)); badge.position.set(0.114, -0.02, 0); badge.rotation.y = Math.PI / 2;
+    g.add(crown, band, brim, badge);
+  } else {
+    const shell = new THREE.Mesh(hatGeo.shell, hatMat(D.hatCol, 0.35, 0.1)); shell.position.y = -0.1; shell.scale.set(1.08, 1, 0.98);
+    const visor = new THREE.Mesh(hatGeo.visor, hatMat(0x15181c, 0.1, 0.3)); visor.position.y = -0.1; visor.rotation.y = 0; visor.scale.set(1.1, 1, 1);
+    g.add(shell, visor);
+  }
+  g.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.userData.shared = true; o.castShadow = false; } });
+  return g;
+}
+/** The head bone of a person's skeleton (the hat sits on top of it). */
+export function headBone(root: THREE.Object3D): THREE.Object3D | null {
+  let best: THREE.Object3D | null = null;
+  root.traverse((o) => { if (!best && (o as THREE.Bone).isBone && /head$|_head$|^head/i.test(o.name.replace(/_\d+$/, '')) && !/end|top|nub/i.test(o.name)) best = o; });
+  return best;
 }

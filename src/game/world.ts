@@ -854,6 +854,67 @@ export class World {
     return { hit, nx, nz };
   }
 
+  /**
+   * Solid contacts of a vehicle's box (centre cx,cz; forward fx,fz; half length hl, half width hw): for every solid it
+   * touches, the deepest contact: push direction for the box (nx, nz), depth, and the contact point. Unlike a chain of
+   * circles this has real corners, so poles, trees and walls can't slip into the car's corners.
+   */
+  boxContacts(cx: number, cz: number, fx: number, fz: number, hl: number, hw: number, y = 0): { nx: number; nz: number; pen: number; px: number; pz: number }[] {
+    const out: { nx: number; nz: number; pen: number; px: number; pz: number }[] = [];
+    if (y > 2.5) return out;   // up on a flyover deck
+    const sx = -fz, sz = fx;   // the car's right-hand side axis
+    const toW = (a: number, b: number) => ({ x: a * fx + b * sx, z: a * fz + b * sz });
+    const R = Math.hypot(hl, hw);
+    // test points round the box outline: corners and along every side (about every 0.6 m)
+    const pts: { a: number; b: number }[] = [];
+    const nA = Math.max(2, Math.ceil((2 * hl) / 0.6)), nB = Math.max(2, Math.ceil((2 * hw) / 0.6));
+    for (let i = 0; i <= nA; i++) { const a = -hl + (2 * hl * i) / nA; pts.push({ a, b: -hw }, { a, b: hw }); }
+    for (let j = 1; j < nB; j++) { const b = -hw + (2 * hw * j) / nB; pts.push({ a: -hl, b }, { a: hl, b }); }
+    for (const s of this.solids.query(cx, cz, R + 2, this._solids)) {
+      let best: { nx: number; nz: number; pen: number; px: number; pz: number } | null = null;
+      if (s.kind === 'circle') {
+        const ox = s.x - cx, oz = s.z - cz;
+        if (ox * ox + oz * oz > (R + s.r) * (R + s.r)) continue;
+        const la = ox * fx + oz * fz, lb = ox * sx + oz * sz;
+        const qa = clamp(la, -hl, hl), qb = clamp(lb, -hw, hw);
+        const da = la - qa, db = lb - qb, d = Math.hypot(da, db);
+        if (d >= s.r) continue;
+        let na: number, nb: number, pen: number;
+        if (d > 1e-6) { na = -da / d; nb = -db / d; pen = s.r - d; }
+        else if (hl - Math.abs(la) < hw - Math.abs(lb)) { na = -Math.sign(la) || -1; nb = 0; pen = hl - Math.abs(la) + s.r; }
+        else { na = 0; nb = -Math.sign(lb) || -1; pen = hw - Math.abs(lb) + s.r; }
+        const n = toW(na, nb), c = toW(qa, qb);
+        best = { nx: n.x, nz: n.z, pen, px: cx + c.x, pz: cz + c.z };
+      } else {
+        if (cx < s.minx - R || cx > s.maxx + R || cz < s.minz - R || cz > s.maxz + R) continue;
+        // the car's outline points inside the solid: pushed back out through the nearest wall
+        for (const p of pts) {
+          const w = toW(p.a, p.b), x = cx + w.x, z = cz + w.z;
+          if (x < s.minx || x > s.maxx || z < s.minz || z > s.maxz || !pointInPoly(x, z, s.pts)) continue;
+          let bx = 0, bz = 0, bd = Infinity;
+          for (let i = 0; i < s.pts.length; i++) {
+            const A = s.pts[i], B = s.pts[(i + 1) % s.pts.length];
+            const q = closestOnSeg(x, z, A[0], A[1], B[0], B[1]);
+            const d = Math.hypot(x - q.x, z - q.z);
+            if (d < bd) { bd = d; bx = q.x; bz = q.z; }
+          }
+          if (bd > 1e-6 && (!best || bd > best.pen)) best = { nx: (bx - x) / bd, nz: (bz - z) / bd, pen: bd, px: x, pz: z };
+        }
+        // a corner of the solid poking into the car (e.g. a wall end): car pushed off it the shortest way
+        for (const P of s.pts) {
+          const ox = P[0] - cx, oz = P[1] - cz;
+          const la = ox * fx + oz * fz, lb = ox * sx + oz * sz;
+          if (Math.abs(la) >= hl || Math.abs(lb) >= hw) continue;
+          const pa = hl - Math.abs(la), pb = hw - Math.abs(lb);
+          const n = pa < pb ? toW(-Math.sign(la) || -1, 0) : toW(0, -Math.sign(lb) || -1), pen = Math.min(pa, pb);
+          if (!best || pen > best.pen) best = { nx: n.x, nz: n.z, pen, px: P[0], pz: P[1] };
+        }
+      }
+      if (best) out.push(best);
+    }
+    return out;
+  }
+
   /** A roof under (x, z) that something at height y can stand on (helicopter landing), or -Infinity. */
   roofAt(x: number, z: number, y: number): number {
     let best = -Infinity;

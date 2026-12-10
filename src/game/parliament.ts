@@ -161,6 +161,8 @@ export class Estate {
   solids: Solid[] = [];
   ceilings: Ceiling[] = [];
   zones: Zone[] = [];
+  /** gates in the estate fence (centre, width, outward normal, along-fence direction): police posts go here */
+  vehicleGates: { x: number; z: number; w: number; nx: number; nz: number; ux: number; uz: number }[] = [];
   /** Areas where the generic city builder must not put buildings / random trees. */
   noBuild: P2[][] = [];
   noTrees: P2[][] = [];
@@ -901,6 +903,8 @@ export class Estate {
     this.group.add(rm);
     for (const g of gates) {    // gate piers with lanterns, a guard cabin and a raised boom
       let bi = 0, bd = Infinity;
+      const gate = { x: g.x, z: g.z, w: g.w, nx: 0, nz: 0, ux: 0, uz: 0 };
+      this.vehicleGates.push(gate);
       for (let j = 0; j < fence.length; j++) {
         const c = closestOnSeg(g.x, g.z, fence[j][0], fence[j][1], fence[(j + 1) % fence.length][0], fence[(j + 1) % fence.length][1]);
         const d = Math.hypot(c.x - g.x, c.z - g.z); if (d < bd) { bd = d; bi = j; }
@@ -908,6 +912,7 @@ export class Estate {
       const a = fence[bi], b = fence[(bi + 1) % fence.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
       const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L, ang = Math.atan2(-uz, ux);
       const [nx, nz] = edgeNormal(fence, a, b, true);
+      Object.assign(gate, { nx, nz, ux, uz });
       for (const s of [-1, 1]) {
         const x = g.x + ux * s * (g.w / 2 + 0.7), z = g.z + uz * s * (g.w / 2 + 0.7);
         P.buff.box(1.3, 4.2, 1.3, BUFF, x, 2.1, z, ang);

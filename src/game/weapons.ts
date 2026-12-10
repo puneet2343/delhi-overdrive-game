@@ -338,6 +338,15 @@ export class Arsenal {
     } else if (hit.dist < d.range) fx.impact(hp.x, hp.y, hp.z);
   }
 
+  /** Blow a vehicle up now (the crash limit was passed). */
+  blowUp(v: Vehicle) {
+    if (v.wrecked) return;
+    v.wreck();
+    v.driver = null;
+    this.explode(v.x, v.y, v.z, v.type === 'bus' || v.type === 'truck' ? 1.4 : 1);
+    this.ctx.onKill(v.type === 'police' ? 'cop' : 'vehicle', v.x, v.z);
+  }
+
   damageVehicle(v: Vehicle, dmg: number) {
     if (v.wrecked) return;
     v.hp -= dmg * (v.driver === 'player' ? 0.35 : 0.5);   // tougher cars: they take a beating before catching fire
@@ -532,6 +541,13 @@ export class Arsenal {
     for (const v of this.ctx.vehicles) {
       if (v.dead || v.wrecked) continue;
       if (v.hp < v.maxHp * 0.3 && Math.random() < dt * 10) this.ctx.effects.smoke(v.x, v.y + 1.2, v.z, v.hp < v.maxHp * 0.15, false);
+      // crash stages, from the bonnet: light grey smoke, thick dark smoke, then a small fire (the next hit blows it up)
+      const st = v.crashStage;
+      if (st && v.burnT < 0 && Math.abs(v.x - this.ctx.player.x) < 150 && Math.abs(v.z - this.ctx.player.z) < 150) {
+        const L = v.halfL * 0.7, bx = v.x + Math.cos(v.h) * L, bz = v.z + Math.sin(v.h) * L;
+        if (Math.random() < dt * (st === 1 ? 4 : st === 2 ? 10 : 12)) this.ctx.effects.smoke(bx, v.y + 1.0, bz, st >= 2, false);
+        if (st === 3 && Math.random() < dt * 9) this.ctx.effects.smoke(bx, v.y + 0.95, bz, true, true);
+      }
       // riding on a rim: sparks off the road
       const nf = v.flatCount, sp = Math.hypot(v.vx, v.vz);
       if (nf && sp > 5 && Math.random() < dt * 14 * nf && Math.abs(v.x - this.ctx.player.x) < 120 && Math.abs(v.z - this.ctx.player.z) < 120) {

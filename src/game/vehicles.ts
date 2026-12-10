@@ -1,7 +1,8 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Builder, clamp, pick, angleDiff } from './util';
 import type { World, GRef } from './world';
-import { vehicleModel, vehicleLod, vehicleMid, seatedHuman, SeatKind } from './models';
+import { vehicleModel, vehicleLod, vehicleMid, seatedHuman, SeatKind, Dress, dressHuman, makeHat, headBone } from './models';
 
 export type VType = 'auto' | 'erick' | 'car' | 'bike' | 'bus' | 'truck' | 'police' | 'sport' | 'heli';
 
@@ -198,9 +199,16 @@ function model(type: VType, colour?: number): { body: THREE.Mesh; lights?: THREE
   return { body, lights };
 }
 
-function riderModel(type: VType): THREE.Mesh {
+function riderModel(type: VType, brand?: number): THREE.Mesh {
   const b = new Builder();
-  const shirt = type === 'police' ? 0xb8a27a : pick([0xe9e3d3, 0x3b5f8f, 0x8f3b3b, 0xd9c27a, 0x444444]);
+  const shirt = brand ?? (type === 'police' ? 0xb8a27a : pick([0xe9e3d3, 0x3b5f8f, 0x8f3b3b, 0xd9c27a, 0x444444]));
+  if (type === 'bike' && brand !== undefined) {   // delivery / bike-taxi rider: brand tee, helmet in the brand colour, dark visor
+    b.box(0.5, 0.6, 0.45, shirt, -0.2, 1.25, 0);
+    b.box(0.22, 0.55, 0.36, 0x2a2c33, -0.05, 0.98, 0);       // legs
+    b.sphere(0.2, brand, -0.2, 1.75, 0, 10, 7);
+    b.box(0.06, 0.13, 0.26, 0x15181c, -0.03, 1.72, 0);       // visor
+    return b.mesh();
+  }
   if (type === 'bike') driver(b, -0.2, 0.95, 0, shirt);
   else if (type === 'auto' || type === 'erick') driver(b, 0.75, 0.85, 0, shirt);
   else if (type === 'bus') driver(b, 4.9, 1.3, 0.6, shirt);
@@ -236,9 +244,66 @@ function bloodMat(): THREE.MeshStandardMaterial {
   return splatMat;
 }
 const holeMat = new THREE.MeshStandardMaterial({ color: 0x0b0b0b, roughness: 0.9, metalness: 0.2, polygonOffset: true, polygonOffsetFactor: -4 });
+/* ---- liveries ---- */
+const liveryBoxGeo = new THREE.BoxGeometry(0.44, 0.42, 0.44);
+const stickerGeo = new THREE.PlaneGeometry(0.62, 0.22);
+const liveryMats = new Map<string, THREE.Material | THREE.Material[]>();
+function brandCanvas(l: string, w: number, h: number): HTMLCanvasElement {
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const g = cv.getContext('2d')!;
+  const B: Record<string, { bg: string; fg: string; text: string; font: string }> = {
+    zomato: { bg: '#cb202d', fg: '#ffffff', text: 'zomato', font: 'italic 900' },
+    swiggy: { bg: '#fc8019', fg: '#ffffff', text: 'Swiggy', font: '800' },
+    rapido: { bg: '#f5c518', fg: '#111111', text: 'Rapido', font: '900' },
+    ola: { bg: '#ffffff', fg: '#111111', text: 'OLA', font: '900' },
+    uber: { bg: '#000000', fg: '#ffffff', text: 'Uber', font: '600' },
+  };
+  const b = B[l];
+  g.fillStyle = b.bg; g.fillRect(0, 0, w, h);
+  if (l === 'ola') { g.fillStyle = '#c4d600'; g.beginPath(); g.arc(h * 0.5, h * 0.5, h * 0.34, 0, Math.PI * 2); g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.arc(h * 0.5, h * 0.5, h * 0.16, 0, Math.PI * 2); g.fill(); }
+  g.fillStyle = b.fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+  let fs = h * 0.5;
+  g.font = `${b.font} ${fs}px Arial, Helvetica, sans-serif`;
+  const room = l === 'ola' ? w - h * 1.1 : w * 0.88;
+  while (g.measureText(b.text).width > room && fs > 8) { fs -= 2; g.font = `${b.font} ${fs}px Arial, Helvetica, sans-serif`; }
+  g.fillText(b.text, l === 'ola' ? h * 1.0 + room / 2 : w / 2, h * 0.53);
+  return cv;
+}
+function liveryTex(l: string, w: number, h: number) { const t = new THREE.CanvasTexture(brandCanvas(l, w, h)); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; }
+function liveryBoxMat(l: string): THREE.Material[] {
+  const k = 'box' + l; let m = liveryMats.get(k) as THREE.Material[] | undefined;
+  if (!m) {
+    const side = new THREE.MeshStandardMaterial({ map: liveryTex(l, 256, 256), roughness: 0.6 });
+    const plain = new THREE.MeshStandardMaterial({ color: l === 'zomato' ? 0xcb202d : l === 'swiggy' ? 0xfc8019 : 0xf5c518, roughness: 0.6 });
+    m = [side, side, plain, plain, side, side];
+    liveryMats.set(k, m);
+  }
+  return m;
+}
+function stickerMat(l: string): THREE.Material {
+  const k = 'st' + l; let m = liveryMats.get(k) as THREE.Material | undefined;
+  if (!m) { m = new THREE.MeshStandardMaterial({ map: liveryTex(l, 256, 90), roughness: 0.4, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }); liveryMats.set(k, m); }
+  return m;
+}
+/** distant driver: head + shoulders, one small mesh (shirt colour from the uniform) */
+const farDriverGeo = (() => {
+  const torso = new THREE.BoxGeometry(0.26, 0.5, 0.4); torso.translate(0, 0.3, 0);
+  const head = new THREE.SphereGeometry(0.11, 8, 6); head.translate(0.02, 0.68, 0);
+  const g = mergeGeometries([torso.toNonIndexed(), head.toNonIndexed()])!;
+  return g;
+})();
+const farMats = new Map<string, THREE.Material>();
+function farDriverMat(d: Dress | null) {
+  const k = d ?? 'plain'; let m = farMats.get(k);
+  if (!m) farMats.set(k, m = new THREE.MeshStandardMaterial({ color: d === 'police' ? 0xb39a6c : d === 'zomato' ? 0xcb202d : d === 'swiggy' ? 0xfc8019 : d === 'rapido' ? 0xf5c518 : 0x2c2d33, roughness: 0.8 }));
+  return m;
+}
 /** Bullet hole, blood and cracked glass samples, drawn once while the game loads (else the first shot stalls a frame). */
 export function vehicleFxSamples(): THREE.Object3D[] {
-  return [new THREE.Mesh(holeGeo, holeMat), new THREE.Mesh(splatGeo, bloodMat()), new THREE.Mesh(splatGeo, crackedGlass())];
+  const out: THREE.Object3D[] = [new THREE.Mesh(holeGeo, holeMat), new THREE.Mesh(splatGeo, bloodMat()), new THREE.Mesh(splatGeo, crackedGlass()), new THREE.Mesh(farDriverGeo, farDriverMat(null))];
+  for (const l of ['zomato', 'swiggy']) out.push(new THREE.Mesh(liveryBoxGeo, liveryBoxMat(l)));
+  for (const l of ['ola', 'uber']) out.push(new THREE.Mesh(stickerGeo, stickerMat(l)));
+  return out;
 }
 /** Dents waiting to be pressed in: a crash only queues them, a few milliseconds' worth is done per frame. */
 interface DentJob { m: THREE.Mesh; lp: THREE.Vector3; ld: THREE.Vector3; R: number; dep: number; i: number }
@@ -289,6 +354,14 @@ const isGlass = (m: THREE.Mesh) => { const mt = m.material as THREE.MeshStandard
 
 export interface AIState {
   ref: GRef; s: number; lane: number; target: number; pushX: number; pushZ: number; wait: number;
+  /** pull over to the kerb and stop (police check, errand, pick-up); cleared to drive on */
+  hold?: boolean; pull?: number;
+  /** stop where it is, in its lane (waved down at a police picket) */
+  stop?: boolean;
+  /** steering out round a car parked at the kerb (metres towards the road's centre) */
+  dodge?: number;
+  /** stuck in a jam this long (s); creeping (bumper to bumper, ignoring cross traffic) breaks roundabout gridlock */
+  stuckT?: number; creepT?: number; honkT?: number;
   /** the road chosen for after the coming junction (so the driver can slow down and swing into it) */
   next?: GRef; nextLane?: number; turn?: number; turnSign?: number;
   /** the road just left, for the second half of the corner */
@@ -339,6 +412,8 @@ export class Vehicle {
     });
   }
 
+  /** seconds stood still in traffic (not for a police check or an errand) */
+  jamT = 0;
   /** the model file this car uses (its own handling, name, lamps, doors) */
   model = '';
   /** never cleared away by the traffic (the helicopter on its pad) */
@@ -409,6 +484,38 @@ export class Vehicle {
     this.driver = d;
     const open = this.type === 'bike' || this.type === 'auto' || this.type === 'erick';
     this.rider.visible = !this.realModel && (d === 'ai' || d === 'police' || (d === 'player' && open));
+  }
+
+  /** Half length / half width of the real body (from the model, else the type's numbers): the solid collision box. */
+  private hlC = 0; private hwC = 0;
+  get halfL(): number {
+    if (!this.hlC) { const L = this.group.children[0]?.userData.length as number | undefined; this.hlC = L ? L / 2 : this.spec.halfLen; }
+    return this.hlC;
+  }
+  get halfW(): number {
+    if (!this.hwC) { const W = this.group.children[0]?.userData.width as number | undefined; this.hwC = W ? W / 2 : this.spec.radius * 0.95; }
+    return this.hwC;
+  }
+  /** where it was at the start of this frame's move (collision is checked along the way, so nothing is skipped) */
+  private x0 = NaN; private z0 = NaN;
+
+  /* ---------------- crash damage: strong cars, damage in clear stages ----------------
+     10 hits do nothing visible to the engine, the next 3 light smoke, 3 more thick smoke, 4 more a small fire, the next
+     hit blows it up. (Gunfire / explosions still use hp.) */
+  crashes = 0;
+  private crashAt = -9;
+  static readonly CRASH = { smoke: 10, thick: 13, fire: 16, blast: 20 };
+  /** 0 fine, 1 light smoke, 2 thick smoke, 3 small fire */
+  get crashStage(): number {
+    const C = Vehicle.CRASH, n = this.crashes;
+    return n > C.fire ? 3 : n > C.thick ? 2 : n > C.smoke ? 1 : 0;
+  }
+  /** Count a real hit (a bump under ~13 km/h, or the same crash still scraping, doesn't count). True: it blows up now. */
+  registerCrash(impact: number, now: number): boolean {
+    if (this.wrecked || this.type === 'heli' || impact < 3.6 || now - this.crashAt < 0.6) return false;
+    this.crashAt = now;
+    this.crashes += impact > 18 ? 2 : 1;   // a huge smash counts double
+    return this.crashes > Vehicle.CRASH.blast;
   }
 
   /** Collision circles along the body (overlapping circles approximate the box). */
@@ -566,6 +673,7 @@ export class Vehicle {
      acceleration and braking are close to the real vehicles. */
   drive(dt: number, throttle: number, brake: number, steer: number, handbrake: boolean, world: World, hold = false): number {
     const s = this.spec;
+    this.x0 = this.x; this.z0 = this.z;
     if (this.airborne) {   // no grip in the air: keep momentum, spin freely
       this.x += this.vx * dt; this.z += this.vz * dt;
       this.h += this.w * dt; this.w *= 1 - 0.3 * dt;
@@ -728,9 +836,47 @@ export class Vehicle {
   /** Bounce off buildings/trees/pillars; off-centre hits spin the vehicle. Returns impact speed. */
   collideWorld(world: World, dt = 1 / 60): number {
     let impact = 0;
+    // solid box against the world, checked along the path moved this frame (fast cars can't jump through a pole)
+    if (this.type !== 'bike' && this.y < 2.5) {
+      const ex = this.x, ez = this.z;
+      const mx = Number.isFinite(this.x0) ? ex - this.x0 : 0, mz = Number.isFinite(this.z0) ? ez - this.z0 : 0;
+      const steps = Math.min(8, Math.max(1, Math.ceil(Math.hypot(mx, mz) / 0.35)));
+      const fx = Math.cos(this.h), fz = Math.sin(this.h);
+      for (let k = 1; k <= steps; k++) {
+        this.x = ex - mx + (mx * k) / steps; this.z = ez - mz + (mz * k) / steps;
+        let hitHere = false;
+        for (let it = 0; it < 3; it++) {
+          const cs = world.boxContacts(this.x, this.z, fx, fz, this.halfL, this.halfW, this.y);
+          if (!cs.length) break;
+          hitHere = true;
+          for (const c of cs) {
+            this.x += c.nx * c.pen; this.z += c.nz * c.pen;
+            const ox = c.px - this.x, oz = c.pz - this.z;
+            const cvx = this.vx - this.w * oz, cvz = this.vz + this.w * ox;
+            const vn = cvx * c.nx + cvz * c.nz;
+            if (vn >= 0) continue;
+            impact = Math.max(impact, -vn);
+            const e = -vn > 8 ? 0.12 : 0.25;
+            // impulse at the contact point (a corner hit spins the car)
+            const rn = ox * c.nz - oz * c.nx, kInv = 1 + (rn * rn) / this.inertia;
+            const j = (-(1 + e) * vn) / kInv;
+            this.vx += c.nx * j; this.vz += c.nz * j;
+            this.w += (rn * j) / this.inertia * 0.7;
+            // scraping along it costs speed
+            const tx = -c.nz, tz = c.nx, vt = this.vx * tx + this.vz * tz;
+            this.vx -= tx * vt * Math.min(0.35, 0.05 + -vn * 0.03); this.vz -= tz * vt * Math.min(0.35, 0.05 + -vn * 0.03);
+          }
+        }
+        if (hitHere) break;   // stopped against it: the rest of this frame's move is cancelled
+        if (k === steps) { this.x = ex; this.z = ez; }
+      }
+      this.x0 = NaN; this.z0 = NaN;
+    }
+    const boxed = this.type !== 'bike' && this.y < 2.5;   // solids already handled by the box above
     for (const c of this.circles()) {
+      if (boxed && this.y <= 0.6) break;
       const p = { x: c.x, z: c.z };
-      let r = world.resolveCircle(p, c.r, this.y);
+      let r = boxed ? { hit: false, nx: 0, nz: 0 } : world.resolveCircle(p, c.r, this.y);
       if (!r.hit && this.y > 0.6 && !this.airborne) {   // up on a flyover: the parapets hold the car on the deck
         const bw = world.bridgeWall(c.x, c.z, this.y, c.r);
         if (bw) { p.x = c.x + bw.nx * bw.pen; p.z = c.z + bw.nz * bw.pen; r = { hit: true, nx: bw.nx, nz: bw.nz }; }
@@ -924,6 +1070,40 @@ export class Vehicle {
   static cam = { x: 0, z: 0 };
   /** which person the player is right now (character switching) */
   static playerModel: string | undefined;
+  /* ---------- who drives it and what it carries ---------- */
+  /** brand on the vehicle: delivery box (bikes), stickers (cabs) */
+  livery: 'zomato' | 'swiggy' | 'rapido' | 'ola' | 'uber' | null = null;
+  /** what the person at the wheel wears */
+  crewDress: Dress | null = null;
+  setLivery(l: NonNullable<Vehicle['livery']>) {
+    this.livery = l;
+    if (l === 'zomato' || l === 'swiggy' || l === 'rapido') this.crewDress = l;
+    if (this.type === 'police') this.crewDress = 'police';
+    const body = this.group.children[0];
+    if (this.type === 'bike') {
+      // rider in the brand tee and helmet; delivery partners carry the insulated box on the back rack
+      const col = l === 'zomato' ? 0xcb202d : l === 'swiggy' ? 0xfc8019 : 0xf5c518;
+      if (!this.realModel) {
+        const vis = this.rider.visible; this.group.remove(this.rider); this.rider.geometry.dispose();
+        this.rider = riderModel('bike', col); this.rider.visible = vis; this.group.add(this.rider);
+      }
+      if (l !== 'rapido') {
+        const box = new THREE.Mesh(liveryBoxGeo, liveryBoxMat(l));
+        box.position.set(-Math.min(this.halfL, 1.1) * 0.62, 1.12, 0); box.castShadow = true; box.userData.shared = true;
+        (this.realModel ? body : this.group).add(box);
+      }
+    } else if (this.realModel) {
+      // cab stickers on both rear doors and the rear glass
+      for (const side of [-1, 1]) {
+        const st = new THREE.Mesh(stickerGeo, stickerMat(l));
+        st.position.set(-this.halfL * 0.18, 0.72, side * (this.halfW + 0.012)); st.rotation.y = side > 0 ? 0 : Math.PI;
+        st.userData.shared = true; st.userData.decal = true;
+        body.add(st);
+      }
+    }
+  }
+  /** a simple seated figure for drivers too far away for the full person (so no car drives itself) */
+  private farDriver: THREE.Mesh | null = null;
   private seat: THREE.Object3D | null = null;
   private seatPlayer = false;
   private seatName: string | undefined;
@@ -932,6 +1112,63 @@ export class Vehicle {
   /** True for vehicles you climb into through a door (not bikes, autos). */
   get hasDoors() { return this.doors.some((d) => !d.gone && d.key === this.driverDoorKey); }
   /** World point outside the driver's door (where you stand to open it), and car-frame half width. */
+  /** Hinge of every door in the car's own frame (x forward, z right), worked out once. */
+  private hinges: Map<string, { x: number; z: number }> | null = null;
+  private doorHinges() {
+    if (this.hinges) return this.hinges;
+    this.hinges = new Map();
+    this.group.updateMatrixWorld(true);
+    const v = new THREE.Vector3();
+    for (const d of this.doors) { this.group.worldToLocal(d.p.getWorldPosition(v)); this.hinges.set(d.key, { x: v.x, z: v.z }); }
+    return this.hinges;
+  }
+  /**
+   * The door nearest to (px, pz) that is still on the car: its key, where to stand to get in by it, and a point just
+   * inside its opening. Falls back to the driver's door spot (bikes, autos, doors torn off).
+   */
+  nearestDoor(px: number, pz: number, out = 0.55): { key: string; x: number; z: number; ix: number; iz: number } {
+    const W = Math.max(((this.group.children[0]?.userData.width as number | undefined) ?? 1.9) / 2, 0.5);
+    const c = Math.cos(this.h), sn = Math.sin(this.h);
+    const toW = (lx: number, lz: number) => ({ x: this.x + lx * c - lz * sn, z: this.z + lx * sn + lz * c });
+    let best: { key: string; x: number; z: number; ix: number; iz: number } | null = null, bd = Infinity;
+    const H = this.doorHinges();
+    for (const d of this.doors) {
+      if (d.gone) continue;
+      const hg = H.get(d.key)!, side = Math.sign(hg.z) || 1;
+      const stand = toW(hg.x - 0.95, side * (W + out)), inside = toW(hg.x - 0.75, side * (W - 0.45));
+      const dist = Math.hypot(stand.x - px, stand.z - pz);
+      if (dist < bd) { bd = dist; best = { key: d.key, x: stand.x, z: stand.z, ix: inside.x, iz: inside.z }; }
+    }
+    if (best) return best;
+    const sp = this.driverDoorSpot(out), seat = this.driverSeat(), seatW = toW(seat.x, seat.z);
+    return { key: 'driver', x: sp.x, z: sp.z, ix: seatW.x, iz: seatW.z };
+  }
+  /** Where to stand to use one door (key), and a point just inside it; null if that door is gone / missing. */
+  doorSpotFor(key: string, out = 0.55): { x: number; z: number; ix: number; iz: number } | null {
+    const d = this.doors.find((q) => q.key === key && !q.gone);
+    if (!d) return null;
+    const W = Math.max(((this.group.children[0]?.userData.width as number | undefined) ?? 1.9) / 2, 0.5);
+    const c = Math.cos(this.h), sn = Math.sin(this.h), hg = this.doorHinges().get(key)!, side = Math.sign(hg.z) || 1;
+    const toW = (lx: number, lz: number) => ({ x: this.x + lx * c - lz * sn, z: this.z + lx * sn + lz * c });
+    const a = toW(hg.x - 0.95, side * (W + out)), b = toW(hg.x - 0.75, side * (W - 0.45));
+    return { x: a.x, z: a.z, ix: b.x, iz: b.z };
+  }
+  /** Door keys: the driver's, and the other front door (passenger). */
+  get driverDoor(): string | null { return this.driverDoorKey; }
+  get passengerDoor(): string | null {
+    const dk = this.driverDoorKey; if (!dk) return null;
+    const H = this.doorHinges(), hd = H.get(dk)!;
+    let best: string | null = null, bx = -Infinity;
+    for (const d of this.doors) { const h = H.get(d.key)!; if (!d.gone && Math.sign(h.z) !== Math.sign(hd.z) && h.x > bx) { bx = h.x; best = d.key; } }
+    return best;
+  }
+  /** The rear door on the kerb side (left in India), for cab passengers. */
+  get kerbRearDoor(): string | null {
+    const H = this.doorHinges();
+    let best: string | null = null, bx = Infinity;
+    for (const d of this.doors) { const h = H.get(d.key)!; if (!d.gone && h.z < 0 && h.x < bx) { bx = h.x; best = d.key; } }
+    return best;
+  }
   driverDoorSpot(out = 0.55): { x: number; z: number } {
     const sp = this.seatSpot();
     const W = ((this.group.children[0]?.userData.width as number | undefined) ?? 1.9) / 2;
@@ -959,8 +1196,20 @@ export class Vehicle {
   /** A real person at the wheel while someone drives it (created lazily, only near the camera). */
   private updateSeat() {
     const want = this.realModel && !this.wrecked && !this.flipped && (this.driver === 'ai' || this.driver === 'police' || this.driver === 'player' || this.occDead);
-    const near = Math.hypot(this.x - Vehicle.cam.x, this.z - Vehicle.cam.z) < 45;
-    if (!want || !near) { if (this.seat) this.seat.visible = false; return; }
+    const dCam = Math.hypot(this.x - Vehicle.cam.x, this.z - Vehicle.cam.z), near = dCam < 45;
+    if (!want || !near) {
+      if (this.seat) this.seat.visible = false;
+      const far = want && dCam < Vehicle.LOD_FAR && this.driver !== 'player';
+      if (far && !this.farDriver) {
+        const sp = this.seatSpot();
+        this.farDriver = new THREE.Mesh(farDriverGeo, farDriverMat(this.crewDress));
+        this.farDriver.position.set(sp.x - 0.05, sp.y, sp.z); this.farDriver.userData.shared = true; this.farDriver.userData.decal = true;
+        this.group.add(this.farDriver);
+      }
+      if (this.farDriver) this.farDriver.visible = far;
+      return;
+    }
+    if (this.farDriver) this.farDriver.visible = false;
     const isP = this.driver === 'player';
     if (!this.seat || this.seatPlayer !== isP || (isP && this.seatName !== Vehicle.playerModel)) {
       if (this.seat) this.group.remove(this.seat);
@@ -968,6 +1217,15 @@ export class Vehicle {
       this.seat = seatedHuman(sp.kind, sp.y, isP, isP ? Vehicle.playerModel : undefined);
       this.seatPlayer = isP; this.seatName = isP ? Vehicle.playerModel : undefined;
       if (!this.seat) return;
+      if (!isP && this.crewDress) {   // uniformed driver / rider, cap or helmet on
+        dressHuman(this.seat, this.crewDress);
+        const hd = headBone(this.seat);
+        if (hd) {
+          this.seat.updateMatrixWorld(true);
+          const v = hd.getWorldPosition(new THREE.Vector3()); this.seat.worldToLocal(v);
+          const hat = makeHat(this.crewDress); hat.position.set(v.x + 0.02, v.y + 0.17, v.z); this.seat.add(hat);
+        }
+      }
       this.seat.position.set(sp.x, 0, sp.z);
       this.group.add(this.seat);
     }

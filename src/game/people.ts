@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { cumulative, pick, sampleAt, P2 } from './util';
 import type { World, RoadData } from './world';
-import { humanModel, RealHuman } from './models';
+import { humanModel, RealHuman, Dress, dressHuman, makeHat, headBone } from './models';
 
 const mats = new Map<number, THREE.MeshStandardMaterial>();
 const mat = (c: number) => {
@@ -112,6 +112,26 @@ export class Human {
     this.group.add(this.body);
   }
 
+  /** uniform (police khaki, delivery tee) and the cap / helmet that goes with it */
+  dress: Dress | null = null;
+  private hat: THREE.Group | null = null; private head: THREE.Object3D | null = null;
+  setDress(d: Dress) {
+    this.dress = d;
+    if (!this.real) return;
+    dressHuman(this.real.root, d);
+    this.hat = makeHat(d); this.head = headBone(this.real.root);
+    this.group.add(this.hat);
+  }
+  private static hv = new THREE.Vector3();
+  /** keep the cap on the head (call after the pose is set) */
+  placeHat() {
+    if (!this.hat || !this.head) return;
+    this.group.updateMatrixWorld(true);
+    const v = this.head.getWorldPosition(Human.hv);
+    this.group.worldToLocal(v);
+    this.hat.position.set(v.x + 0.02, v.y + 0.17, v.z);
+  }
+
   /** Walk cycle; speed in m/s. */
   animate(dt: number, speed: number) {
     if (this.real) {
@@ -128,10 +148,12 @@ export class Human {
       if (this.dying) { r.mixer.update(dt); return; }
       // idle <-> walk <-> run blended by ground speed; each cycle plays at a rate matching the speed
       const move = Math.min(1, speed / 0.45);
-      const runW = r.run ? Math.min(1, Math.max(0, (speed - 2.3) / 1.6)) : 0;
+      // walk up to ~2 m/s, all jog/run from ~2.8 (no fast-forwarded walk cycle mixed into a jog: that looked robotic)
+      const runW = r.run ? Math.min(1, Math.max(0, (speed - 1.9) / 0.9)) : 0;
       const walkW = move * (1 - runW);
-      if (r.walk) { r.walk.setEffectiveWeight(walkW); r.walk.timeScale = Math.max(0.55, Math.min(r.run ? 1.7 : 2.4, speed / r.walkSpeed)); }
-      if (r.run) { r.run.setEffectiveWeight(runW); r.run.timeScale = Math.max(0.7, Math.min(1.45, speed / r.runSpeed)); }
+      if (r.walk) { r.walk.setEffectiveWeight(walkW); r.walk.timeScale = Math.max(0.55, Math.min(r.run ? 1.5 : 2.4, speed / r.walkSpeed)); }
+      // faster running = longer strides as well as quicker steps, so the cycle speeds up less than the body
+      if (r.run) { r.run.setEffectiveWeight(runW); r.run.timeScale = Math.max(0.72, Math.min(1.3, Math.pow(Math.max(speed, 0.1) / r.runSpeed, 0.75))); }
       if (r.idle) r.idle.setEffectiveWeight(1 - move);
       else if (r.walk && move < 0.05) { r.walk.setEffectiveWeight(1); r.walk.timeScale = 0; }
       // lean into turns and forward when running
@@ -229,6 +251,17 @@ function nearestPath(world: World, x: number, z: number, wide = false): { road: 
 }
 
 /** Ambient pedestrian walking along a footpath beside a road. */
+export interface Task {
+  kind: 'stand' | 'walk' | 'board';
+  x: number; z: number; h?: number;
+  /** seconds left (stand), walking speed (walk) */
+  t?: number; speed?: number;
+  /** board: the car and the door; phase 0 walk, 1 door opening, 2 stepping in */
+  v?: unknown; door?: string; phase?: number;
+  /** called when done; may give the next task */
+  then?: () => void;
+}
+
 export class Ped {
   human = new Human();
   x = 0; z = 0; y = 0; h = 0;
@@ -244,6 +277,8 @@ export class Ped {
   surrenderT = 0; angryT = 0; reactCool = 0; hitCool = 0;
   /** armed: carries a gun and shoots when hostile (rich / strong NPCs, police). keepDist: how close they come. */
   armed = false; cop = false; keepDist = 1.15; shootCool = 1;
+  /** game time of this person's last shot (radar blip flashes) */
+  firedAt = -9;
   gun: THREE.Object3D | null = null;
   copCar: object | null = null;
   brave = Math.random() < 0.22;
@@ -256,7 +291,13 @@ export class Ped {
   away = false;
   /** walking round an obstacle (s) / side-stepping in a gunfight (s) / closing in to get a clear shot (s) */
   detourT = 0; private detourSign = 1; strafeT = 0; private strafeSign = 1; private strafeOn = false; pushIn = 0;
-  get roleLabel() { return this.cop ? 'Delhi Police officer' : ROLES[this.role].label; }
+  /** a job being done right now (standing guard, walking to a car, checking papers) — run by the Duties manager */
+  task: Task | null = null;
+  /** posted somewhere (a police picket): goes back there when the trouble is over */
+  post: { x: number; z: number; h: number } | null = null;
+  /** shown under the name tag instead of the role (e.g. 'Zomato delivery partner') */
+  job = '';
+  get roleLabel() { return this.job || (this.cop ? 'Delhi Police officer' : ROLES[this.role].label); }
   get maxHp() { return this.cop ? 150 : ROLES[this.role].hp; }
   /** Give this person a name and a job (sets speed, habits, courage, weapon, health). */
   assignRole(role: RoleId = pickRole()) {
@@ -475,6 +516,8 @@ export class Ped {
       if (l < 0.05) { mvx = Math.cos(this.h); mvz = Math.sin(this.h); }   // standing: keep facing
       // standing next to someone: turn to them (looks like a chat)
       if (this.pauseT > 0 && this.chatWith) { mvx = this.chatWith.x - this.x; mvz = this.chatWith.z - this.z; }
+      // something loud happened (a crash): stand and stare at it for a moment
+      if (this.watchT > 0) { this.watchT -= dt; if (!running) { mvx = this.watchX - this.x; mvz = this.watchZ - this.z; } }
     }
     const p = { x: this.x, z: this.z };
     if (world.resolveCircle(p, 0.3).hit) {
@@ -536,6 +579,16 @@ export class Ped {
     this.runT = 7 + Math.random() * 7; this.pauseT = 0; this.chatWith = null;
   }
 
+  watchT = 0; watchX = 0; watchZ = 0;
+  /** A crash nearby: stop and turn to look (after a short reaction delay); right next to it, jump back and run. */
+  startle(x: number, z: number) {
+    if (this.down > 0 || this.angryT > 0 || this.fleeT > 0 || this.runT > 0 || this.surrenderT > 0) return;
+    const d = Math.hypot(this.x - x, this.z - z);
+    if (d < 6) { this.panic(x, z); return; }
+    this.watchX = x; this.watchZ = z; this.watchT = 2 + Math.random() * 3;
+    this.pauseT = Math.max(this.pauseT, this.watchT); this.chatWith = null;
+  }
+
   flee(fromX: number, fromZ: number, dirX: number, dirZ: number) {
     if (this.down > 0 || this.fleeT > 0) return;
     // step sideways, away from the vehicle's path
@@ -548,5 +601,6 @@ export class Ped {
     if (this.down <= 0 && this.y < 0.06) this.y = 0.06;   // stand on the footpath, not in it
     this.human.group.position.set(this.x, this.y, this.z);
     this.human.group.rotation.y = -this.h;
+    if (this.human.dress && this.human.group.visible) this.human.placeHat();
   }
 }

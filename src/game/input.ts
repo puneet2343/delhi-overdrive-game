@@ -3,8 +3,8 @@ const CODES: Record<string, string> = {
   KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyE: 'e', KeyF: 'f', KeyC: 'c', KeyM: 'm', KeyP: 'p', KeyH: 'h',
   ArrowUp: 'arrowup', ArrowDown: 'arrowdown', ArrowLeft: 'arrowleft', ArrowRight: 'arrowright',
   Digit0: '0', Digit1: '1', Digit2: '2', Digit3: '3', Digit4: '4', Digit5: '5', Numpad0: '0', Numpad1: '1', Numpad2: '2', Numpad3: '3', Numpad4: '4', Numpad5: '5',
-  KeyQ: 'q', KeyR: 'r', KeyG: 'g', KeyT: 't',
-  Space: ' ', ShiftLeft: 'shift', ShiftRight: 'shift', Enter: 'enter', NumpadEnter: 'enter', Escape: 'escape',
+  KeyQ: 'q', KeyR: 'r', KeyG: 'g', KeyT: 't', KeyV: 'v',
+  AltLeft: 'alt', AltRight: 'alt', Space: ' ', ShiftLeft: 'shift', ShiftRight: 'shift', Enter: 'enter', NumpadEnter: 'enter', Escape: 'escape',
 };
 function keyName(e: KeyboardEvent): string | null {
   return CODES[e.code] ?? (e.key ? e.key.toLowerCase() : null);
@@ -38,9 +38,10 @@ export class Input {
       if (!k) return;
       if (!e.repeat && !this.keys.has(k)) this.pressed.add(k);
       this.keys.add(k);
-      if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) e.preventDefault();
+      if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'alt'].includes(k)) e.preventDefault();
     });
     on('keyup', (e) => {
+      if (e.code === 'AltLeft' || e.code === 'AltRight') e.preventDefault();   // no browser menu bar
       const k = keyName(e);
       if (k) this.keys.delete(k);
     });
@@ -143,6 +144,8 @@ export class Input {
     if (this.stick.id >= 0) { f = -this.stick.y; r = this.stick.x; }
     return { f, r };
   }
+  /** hold Alt: walk */
+  get walk() { return this.keys.has('alt'); }
   get run() { return this.keys.has('shift') || this.btn.has('run'); }
   get brake() { return this.keys.has(' ') || this.btn.has('brake'); }
   get horn() { return this.keys.has('h') || this.btn.has('horn'); }

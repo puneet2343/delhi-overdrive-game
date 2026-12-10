@@ -93,18 +93,32 @@ export class Sound {
   }
 
   /** Gunshot: sharp crack + low thump, per weapon. */
-  shot(kind: 'pistol' | 'ak' | 'sniper' | 'rpg') {
+  /** A gunshot. pan -1 left .. 1 right, dist in metres, behind = from behind the camera (duller, so you can tell). */
+  shot(kind: 'pistol' | 'ak' | 'sniper' | 'rpg', pan = 0, dist = 0, behind = false) {
     if (!this.ctx || this.muted) return;
     const ctx = this.ctx, now = ctx.currentTime;
     const P = { pistol: [0.18, 2600, 0.45, 150], ak: [0.16, 2000, 0.5, 120], sniper: [0.5, 1500, 0.75, 80], rpg: [0.7, 700, 0.6, 60] }[kind];
-    const n = this.noise(P[0], 4);
-    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = P[1];
-    const g = ctx.createGain(); g.gain.value = P[2];
-    n.connect(f).connect(g).connect(this.master); n.start();
+    const fall = Math.max(0.16, 1 - dist / 110), dull = (1 - Math.min(0.65, dist / 160)) * (behind ? 0.55 : 1);
+    const out = ctx.createStereoPanner(); out.pan.value = Math.max(-1, Math.min(1, pan)); out.connect(this.master);
+    const n = this.noise(P[0] + Math.min(0.25, dist / 400), 4);   // far shots ring out a little longer (echo off buildings)
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = P[1] * dull;
+    const g = ctx.createGain(); g.gain.value = P[2] * fall;
+    n.connect(f).connect(g).connect(out); n.start();
     const o = ctx.createOscillator(), og = ctx.createGain();
     o.frequency.setValueAtTime(P[3], now); o.frequency.exponentialRampToValueAtTime(30, now + 0.15);
-    og.gain.setValueAtTime(0.5, now); og.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-    o.connect(og).connect(this.master); o.start(now); o.stop(now + 0.2);
+    og.gain.setValueAtTime(0.5 * fall, now); og.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    o.connect(og).connect(out); o.start(now); o.stop(now + 0.2);
+  }
+  /** A bullet passing close by: a short crack-whizz from the side it passed. */
+  whiz(pan = 0) {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx, now = ctx.currentTime;
+    const out = ctx.createStereoPanner(); out.pan.value = Math.max(-1, Math.min(1, pan)); out.connect(this.master);
+    const n = this.noise(0.16, 6);
+    const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 2.5;
+    f.frequency.setValueAtTime(4200, now); f.frequency.exponentialRampToValueAtTime(1100, now + 0.14);
+    const g = ctx.createGain(); g.gain.value = 0.55;
+    n.connect(f).connect(g).connect(out); n.start();
   }
 
   /** Explosion, quieter with distance. */

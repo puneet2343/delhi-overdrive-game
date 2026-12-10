@@ -18,11 +18,7 @@ export async function loadAssets(base: string, renderer: THREE.WebGLRenderer, mo
     t.anisotropy = aniso;
     tex[n] = t;
   });
-  jobs.push((async () => {
-    const t = await new RGBELoader().loadAsync(`${base}/assets/sky/sky_2k.hdr`);
-    t.mapping = THREE.EquirectangularReflectionMapping;
-    sky = t;
-  })());
+  // (the daytime sky photo is no longer loaded: the evening sky is generated in the game, see Game.buildSunsetSky)
   await Promise.all(jobs);
 }
 

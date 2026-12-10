@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { loadAssets, sky as skyTex } from './materials';
+import { loadAssets } from './materials';
+import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { loadVehicleModels, loadHumanModels, forceVariant, vehicleSamples, humanNames, humanModel, findArms, armIK, ArmRig, resetRig, orientHand, curlFingers, aimTorso } from './models';
 import { Effects } from './fx';
 import { SkidMarks } from './skids';
@@ -11,6 +12,7 @@ import { World, MapData, RoadData } from './world';
 import type { EstateData } from './parliament';
 import { axisPoint, AXIS_ANGLE } from './landmarks';
 import { Vehicle, VType, vehicleFxSamples, dentWork } from './vehicles';
+import { Duties } from './duty';
 import { Human, Ped } from './people';
 import { Traffic, Police } from './traffic';
 import { Input } from './input';
@@ -24,18 +26,26 @@ interface Player { human: Human; x: number; z: number; y: number; h: number; veh
 
 const $ = (id: string) => document.getElementById(id);
 
+/** Golden-hour look: warm low sun, blue-ish sky fill so shadows stay readable (not dark, not an orange filter). */
+const SUNSET = { fog: 0xe2bf9a, hemiSky: 0x9db4dc, hemiGround: 0x7a5e44, hemi: 0.55, env: 0.8, bg: 1.0, sun: 0xffb36a, sunI: 3.3 };
+
 export class Game {
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(62, 1, 0.5, 2600);
-  sun = new THREE.DirectionalLight(0xfff7ec, 3.0);
+  sun = new THREE.DirectionalLight(0xffb36a, 3.3);
+  /** where the sun is from the player: low in the west-south-west (Delhi, a winter evening), 13° up for the light */
+  private sunOff = (() => { const az = Math.atan2(0.41, -0.91), el = 13 * Math.PI / 180, D = 230; return new THREE.Vector3(Math.cos(el) * Math.cos(az) * D, Math.sin(el) * D, Math.cos(el) * Math.sin(az) * D); })();
+  private skyBg: THREE.Texture | null = null;
   private hemi: THREE.HemisphereLight | null = null;
   private headSpots: THREE.SpotLight[] = [];
   private night = false;
   /** doors to shut a moment after getting in / out */
-  private doorTimers: { v: Vehicle; t: number }[] = [];
+  private doorTimers: { v: Vehicle; t: number; door?: string }[] = [];
+  /** the door the player got in by (shut behind them) */
+  private entryDoor = 'driver';
   /** Getting in / out of a vehicle (walk to the door, open it, pull the driver out, climb in, shut it; or the reverse). */
-  boarding: { v: Vehicle; phase: 'walk' | 'open' | 'pull' | 'in' | 'out'; t: number; via: { x: number; z: number }[]; fx: number; fz: number; fy: number; fh: number } | null = null;
+  boarding: { v: Vehicle; phase: 'walk' | 'open' | 'pull' | 'in' | 'out'; t: number; via: { x: number; z: number }[]; fx: number; fz: number; fy: number; fh: number; door?: string; ix?: number; iz?: number } | null = null;
   /** E pressed while moving: brake to a stop, then get out */
   private exitWanted = false;
   heli: Vehicle | null = null;
@@ -45,6 +55,7 @@ export class Game {
   input: Input;
   sound = new Sound();
   peds: Ped[] = [];
+  duties!: Duties;
   player!: Player;
   private camTarget = new THREE.Vector3();
   private camInit = false;
@@ -166,6 +177,9 @@ export class Game {
     this.arms = this.player.human.real ? findArms(this.player.human.real.root) : null;
     this.buildWeaponUi();
     this.traffic.populate(this.player.x, this.player.z);
+    // police pickets, gate guards, errands (people with a job)
+    this.duties = new Duties(this);
+    this.duties.build(this.player.x, this.player.z, this.world.estate?.vehicleGates ?? []);
     const wantedPeds = this.pedTarget;
     for (let i = 0; i < 600 && this.peds.length < wantedPeds; i++) this.addPed(6, i < 300 ? 70 : 160);
     this.mm = (($('minimap') as HTMLCanvasElement | null)?.getContext('2d')) ?? null;
@@ -228,16 +242,11 @@ export class Game {
   }
 
   private setupScene() {
-    // real sky photo (CC0 HDRI) as background + image-based lighting
-    const haze = new THREE.Color(0xb7cbe0);
-    this.scene.fog = new THREE.Fog(haze, 380, this.lowGpu ? 1600 : 2200);
-    if (skyTex) {
-      this.scene.background = skyTex;
-      this.scene.environment = skyTex;
-      this.scene.backgroundIntensity = 1.0;
-      this.scene.environmentIntensity = 1.0;
-    } else this.scene.background = haze;
-    const hemi = new THREE.HemisphereLight(0xd6e8ff, 0x5c5f55, 0.45);
+    // golden hour: a physically based sky (sun just above the horizon) rendered once into the background and the
+    // reflections (cars, glass, wet-looking roads pick up the warm horizon); no per-frame cost
+    this.buildSunsetSky();
+    this.scene.fog = new THREE.Fog(new THREE.Color(SUNSET.fog), 420, this.lowGpu ? 1700 : 2300);
+    const hemi = new THREE.HemisphereLight(SUNSET.hemiSky, SUNSET.hemiGround, SUNSET.hemi);
     this.hemi = hemi;
     this.scene.add(hemi);
     // the player's headlamps: two real spot lights (always in the scene so turning them on costs nothing)
@@ -247,7 +256,7 @@ export class Game {
       this.scene.add(L, L.target);
       this.headSpots.push(L);
     }
-    this.sun.position.set(140, 160, 80);
+    this.sun.position.copy(this.sunOff);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(this.lowGpu ? 1024 : 2048, this.lowGpu ? 1024 : 2048);
     const sc = this.sun.shadow.camera;
@@ -429,7 +438,7 @@ export class Game {
       this.nearTrees?.update(dt, this.camera.position.x, this.camera.position.z);
       this.world.update(this.camera.position.x, this.camera.position.z);
       const texel = 160 / 2048, sx = Math.round(this.camera.position.x / texel) * texel, sz = Math.round(this.camera.position.z / texel) * texel;
-      this.sun.position.set(sx + 140, 160, sz + 80); this.sun.target.position.set(sx, 0, sz);
+      this.sun.position.set(sx + this.sunOff.x, this.sunOff.y, sz + this.sunOff.z); this.sun.target.position.set(sx, 0, sz);
       this.renderFrame(dt);
     };
     this.raf = requestAnimationFrame(loop);
@@ -516,6 +525,7 @@ export class Game {
     else if (pl.vehicle) this.updateDriving(dt);
     else this.updateOnFoot(dt);
 
+    this.duties.update(dt);
     const obstacles: { x: number; z: number }[] = [{ x: pl.x, z: pl.z }];
     for (const p of this.peds) if (p.down === 0) obstacles.push(p);
     this.traffic.update(dt, pl.x, pl.z, obstacles, this.t);
@@ -523,7 +533,6 @@ export class Game {
     // road rage: a driver you rammed comes after you, then gets out
     for (const v of this.traffic.vehicles) if (v.rageT > 0 && v.driver === 'ai' && !v.ai && !v.dead) {
       v.rageT -= dt;
-      if (Math.floor(v.rageT * 2) !== Math.floor((v.rageT + dt) * 2)) v.hornUntil = this.t + 0.35;
       this.police.pursue(v, pl.x, pl.z, dt, Math.random() < dt, true);
       if (v.rageT <= 0 || v.wrecked) { v.rageT = 0; v.setDriver(null); this.ejectDriver(v, Math.random() < 0.6); }
     }
@@ -583,22 +592,33 @@ export class Game {
     let mx = f * fx - r * fz, mz = f * fz + r * fx;
     const l = Math.min(1, Math.hypot(mx, mz));
     const armed = this.aiming;
-    // jog by default, Shift = sprint; aiming = slower
-    const top = armed ? (inp.run ? 4.6 : 2.3) : inp.run ? 6.4 : 3.6;
+    // jog by default, Shift = sprint, Alt = walk; aiming = slower. Real speeds: walk 1.6, jog 3.5, sprint 5.8 m/s
+    const top = armed ? (inp.run ? 4.2 : inp.walk ? 1.4 : 2.1) : inp.walk ? 1.6 : inp.run ? 5.8 : 3.5;
     if (l > 0.1) { const k = Math.hypot(mx, mz); mx = (mx / k) * top * l; mz = (mz / k) * top * l; } else { mx = 0; mz = 0; }
-    // momentum: accelerate towards the wanted velocity, slower to change direction when sprinting
-    const dvx = mx - this.pvx, dvz = mz - this.pvz, dv = Math.hypot(dvx, dvz);
-    const acc = (l > 0.1 ? 16 : 13) * (Math.hypot(this.pvx, this.pvz) > 5 ? 0.6 : 1);
-    const step = Math.min(dv, acc * dt);
-    if (dv > 1e-4) { this.pvx += (dvx / dv) * step; this.pvz += (dvz / dv) * step; }
-    const spd = Math.hypot(this.pvx, this.pvz);
     const h0 = pl.h;
-    if (armed) pl.h += angleDiff(pl.h, this.camYaw + (this.arsenal.def?.twoHand && this.arsenal.current !== 'rpg' ? 0.42 : 0)) * Math.min(1, dt * 18);   // strafe; rifles: bladed stance
-    else if (spd > 0.3) {
-      const want = Math.atan2(this.pvz, this.pvx);
-      const maxTurn = (spd > 5 ? 5.5 : 9) * dt;                                // rate-limited turning
-      pl.h += clamp(angleDiff(pl.h, want), -maxTurn, maxTurn);
+    if (armed) {
+      // aiming: strafe freely (momentum towards the wanted velocity), body faces where the gun points
+      const dvx = mx - this.pvx, dvz = mz - this.pvz, dv = Math.hypot(dvx, dvz);
+      const step = Math.min(dv, (l > 0.1 ? 16 : 13) * dt);
+      if (dv > 1e-4) { this.pvx += (dvx / dv) * step; this.pvz += (dvz / dv) * step; }
+      pl.h += angleDiff(pl.h, this.camYaw + (this.arsenal.def?.twoHand && this.arsenal.current !== 'rpg' ? 0.42 : 0)) * Math.min(1, dt * 18);   // rifles: bladed stance
+    } else {
+      // free running: you go where you face. Turn towards the stick (on the spot from a standstill, wide arcs
+      // at a sprint), slow down for sharp turns, ease into a jog / sprint and stop in a couple of steps.
+      const cur = Math.hypot(this.pvx, this.pvz);
+      let want = l > 0.1 ? top * l : 0;
+      if (want > 0) {
+        const diff = angleDiff(pl.h, Math.atan2(mz, mx));
+        const maxTurn = (cur > 5 ? 5 : cur > 2 ? 8.5 : 13) * dt;
+        pl.h += clamp(diff, -maxTurn, maxTurn);
+        want *= clamp(Math.cos(angleDiff(pl.h, Math.atan2(mz, mx))) * 1.25, cur < 1 ? 0.05 : 0.3, 1);
+      }
+      // pick-up is quick to a jog, a sprint winds up over ~¾ s; stopping takes a couple of steps (longer from a sprint)
+      const acc = want > cur ? (cur > 3.4 ? 3.4 : cur < 1 ? 9 : 11) : want > 0 ? 7 : cur > 4 ? 10 : 14;
+      const sp = cur + clamp(want - cur, -acc * dt, acc * dt);
+      this.pvx = Math.cos(pl.h) * sp; this.pvz = Math.sin(pl.h) * sp;
     }
+    const spd = Math.hypot(this.pvx, this.pvz);
     const yawRate = angleDiff(h0, pl.h) / Math.max(dt, 1e-3);
     pl.human.lean += (clamp(yawRate * spd * 0.03, -0.22, 0.22) - pl.human.lean) * Math.min(1, dt * 8);
     pl.speed = spd;
@@ -690,7 +710,7 @@ export class Game {
         this.effects.impact(x, 1, z, true);
         if (v === this.player.vehicle) this.effects.shake = Math.max(this.effects.shake, 0.25);
         v.vx *= 0.86; v.vz *= 0.86; v.w += (Math.random() - 0.5) * 0.6;
-        this.arsenal?.damageVehicle(v, 3);
+        this.crashDamage(v, sp * 0.6);
       });
       if (r.blocked) {
         const vn = v.vx * r.nx + v.vz * r.nz;
@@ -700,6 +720,12 @@ export class Game {
     }
   }
 
+  /** A crash counts towards smoke, fire and the blast (see Vehicle.registerCrash). */
+  private crashDamage(v: Vehicle, impact: number) {
+    if (!v.registerCrash(impact, this.t)) return;
+    this.arsenal?.blowUp(v);
+  }
+
   /** Crash feedback: sound, shake, sparks, damage. */
   private crashFx(v: Vehicle, impact: number, x = v.x, z = v.z) {
     if (this.t - v.lastImpact < 0.25) return;
@@ -707,11 +733,13 @@ export class Game {
     this.sound.crash(impact);
     if (v === this.player.vehicle && this.effects) this.effects.shake = Math.max(this.effects.shake, Math.min(0.8, impact * 0.05));
     this.effects?.impact(x, v.y + 0.7, z, impact > 8);
-    if (impact > 7 && this.arsenal) this.arsenal.damageVehicle(v, (impact - 7) * 7);
+    this.crashDamage(v, impact);
     if (impact > 13 && Math.random() < 0.45 && v.puncture(x, z)) this.sound.pop();
     // crumple where it hit; a hard one breaks the glass
     if (impact > 5) v.dent(x, v.y + 0.6, z, (impact - 5) * 0.012);
     if (impact > 16) { v.smashGlass(); this.effects?.glass(x, v.y + 1.1, z, 1); }
+    // people nearby stop and look at a loud crash (the ones right next to it jump back)
+    if (impact > 8) for (const p of this.peds) if (!p.task && Math.abs(p.x - x) < 28 && Math.abs(p.z - z) < 28) p.startle(x, z);
   }
 
   /** The driver climbs out: angry ones come for the player, the rest run off. */
@@ -731,7 +759,7 @@ export class Game {
     v.ai = null;
     if (v.type === 'police' || v.driver !== 'ai') { v.driver = null; return; }
     const r = Math.random();
-    if (byPlayer && r < 0.2 + 0.5 * v.aggr && !v.wrecked) { v.rageT = 9 + 6 * v.aggr; v.hornUntil = this.t + 1; return; }   // stays in, comes after you
+    if (byPlayer && r < 0.2 + 0.5 * v.aggr && !v.wrecked) { v.rageT = 9 + 6 * v.aggr; return; }   // stays in, comes after you
     v.setDriver(null);
     this.ejectDriver(v, byPlayer && r < 0.7);
   }
@@ -806,7 +834,8 @@ export class Game {
     const hostile = p.angryT > 0 && p.down === 0 && this.downT < 0 && p.human.group.visible;
     if (!hostile) { if (p.gun) p.gun.visible = false; return; }
     if (!p.gun) {
-      p.gun = npcGun(p.cop && this.police.stars >= 3 && Math.random() < 0.5 ? 'ak' : 'pistol');
+      const gk = p.cop && this.police.stars >= 3 && Math.random() < 0.5 ? 'ak' : 'pistol';
+      p.gun = npcGun(gk); p.gun.userData.kind = gk;
       p.gun.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
       this.scene.add(p.gun);
     }
@@ -842,9 +871,16 @@ export class Game {
     const tx = pl.x + (hit ? 0 : (Math.random() - 0.5) * 3), ty = tgtY + (hit ? 0 : (Math.random() - 0.3) * 1.4), tz = pl.z + (hit ? 0 : (Math.random() - 0.5) * 3);
     this.effects.muzzle(mz.x, mz.y, mz.z, dir.x, dir.y, dir.z, false);
     this.effects.tracer(mz.x, mz.y, mz.z, tx, ty, tz);
-    if (d < 90) this.sound.shot('pistol');
-    if (hit) { if (pl.vehicle) this.arsenal.damageVehicle(pl.vehicle, 5); this.hurtPlayer(pl.vehicle ? 4 : 9, p.x, p.z); }
-    else this.effects.impact(tx, Math.max(0.1, ty - 1), tz);
+    p.firedAt = this.t;
+    // the shot is heard from where it was fired: left / right, near / far, duller from behind
+    const rd = this.relDir(mz.x, mz.y, mz.z);
+    if (d < 140) this.sound.shot(p.gun.userData.kind === 'ak' ? 'ak' : 'pistol', Math.sin(rd.a) * 0.9, d, Math.cos(rd.a) < -0.2);
+    if (hit) { if (pl.vehicle) this.arsenal.damageVehicle(pl.vehicle, 5); this.hurtPlayer(pl.vehicle ? 4 : 9, mz.x, mz.z, mz.y); }
+    else {
+      this.effects.impact(tx, Math.max(0.1, ty - 1), tz);
+      this.incoming(mz.x, mz.y, mz.z, false);
+      this.sound.whiz(Math.sin(rd.a) * 0.7);
+    }
   }
 
   private pedRigs = new WeakMap<Ped, ArmRig | null>();
@@ -912,19 +948,20 @@ export class Game {
     v.setDriver('player');
     pl.vehicle = v;
     // open the door, sit, shut it (after walking in, the door is already open: pull it shut)
+    const door = walkedIn ? this.entryDoor : 'driver';
     if (!walkedIn) v.setDoor('driver', true);
-    this.doorTimers.push({ v, t: this.t + (walkedIn ? 0.25 : 0.9) });
+    this.doorTimers.push({ v, t: this.t + (walkedIn ? 0.25 : 0.9), door });
     if (v.type !== 'heli') v.headMode = Math.max(v.headMode, this.night ? 1 : 0);
     this.hint('');
   }
 
-  /** Walk round to the driver's door (round the front or back if you are on the far side), then get in. */
+  /** Walk to the nearest door (round the front or back if you are on the far side), then get in by it. */
   startBoarding(v: Vehicle) {
     const pl = this.player;
     this.pvx = 0; this.pvz = 0;
     if (v.type === 'heli' || Math.hypot(v.vx, v.vz) > 4) { this.enterVehicle(v); return; }   // no walk-up for these
     if (v.ai) { v.ai = null; v.vx = 0; v.vz = 0; v.speed = 0; v.w = 0; }   // the driver stops for you (or is about to be jacked)
-    const door = v.driverDoorSpot();
+    const door = v.nearestDoor(pl.x, pl.z);
     const via: { x: number; z: number }[] = [];
     // on the far side: go round the nearer end of the car first
     const c = Math.cos(v.h), sn = Math.sin(v.h);
@@ -935,8 +972,9 @@ export class Game {
       if (Math.abs(lz) < Math.abs(dz) * 0.6 && Math.sign(lz) === Math.sign(dz)) { /* beside the door already */ }
       else via.push({ x: v.x + ex * c - ez * sn, z: v.z + ex * sn + ez * c });
     }
-    via.push(door);
-    this.boarding = { v, phase: 'walk', t: 0, via, fx: pl.x, fz: pl.z, fy: pl.y, fh: pl.h };
+    via.push({ x: door.x, z: door.z });
+    this.boarding = { v, phase: 'walk', t: 0, via, fx: pl.x, fz: pl.z, fy: pl.y, fh: pl.h, door: door.key, ix: door.ix, iz: door.iz };
+    this.entryDoor = door.key;
     this.hint('');
   }
 
@@ -973,7 +1011,7 @@ export class Game {
         pl.h += clamp(angleDiff(pl.h, Math.atan2(dz, dx)), -9 * dt, 9 * dt);
         pl.speed = spd;
       } else if (b.via.length > 1) { b.via.shift(); }
-      else { b.phase = 'open'; b.t = 0; pl.speed = 0; if (v.hasDoors) v.setDoor('driver', true); }
+      else { b.phase = 'open'; b.t = 0; pl.speed = 0; v.setDoor(b.door ?? 'driver', true); }
       pl.y = this.world.heightAt(pl.x, pl.z, pl.y);
       pl.human.animate(dt, pl.speed);
       return;
@@ -998,9 +1036,16 @@ export class Game {
     if (b.phase === 'in') {
       // duck in: turn to face forward, stoop and step into the door opening; then you are in the seat
       const D = v.hasDoors ? 0.7 : 0.4, k = ease(Math.min(1, b.t / D));
-      const sp = v.driverSeat(), c = Math.cos(v.h), sn = Math.sin(v.h);
-      const sx = v.x + sp.x * c - sp.z * sn, sz = v.z + sp.x * sn + sp.z * c;
-      const m = Math.min(1, k * 1.6) * 0.55;   // only into the opening: the seated driver takes over from there
+      // into the opening of the door you came to (follows the car if it got nudged)
+      let sx: number, sz: number, m: number;
+      if (b.ix !== undefined && b.iz !== undefined && b.door && b.door !== 'driver') {
+        const nd = v.nearestDoor(b.ix, b.iz);
+        sx = nd.ix; sz = nd.iz; m = Math.min(1, k * 1.6);
+      } else {
+        const sp = v.driverSeat(), c = Math.cos(v.h), sn = Math.sin(v.h);
+        sx = v.x + sp.x * c - sp.z * sn; sz = v.z + sp.x * sn + sp.z * c;
+        m = Math.min(1, k * 1.6) * 0.55;   // only into the opening: the seated driver takes over from there
+      }
       pl.x = b.fx + (sx - b.fx) * m; pl.z = b.fz + (sz - b.fz) * m;
       pl.y = b.fy - 0.4 * k;
       pl.h = b.fh + angleDiff(b.fh, v.h) * Math.min(1, k * 1.4);
@@ -1111,14 +1156,15 @@ export class Game {
     for (let i = this.doorTimers.length - 1; i >= 0; i--) {
       const d = this.doorTimers[i];
       if (this.t < d.t) continue;
-      if (!d.v.dead) d.v.setDoor('driver', false);
+      if (!d.v.dead) { d.v.setDoor(d.door ?? 'driver', false); if (d.door && d.door !== 'driver') d.v.setDoor('driver', false); }
       this.doorTimers.splice(i, 1);
     }
     const cam = this.camera.position;
     for (const v of this.traffic.vehicles) {
       if (v.dead || v.wrecked || Math.abs(v.x - cam.x) > 120 || Math.abs(v.z - cam.z) > 120) continue;
       // steam, then smoke, from a smashed engine (or a hurt helicopter)
-      const e = v.engineDmg;
+      // (cars: smoke and fire follow the crash count, in weapons.updateVehicles; a hurt helicopter smokes here)
+      const e = v.type === 'heli' ? v.engineDmg : 0;
       if (e > 0 && Math.random() < dt * (3 + e * 9)) {
         const L = v.type === 'heli' ? 0.5 : v.spec.halfLen * 0.72;
         this.effects?.smoke(v.x + Math.cos(v.h) * L, v.y + (v.type === 'heli' ? 2.6 : 1.0), v.z + Math.sin(v.h) * L, e > 0.5, false);
@@ -1160,13 +1206,13 @@ export class Game {
       this.sun.intensity = 0.25; this.sun.color.setHex(0x9fb4ff);
       if (this.hemi) this.hemi.intensity = 0.12;
     } else {
-      sc.background = skyTex ?? new THREE.Color(0xb7cbe0);
-      sc.environmentIntensity = 1.0;
-      (sc.fog as THREE.Fog).color.setHex(0xb7cbe0);
-      this.sun.intensity = 3.0; this.sun.color.setHex(0xfff7ec);
-      if (this.hemi) this.hemi.intensity = 0.45;
+      sc.background = this.skyBg ?? new THREE.Color(SUNSET.fog);
+      sc.environmentIntensity = SUNSET.env;
+      (sc.fog as THREE.Fog).color.setHex(SUNSET.fog);
+      this.sun.intensity = SUNSET.sunI; this.sun.color.setHex(SUNSET.sun);
+      if (this.hemi) this.hemi.intensity = SUNSET.hemi;
     }
-    this.banner(on ? 'Night' : 'Day', 1.2);
+    this.banner(on ? 'Night' : 'Evening', 1.2);
   }
 
   /* ------------------------------------------------------------ weapons */
@@ -1176,6 +1222,8 @@ export class Game {
     mk('xhair', '<i></i><i></i><i></i><i></i><b></b>');
     mk('scope');
     mk('hurt');
+    const dd = mk('dmgdir', '<i><b></b></i>'.repeat(6));
+    this.dmgArcs = Array.from(dd.children).map((el) => ({ el: el as HTMLElement, x: 0, y: 0, z: 0, t0: -99, dur: 1, hit: false }));
     // top right: current weapon + ammo, and the 0-4 weapon slots
     const slots = [['0', 'Fists'], ...(Object.keys(WEAPONS) as WeaponId[]).map((id) => [WEAPONS[id].key, WEAPONS[id].name.replace('Rocket launcher', 'RPG')])];
     mk('wpanel', `<div id="wname">Fists</div><div id="wammo"></div><div id="wslots">${slots.map(([k, n]) => `<span data-k="${k}"><kbd>${k}</kbd>${n}</span>`).join('')}</div>`);
@@ -1200,9 +1248,13 @@ export class Game {
     hp.classList.toggle('low', this.playerHp < 35);
     vb.classList.toggle('hidden', !v);
     if (v) {
-      (vb.firstChild as HTMLElement).style.width = `${clamp((v.hp / v.maxHp) * 100, 0, 100)}%`;
-      (vb.lastChild as HTMLElement).textContent = `${v.name.toUpperCase()} ${Math.max(0, Math.round(v.hp))}`;
-      vb.classList.toggle('low', v.hp < v.maxHp * 0.3);
+      // condition: the worse of gunfire damage and crash count (21st crash = blast)
+      const crashLeft = v.type === 'heli' ? 1 : 1 - v.crashes / (Vehicle.CRASH.blast + 1);
+      const k = clamp(Math.min(v.hp / v.maxHp, crashLeft), 0, 1);
+      const st = v.crashStage;
+      (vb.firstChild as HTMLElement).style.width = `${k * 100}%`;
+      (vb.lastChild as HTMLElement).textContent = `${v.name.toUpperCase()} ${Math.round(k * 100)}%${st === 3 ? ' · ON FIRE' : st === 2 ? ' · SMOKING' : ''}`;
+      vb.classList.toggle('low', k < 0.3);
     }
     if (this.input.tapped('g')) ui.guide.classList.toggle('hidden');
     const mode = this.input.touchMode ? 'touch' : v ? (v.type === 'heli' ? 'heli' : 'drive') : id ? `gun-${id}` : 'foot';
@@ -1213,9 +1265,9 @@ export class Game {
       ui.guide.innerHTML = mode === 'touch' ? '' : mode === 'heli'
         ? row('SPACE', 'Climb') + row('SHIFT', 'Descend') + row('W / S', 'Nose down (forward) / up') + row('A / D', 'Turn') + row('N', 'Day / night') + row('E', 'Get out (landed)') + row('C', 'Camera distance') + row('G', 'Hide this guide')
         : mode === 'drive'
-        ? row('W / S', 'Gas / brake, reverse') + row('A / D', 'Steer') + row('SPACE', 'Handbrake · drift') + row('L', 'Lights: off / on / full beam') + row('Z / X / B', 'Indicator left / right / hazards') + row('O / I', 'Driver door / all doors') + row('N', 'Day / night') + row('H', 'Horn') + row('E', 'Get out') + row('C', 'Camera distance') + row('G', 'Hide this guide')
+        ? row('W / S', 'Gas / brake, reverse') + row('A / D', 'Steer') + row('SPACE', 'Handbrake · drift') + row('L', 'Lights: off / on / full beam') + row('Z / X / B', 'Indicator left / right / hazards') + row('O / I', 'Driver door / all doors') + row('N', 'Day / night') + row('H', 'Horn') + row('V (hold)', 'Look behind') + row('E', 'Get out') + row('C', 'Camera distance') + row('G', 'Hide this guide')
         : mode === 'foot'
-          ? row('W A S D', 'Move (camera direction)') + row('SHIFT', 'Sprint') + row('E', 'Get in vehicle') + row('T', 'Play as the person next to you') + row('MOUSE', 'Look around') + common + row('ESC', 'Pause') + row('G', 'Hide this guide')
+          ? row('W A S D', 'Move (camera direction)') + row('SHIFT', 'Sprint') + row('ALT', 'Walk (hold)') + row('E', 'Get in vehicle') + row('T', 'Play as the person next to you') + row('MOUSE', 'Look around') + common + row('ESC', 'Pause') + row('G', 'Hide this guide')
           : mode === 'gun-grenade' ? row('RIGHT MB', 'Show throw arc (hold)') + row('LEFT MB', 'Throw grenade') + row('SHIFT', 'Sprint') + common + row('E', 'Get in vehicle') + row('G', 'Hide this guide')
           : row('RIGHT MB', 'Aim (hold)') + row('LEFT MB', 'Shoot') + row('R', 'Change magazine') + row('SHIFT', 'Sprint') + common + row('E', 'Get in vehicle') + row('G', 'Hide this guide');
       ui.guide.classList.toggle('touch', mode === 'touch');
@@ -1313,6 +1365,7 @@ export class Game {
     this.ui.xhair.classList.toggle('enemy', armed && this.aimK > 0.5 && this.targetUnderCrosshair());
     this.ui.scope.classList.toggle('show', scoped);
     this.updateHud();
+    this.updateDmgArcs();
   }
 
   /** A person or vehicle right under the crosshair (turns it red). */
@@ -1358,7 +1411,7 @@ export class Game {
     v.bloodSplat(new THREE.Vector3(x, y, z), new THREE.Vector3(dx, -0.12, dz).normalize());
     v.occHp -= head ? dmg * 5 : dmg;   // a head shot is the end
     if (v.occHp > 0) {
-      if (v.driver === 'ai' && v.ai && Math.random() < 0.55) { v.panicT = 12; v.hornUntil = this.t + 1.2; }
+      if (v.driver === 'ai' && v.ai && Math.random() < 0.55) v.panicT = 12;
       else if (v.driver === 'ai') {   // stops and stumbles out, bleeding
         v.ai = null; v.vx *= 0.4; v.vz *= 0.4; v.setDriver(null);
         const p = this.ejectDriver(v, false);
@@ -1369,7 +1422,6 @@ export class Game {
     }
     v.occDead = true;
     v.deadSteer = (Math.random() - 0.5) * 0.4;
-    v.hornUntil = this.t + 3 + Math.random() * 6;   // slumped on the horn
     v.ai = null; v.rageT = 0; v.panicT = 0;
     if (cop) this.police.chasers = this.police.chasers.filter((c) => c !== v);
     v.setDriver(null);
@@ -1385,8 +1437,55 @@ export class Game {
     else this.crime(1, 'Vehicle destroyed');
   }
 
-  private hurtPlayer(dmg: number, fromX: number, fromZ: number) {
+  /* ---- incoming fire: which way is it coming from ---- */
+  private dmgArcs: { el: HTMLElement; x: number; y: number; z: number; t0: number; dur: number; hit: boolean }[] = [];
+  /** Angle of a world point relative to where the camera looks (+ = to the right), and its elevation. */
+  private relDir(x: number, y: number, z: number) {
+    const pl = this.player, o = pl.vehicle ?? pl;
+    const a = angleDiff(this.camYaw, Math.atan2(z - o.z, x - o.x));
+    const el = Math.atan2(y - ((o.y ?? 0) + 1.3), Math.hypot(x - o.x, z - o.z));
+    return { a, el };
+  }
+  /** Show where a shot came from: a red arc for a hit, a faint white one for a near miss. Kept pointing at the shooter. */
+  incoming(x: number, y: number, z: number, hit: boolean) {
+    // reuse the arc already pointing that way, else the oldest
+    let slot = this.dmgArcs.find((s) => this.t - s.t0 < s.dur && Math.hypot(s.x - x, s.z - z) < 4);
+    if (!slot) slot = this.dmgArcs.reduce((a, b) => (a.t0 < b.t0 ? a : b), this.dmgArcs[0]);
+    if (!slot) return;
+    if (slot.hit && this.t - slot.t0 < slot.dur && !hit) return;   // don't downgrade a fresh hit to a miss
+    Object.assign(slot, { x, y, z, t0: this.t, dur: hit ? 2.2 : 1.3, hit });
+    slot.el.className = hit ? 'hit' : 'miss';
+  }
+  private updateDmgArcs() {
+    for (const s of this.dmgArcs) {
+      const age = this.t - s.t0;
+      if (age > s.dur) { if (s.el.style.opacity !== '0') s.el.style.opacity = '0'; continue; }
+      const { a, el } = this.relDir(s.x, s.y, s.z);
+      const k = age < 0.08 ? age / 0.08 : 1 - Math.pow((age - 0.08) / (s.dur - 0.08), 1.6);
+      s.el.style.opacity = (Math.max(0, k) * (s.hit ? 1 : 0.8)).toFixed(3);
+      s.el.style.transform = `rotate(${a.toFixed(3)}rad)`;
+      const cls = (s.hit ? 'hit' : 'miss') + (el > 0.3 ? ' up' : el < -0.3 ? ' down' : '');
+      if (s.el.className !== cls) s.el.className = cls;
+    }
+  }
+
+  private hurtPlayer(dmg: number, fromX: number, fromZ: number, fromY?: number) {
     if (this.downT >= 0) return;
+    const ry = fromY ?? (this.player.y ?? 0) + 1.3;
+    if (Math.hypot(fromX - this.player.x, fromZ - this.player.z) > 1.5) {
+      this.incoming(fromX, ry, fromZ, true);
+      // the red edge glow comes from the shooter's side of the screen
+      const { a } = this.relDir(fromX, ry, fromZ);
+      const hx = 50 + Math.sin(a) * 62, hy = 50 - Math.cos(a) * 62;
+      if (this.ui.hurt) this.ui.hurt.style.background = `radial-gradient(circle at ${hx.toFixed(0)}% ${hy.toFixed(0)}%, rgba(190,0,0,.55) 0%, rgba(150,0,0,.18) 38%, transparent 62%)`;
+      // camera jolt away from the shooter's side (behind: straight tip, no roll)
+      const s = Math.sin(a);
+      this.hitSide = Math.abs(Math.cos(a)) > 0.92 && Math.cos(a) < 0 ? 0 : -Math.sign(s) || 0;
+      this.hitJolt = Math.min(1, this.hitJolt + 0.35 + dmg * 0.03);
+    }
+    // on foot a solid hit breaks your stride for a moment (a stumble, not a stop)
+    // (fromY is only given for gunshots: being run over keeps its own knock-back velocity)
+    if (!this.player.vehicle && fromY !== undefined && dmg >= 6) { this.pvx *= 0.6; this.pvz *= 0.6; }
     this.playerHp -= dmg * (this.player.vehicle ? 0.35 : 0.5);   // tough hero: takes a lot before going down
     this.lastHurtT = this.t;
     const pl = this.player;
@@ -1415,11 +1514,11 @@ export class Game {
     for (let i = 0; i < vs.length; i++) for (let j = i + 1; j < vs.length; j++) {
       const a = vs[i], b = vs[j];
       if (Math.abs(a.x - b.x) > 14 || Math.abs(a.z - b.z) > 14 || Math.abs(a.y - b.y) > 2.5) continue;
-      for (const ca of a.circles()) for (const cb of b.circles()) {
-        const dx = cb.x - ca.x, dz = cb.z - ca.z, d = Math.hypot(dx, dz), min = ca.r + cb.r;
-        if (d >= min || d < 1e-4) continue;
-        const nx = dx / d, nz = dz / d, pen = min - d;
-        const px = ca.x + nx * ca.r, pz = ca.z + nz * ca.r;          // contact point
+      {
+        // solid boxes, real size of each model: they touch body to body, corners included
+        const ct = boxVsBox(a, b);
+        if (!ct) continue;
+        const { nx, nz, pen, px, pz } = ct;                          // normal points from a to b
         const rax = px - a.x, raz = pz - a.z, rbx = px - b.x, rbz = pz - b.z;
         const vax = a.vx - a.w * raz, vaz = a.vz + a.w * rax, vbx = b.vx - b.w * rbz, vbz = b.vz + b.w * rbx;
         const vn = (vbx - vax) * nx + (vbz - vaz) * nz;            // < 0: closing
@@ -1429,7 +1528,7 @@ export class Game {
           continue;
         }
         // a hard hit knocks an AI car out of traffic: it becomes a free rigid body
-        for (const v of [a, b]) if (kin(v) && -vn > 3.5) { v.hornUntil = this.t + 1.5; this.driverReacts(v, (v === a ? b : a).driver === 'player'); }
+        for (const v of [a, b]) if (kin(v) && -vn > 3.5) this.driverReacts(v, (v === a ? b : a).driver === 'player');
         const ia = kin(a) ? 0 : 1 / a.mass, ib = kin(b) ? 0 : 1 / b.mass;
         if (ia + ib === 0) continue;
         a.x -= nx * pen * ia / (ia + ib); a.z -= nz * pen * ia / (ia + ib);
@@ -1449,7 +1548,7 @@ export class Game {
           this.crashFx(mine ?? a, -vn, px, pz);
           const other = mine === a ? b : a;
           if (mine && other.type === 'police' && -vn > 5) this.crime(1, 'Rammed a police car');
-          if (mine && -vn > 7) this.arsenal?.damageVehicle(other, (-vn - 7) * 8);
+          this.crashDamage(other, -vn);   // both cars count the hit
           if (-vn > 5) other.dent(px, other.y + 0.6, pz, (-vn - 5) * 0.012);
         }
       }
@@ -1491,7 +1590,9 @@ export class Game {
         }
       }
       p.target = p.angryT > 0 && this.downT < 0 ? pl : null;
-      p.update(dt, this.world);
+      // on a job (guard post, walking to a car, checking papers) unless something scarier is going on
+      if (p.task && !this.duties.free(p)) p.task = null;
+      if (p.task) this.duties.step(p, dt); else p.update(dt, this.world);
       const d = Math.hypot(p.x - pl.x, p.z - pl.z);
       if (p.down === 0) {
         // gun pointed at them
@@ -1606,41 +1707,70 @@ export class Game {
   introT = -1;
   private introFrom: THREE.Vector3 | null = null;
   private introLook: THREE.Vector3 | null = null;
+  /* camera feel: blends between on-foot / sprint / aim framing, car accel lag, footstep bob */
+  private aimBlend = 0; private runBlend = 0; private camAcc = 0; private bobPhase = 0; private bobAmp = 0;
+  private revBlend = 0; private turnLead = 0;
+  /** being hit: a short camera jolt away from the shooter (decays in ~0.3 s) */
+  private hitJolt = 0; private hitSide = 0;
   private updateCamera(dt: number) {
     const pl = this.player, v = pl.vehicle;
     const damp = (rate: number) => 1 - Math.exp(-rate * dt);
+    const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
     const armed = !v && this.aiming && this.downT < 0;
     const zoom = armed && this.input.aimHeld;
     const mult = [1, 1.45, 0.7][this.camMode];
+    // over-the-shoulder aim eases in (~0.2 s) and out a bit slower, never snaps
+    this.aimBlend += ((armed ? 1 : 0) - this.aimBlend) * damp(armed ? 11 : 6);
+    const A = v ? 0 : this.aimBlend;
+    // sprinting: the camera drops back and the view widens a little (sense of speed)
+    const runT = !v && !armed && pl.speed > 4.0 ? clamp((pl.speed - 4.0) / 1.6, 0, 1) : 0;
+    this.runBlend += (runT - this.runBlend) * damp(runT > this.runBlend ? 1.8 : 3);
+    const R = this.runBlend;
     let dist: number, pivotH: number, shoulder = 0, restPitch: number;
     if (v) {
       const sp = Math.hypot(v.vx, v.vz);
-      dist = v.spec.camDist * 0.82 * mult * (1 + Math.min(0.3, sp * 0.009));
-      pivotH = v.spec.camHeight * 0.52;
-      restPitch = 0.17;
-      if (this.camIdle > 0.45) {
-        // follow the direction the car is actually moving (shows the drift), or its nose when slow
-        const fwd = v.vx * v.dirX + v.vz * v.dirZ;
+      // the camera trails back under hard acceleration and closes in under braking (a spring on the boom)
+      this.camAcc += (clamp(v.accLong, -14, 9) - this.camAcc) * damp(v.airborne ? 0.5 : 2.5);
+      const fwd = v.vx * v.dirX + v.vz * v.dirZ;
+      // reversing: after a moment of steady backing up the camera rises and pulls back so the road behind shows
+      // (it stays behind the car, so W/S/A/D never flip; hold V to look straight back)
+      const backing = fwd < -1.5 && !v.airborne;
+      this.revBlend += ((backing ? 1 : 0) - this.revBlend) * damp(backing ? 1.6 : 2.6);
+      const Rv = this.revBlend;
+      dist = v.spec.camDist * 0.82 * mult * (1 + Math.min(0.3, sp * 0.009)) * (1 + clamp(this.camAcc * 0.011, -0.09, 0.08)) * (1 + 0.16 * Rv);
+      pivotH = v.spec.camHeight * 0.52 * (1 + 0.12 * Rv);
+      restPitch = 0.17 + 0.15 * Rv;
+      if (this.camIdle > 0.9) {
+        // follow the direction the car is actually moving (shows the drift), or its nose when slow;
+        // in a corner the view leads a little into the turn (where you are going, not where you were)
         const velYaw = Math.atan2(v.vz, v.vx);
         let want = v.h;
-        if (sp > 4 && fwd > 0) want = v.h + angleDiff(v.h, velYaw) * 0.65;
-        const rate = sp < 1 ? 1.2 : 3.5 + Math.min(4, sp * 0.15);
+        if (sp > 4 && fwd > 0) want = v.h + angleDiff(v.h, velYaw) * 0.65 + this.turnLead;
+        this.turnLead += ((fwd > 0 && !v.airborne ? v.steerVis * 0.42 * clamp((sp - 3) / 12, 0, 1) : 0) - this.turnLead) * damp(2.2);
+        let rate = sp < 1 ? 1.2 : 3.2 + Math.min(4, sp * 0.15);
+        if (v.airborne || v.flipped) rate *= 0.2;   // flying / tumbling: the view stays steady instead of spinning with it
         this.camYaw += angleDiff(this.camYaw, want) * damp(rate);
         this.camPitch += (restPitch - this.camPitch) * damp(2.5);
       }
-    } else if (armed) {
-      dist = zoom ? 2.05 : 2.4; pivotH = 1.62; shoulder = 0.72; restPitch = 0.05;
     } else {
-      dist = 3.3 * mult; pivotH = 1.55; shoulder = 0.3; restPitch = 0.13;
-      if (this.camIdle > 0.7 && pl.speed > 1.5) {   // swing in behind the player while they run
-        this.camYaw += angleDiff(this.camYaw, pl.h) * damp(pl.speed > 5 ? 2.6 : 1.6);
+      // aiming: the character stands off to the left third, the crosshair has the right of the screen to itself
+      dist = lerp(3.3 * mult + 0.6 * R, zoom ? 2.4 : 2.8, A);
+      pivotH = lerp(1.55, 1.68, A);
+      shoulder = lerp(0.32, 0.86, A);
+      restPitch = lerp(0.13 - 0.03 * R, 0.05, A);
+      if (!armed && this.camIdle > 1.1 && pl.speed > 1.5) {   // swing in behind the player while they keep moving
+        this.camYaw += angleDiff(this.camYaw, pl.h) * damp(pl.speed > 5 ? 2.2 : 1.2);
         this.camPitch += (restPitch - this.camPitch) * damp(1.5);
       }
     }
-    const cy0 = Math.cos(this.camYaw), sy0 = Math.sin(this.camYaw);
+    // hold V in a vehicle: look straight back (snaps, like glancing over your shoulder; the orbit is kept)
+    const lookBack = !!v && this.introT < 0 && this.input.keys.has('v');
+    const yawUse = this.camYaw + (lookBack ? Math.PI : 0);
+    const cy0 = Math.cos(yawUse), sy0 = Math.sin(yawUse);
     const rx = -sy0, rz = cy0;   // camera right
-    // pivot (what the camera orbits): springs, stiffer sideways so the player never drifts out of frame
-    const look = v ? clamp(v.speed * 0.06, -1, 2) : 0;
+    // pivot (what the camera orbits): springs, stiffer sideways so the player never drifts out of frame;
+    // in a car it leads towards where the car is going (ahead, or behind when reversing)
+    const look = v ? clamp(v.speed * 0.06, -1.8, 2) : 0;
     const tx = pl.x + rx * shoulder + Math.cos(pl.h) * look, tz = pl.z + rz * shoulder + Math.sin(pl.h) * look;
     const ty = pl.y + pivotH;
     if (!this.camInit) this.camPivot.set(tx, ty, tz);
@@ -1661,6 +1791,13 @@ export class Game {
     if (!this.camInit) this.camDist = free;
     const cam = this.camera.position;
     cam.set(this.camPivot.x + bx * this.camDist, this.camPivot.y + by * this.camDist, this.camPivot.z + bz * this.camDist);
+    // footsteps: a slight up-down bob and sway while running (very small: felt, not seen)
+    if (!v && this.downT < 0 && pl.speed > 0.8) this.bobPhase += dt * (1.1 + pl.speed * 0.24) * Math.PI;
+    this.bobAmp += ((!v && pl.speed > 0.8 ? (0.008 + 0.022 * R) * (1 - A * 0.8) : 0) - this.bobAmp) * damp(4);
+    if (this.bobAmp > 1e-4) {
+      const b = Math.sin(this.bobPhase * 2), sw = Math.sin(this.bobPhase);
+      cam.y += b * this.bobAmp; cam.x += rx * sw * this.bobAmp * 0.6; cam.z += rz * sw * this.bobAmp * 0.6;
+    }
     const ground = this.world.heightAt(cam.x, cam.z, pl.y) + 0.35;
     if (cam.y < ground) cam.y = ground;
     // indoors: keep the camera under the ceiling of the room it is in (and of the room the player is in)
@@ -1681,7 +1818,14 @@ export class Game {
       if (k >= 1 || this.input.keys.size || this.input.fireHeld) { this.introT = -1; this.introFrom = null; this.introLook = null; this.camTarget.copy(this.camPivot); }
     }
     this.camera.lookAt(this.camTarget);
-    if (armed) this.camera.rotateX(0.05);
+    if (A > 0.01) this.camera.rotateX(0.05 * A);
+    if (this.hitJolt > 0.002) {
+      // the view jerks away from the shot (roll + a small tip), so you feel which side it came from
+      this.camera.rotateZ(this.hitSide * 0.045 * this.hitJolt);
+      this.camera.rotateY(-this.hitSide * 0.02 * this.hitJolt);
+      this.camera.rotateX(0.012 * this.hitJolt);
+      this.hitJolt *= Math.exp(-dt * 11);
+    }
     // shake: crashes, blasts, and a light rumble at high speed
     const spd = v ? Math.hypot(v.vx, v.vz) : 0;
     const sh = (this.effects?.shake ?? 0) * 0.14 + Math.max(0, spd - 30) * 0.0006;
@@ -1690,13 +1834,34 @@ export class Game {
       this.camera.rotateZ((Math.random() - 0.5) * sh * 0.15);
     }
     const d = this.arsenal?.def;
-    const fov = zoom && d ? d.zoomFov : armed ? 55 : v ? 60 + Math.min(9, Math.max(0, spd - 12) * 0.18) : 58;
-    if (Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov += (fov - this.camera.fov) * damp(zoom ? 12 : 3); this.camera.updateProjectionMatrix(); }
+    const fov = zoom && d ? d.zoomFov : v ? 60 + Math.min(9, Math.max(0, spd - 12) * 0.18) : lerp(57 + 5 * R, 52, A);
+    if (Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov += (fov - this.camera.fov) * damp(zoom ? 12 : 4); this.camera.updateProjectionMatrix(); }
     // shadow box follows the player, snapped to shadow-map texels so shadows don't shimmer
     const texel = (2 * SHADOW_R) / this.sun.shadow.mapSize.x;
     const sx = Math.round(pl.x / texel) * texel, sz = Math.round(pl.z / texel) * texel;
-    this.sun.position.set(sx + 140, 160, sz + 80);
+    this.sun.position.set(sx + this.sunOff.x, this.sunOff.y, sz + this.sunOff.z);
     this.sun.target.position.set(sx, 0, sz);
+  }
+
+  private buildSunsetSky() {
+    const sky = new Sky(); sky.scale.setScalar(1000);
+    const u = sky.material.uniforms;
+    u.turbidity.value = 8.5; u.rayleigh.value = 2.4; u.mieCoefficient.value = 0.007; u.mieDirectionalG.value = 0.88;
+    const dir = this.sunOff.clone().setY(0).normalize(), el = 3 * Math.PI / 180;   // the visible sun sits lower than the light
+    u.sunPosition.value.set(dir.x * Math.cos(el), Math.sin(el), dir.z * Math.cos(el));
+    const sc = new THREE.Scene(); sc.add(sky);
+    const rt = new THREE.WebGLCubeRenderTarget(512, { type: THREE.HalfFloatType });
+    const cc = new THREE.CubeCamera(1, 2000, rt);
+    const tm = this.renderer.toneMapping; this.renderer.toneMapping = THREE.NoToneMapping;
+    cc.update(this.renderer, sc);
+    this.renderer.toneMapping = tm;
+    const pm = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pm.fromCubemap(rt.texture).texture;
+    pm.dispose(); sky.geometry.dispose(); sky.material.dispose();
+    this.skyBg = rt.texture;
+    this.scene.background = rt.texture;
+    this.scene.backgroundIntensity = SUNSET.bg;
+    this.scene.environmentIntensity = SUNSET.env;
   }
 
   private updateAudio() {
@@ -1788,6 +1953,20 @@ export class Game {
       g.beginPath(); g.arc((c.x - pl.x) / w.mmScale, (c.z - pl.z) / w.mmScale, 7 / k, 0, Math.PI * 2); g.fill();
     }
     g.restore();
+    // armed people after you: red dots (on the rim if off the map), flashing big when they fire
+    {
+      const rot = -Math.PI / 2 - this.camYaw, c = Math.cos(rot), s = Math.sin(rot), sc = k / w.mmScale;
+      for (const p of this.peds) {
+        if (p.down !== 0 || p.dead || p.angryT <= 0 || !(p.armed || p.cop) || !p.gun?.visible) continue;
+        const dx = (p.x - pl.x) * sc, dz = (p.z - pl.z) * sc;
+        let sx = dx * c - dz * s, sy = dx * s + dz * c;
+        const L = Math.hypot(sx, sy), lim = R - 7;
+        if (L > lim) { sx *= lim / L; sy *= lim / L; }
+        const fresh = this.t - p.firedAt < 0.5;
+        g.fillStyle = '#ff2b2b'; g.strokeStyle = '#000'; g.lineWidth = 1.5;
+        g.beginPath(); g.arc(R + sx, R + sy, fresh ? 6.5 : 4.5, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+    }
     // player arrow (always points along the player's heading relative to camera)
     g.save();
     g.translate(R, R);
@@ -1827,4 +2006,28 @@ export class Game {
     this.sound.ctx?.close();
     this.renderer.dispose();
   }
+}
+
+/** Overlap of two vehicles' boxes (separating axis test): push normal from a to b, depth, contact point; or null. */
+function boxVsBox(a: Vehicle, b: Vehicle): { nx: number; nz: number; pen: number; px: number; pz: number } | null {
+  const A = { x: a.x, z: a.z, fx: Math.cos(a.h), fz: Math.sin(a.h), hl: a.halfL, hw: a.halfW };
+  const B = { x: b.x, z: b.z, fx: Math.cos(b.h), fz: Math.sin(b.h), hl: b.halfL, hw: b.halfW };
+  const dx = B.x - A.x, dz = B.z - A.z;
+  if (dx * dx + dz * dz > (Math.hypot(A.hl, A.hw) + Math.hypot(B.hl, B.hw)) ** 2) return null;
+  const axes = [[A.fx, A.fz], [-A.fz, A.fx], [B.fx, B.fz], [-B.fz, B.fx]];
+  let best = Infinity, nx = 0, nz = 0;
+  const ext = (o: typeof A, x: number, z: number) => o.hl * Math.abs(o.fx * x + o.fz * z) + o.hw * Math.abs(-o.fz * x + o.fx * z);
+  for (const [x, z] of axes) {
+    const dist = dx * x + dz * z, over = ext(A, x, z) + ext(B, x, z) - Math.abs(dist);
+    if (over <= 0) return null;
+    if (over < best) { best = over; const sg = dist >= 0 ? 1 : -1; nx = x * sg; nz = z * sg; }
+  }
+  // contact: the corners of each box that are inside the other (averaged); else the middle between them
+  const corners = (o: typeof A) => [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([i, j]) => [o.x + o.fx * o.hl * i - o.fz * o.hw * j, o.z + o.fz * o.hl * i + o.fx * o.hw * j]);
+  const inside = (o: typeof A, x: number, z: number) => { const ox = x - o.x, oz = z - o.z; return Math.abs(ox * o.fx + oz * o.fz) <= o.hl && Math.abs(-ox * o.fz + oz * o.fx) <= o.hw; };
+  let px = 0, pz = 0, n = 0;
+  for (const [x, z] of corners(B)) if (inside(A, x, z)) { px += x; pz += z; n++; }
+  for (const [x, z] of corners(A)) if (inside(B, x, z)) { px += x; pz += z; n++; }
+  if (n) { px /= n; pz /= n; } else { px = (A.x + B.x) / 2; pz = (A.z + B.z) / 2; }
+  return { nx, nz, pen: best, px, pz };
 }
