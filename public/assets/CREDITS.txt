@@ -44,3 +44,8 @@ Map data © OpenStreetMap contributors (ODbL), openstreetmap.org/copyright
 - "BMW 7-series (F01)" by Black Snow - CC Attribution - https://sketchfab.com/3d-models/bmw-7-series-f01-0806c39847ae42e5996917f50527dda0 (file bmw7.glb)
 - "2025 Lamborghini Urus SE" by Ddiaz Design - CC Attribution - https://sketchfab.com/3d-models/2025-lamborghini-urus-se-cc113385b7e34481af5e50a2fb8b6b2e (file urus.glb)
 - "EC 135" by GRIP420 - CC Attribution - https://sketchfab.com/3d-models/ec-135-ec30f802c6ac43a8843948fbadb674d2 (file ec135.glb)
+- "Low-Poly Remington 870" by TastyTony - CC Attribution - https://sketchfab.com/3d-models/low-poly-remington-870-8766498ce778479aa03c3b6078937510 (file gun_shotgun.glb; recoloured in game)
+- "Low-Poly HK416" by TastyTony - CC Attribution - https://sketchfab.com/3d-models/low-poly-hk416-059e968f6f764357880807c62c117ab7 (file gun_m416.glb; called M416 in game)
+- "Low-Poly IMI Uzi" by TastyTony - CC Attribution - https://sketchfab.com/3d-models/low-poly-imi-uzi-d9f0070b3c924caf8fe47e41881389f0 (file gun_uzi.glb)
+- "Low-Poly M134 Minigun" by TastyTony - CC Attribution - https://sketchfab.com/3d-models/low-poly-m134-minigun-eed0c95de51b4895a48c5729582732cc (file gun_minigun.glb)
+- "C4 - Sticky Bomb" by AMINE - CC Attribution - https://sketchfab.com/3d-models/c4-sticky-bomb-33ca0341ff334d1f89f9f5ff4213297c (file gun_c4.glb)

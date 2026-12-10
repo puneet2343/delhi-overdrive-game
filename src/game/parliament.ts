@@ -23,7 +23,7 @@ const ID = {
   lokSabha: 1180651668, rajyaSabha: 1180652243, lokLobby: 1184983382, rajyaLobby: 1184983383, hexBlock: 1211576080,
 };
 
-const RED = 0xb4654c, BUFF = 0xe9d7b3, CREAM = 0xf1e6cf, DARKRED = 0x8f4433, GLASS = 0x26313a, IRON = 0x1d1f1f;
+const RED = 0xb85f45, BUFF = 0xf4d6a4, CREAM = 0xf5e4c6, DARKRED = 0x8f4433, GLASS = 0x26313a, IRON = 0x1d1f1f;
 const WOOD = 0x6b4426, TEAL = 0x2c6e66, MAROON = 0x7a2430, GOLD = 0xc9a24e, HEDGE = 0x3f6b2f, LAWN = 0x6fa860;
 
 /* ------------------------------------------------------------------ geometry helpers */
@@ -185,6 +185,12 @@ export class Estate {
 
   get fenceLine(): P2[] { return this.d.fence; }
   addCeiling(pts: P2[], y: number) { this.ceilings.push({ pts, y, ...bb(pts) }); }
+  /** roof tops you can stand / land on (helicopter, parachute): outline, courtyards cut out, height */
+  roofs: { pts: P2[]; holes: P2[][]; y: number; minx: number; maxx: number; minz: number; maxz: number }[] = [];
+  private roofFlat(pts: P2[], holes: P2[][], y: number, up: boolean) {
+    this.roofs.push({ pts, holes, y, ...bb(pts) });
+    return flat(pts, holes, y, up);
+  }
 
   /* ================================================================ new Parliament */
   private buildNew(np: EstateBuilding, byId: Map<number, EstateBuilding>) {
@@ -241,7 +247,7 @@ export class Estate {
     P.facade(fac, outer, 0, H, false, foyerDoorsOut);
     P.facade(facIn, zone, 0, H, true, foyerDoorsIn);
     P.buff.tris(fac, BUFF).tris(facIn, BUFF);
-    P.roof.add(flat(outer, [zone], H, true), 0xe4dccb);
+    P.roof.add(this.roofFlat(outer, [zone], H, true), 0xe4dccb);
     ringSolids(outer, [zone], foyers.map((f) => f.rect), P.solids);
     this.facadeDetail(P, outer, false, H, foyerDoorsOut);
     this.facadeDetail(P, zone, true, H, foyerDoorsIn, true);
@@ -326,7 +332,7 @@ export class Estate {
     P.walls(P.dark, hall, 1.0, 2.3, 0.84, WOOD, [...hallDoors, ...allDoors], false);      // teak panelling
     this.floor(hall, marbleTex(), 4);
     P.plain.add(flat(hall, [stambh], 9.8, false), 0xf6f0e4);
-    P.roof.add(flat(hall, [stambh], 10.2, true), 0xe4dccb);
+    P.roof.add(this.roofFlat(hall, [stambh], 10.2, true), 0xe4dccb);
     this.addCeiling(stambh, 30);
     this.addCeiling(hall, 9.8);
     // stambh drum: inside faces cream with red bands, outside buff; star-map ceiling, roof, emblem
@@ -336,7 +342,7 @@ export class Estate {
     for (const y of [14, 19, 24, 29]) { const r: number[] = []; P.facade(r, this.expand(stambh, -0.05), y, y + 0.5, true); P.red.tris(r, RED); }
     const sc = cen(stambh), sb = bb(stambh), S = Math.max(sb.maxx - sb.minx, sb.maxz - sb.minz) * 1.05;
     this.texFlat(stambh, 30.3, starCeiling(), S, sc, false);
-    P.roof.add(flat(stambh, [], 31, true), 0xe4dccb);
+    P.roof.add(this.roofFlat(stambh, [], 31, true), 0xe4dccb);
     P.red.box(7, 2.2, 7, RED, sc[0], 32.1, sc[1]).box(7.6, 0.3, 7.6, BUFF, sc[0], 33.35, sc[1]);
     const lc = lionCapital().mesh(new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.75, roughness: 0.35 }));
     lc.position.set(sc[0], 33.5, sc[1]); lc.rotation.y = 0.35; lc.castShadow = true;
@@ -362,7 +368,7 @@ export class Estate {
       P.walls(P.dark, lb, 0, 2.6, 0.86, WOOD, allDoors, false);
       this.floor(lb, carpetTex(lb === lokLobby ? '#24564f' : '#6d1f2a', '#c9a24e'), 3);
       P.plain.add(flat(lb, [], 8, false), 0xf3ead8);
-      P.roof.add(flat(lb, [], 15, true), 0xe4dccb);
+      P.roof.add(this.roofFlat(lb, [], 15, true), 0xe4dccb);
       const top: number[] = []; P.facade(top, lb, 8, 15, false); P.buff.tris(top, BUFF);
       this.addCeiling(lb, 8);
       const c = cen(lb);
@@ -381,7 +387,7 @@ export class Estate {
       P.walls(P.buff, [ring[0], ring[1]], 0, 4.2, 0.8, 0xf3e2c0, [], true, false);
       P.walls(P.buff, [ring[2], ring[3]], 0, 4.2, 0.8, 0xf3e2c0, [], true, false);
       P.plain.add(flat(ring, [], 4.2, false), 0xf4eee2);
-      P.roof.add(flat(ring, [], 4.6, true), 0xe4dccb);
+      P.roof.add(this.roofFlat(ring, [], 4.6, true), 0xe4dccb);
       this.floor(ring, marbleTex(), 4);
       this.addCeiling(ring, 4.2);
     }
@@ -396,7 +402,7 @@ export class Estate {
     const hf: number[] = [], hi: number[] = [];
     P.facade(hf, hexOuter, 0, 21, false, hexDoors); P.facade(hi, court, 0, 21, true, hexDoors);
     P.buff.tris(hf, BUFF).tris(hi, BUFF);
-    P.roof.add(flat(hexOuter, [court], 21, true), 0xe4dccb);
+    P.roof.add(this.roofFlat(hexOuter, [court], 21, true), 0xe4dccb);
     ringSolids(hexOuter, [court], hexCuts, P.solids);
     this.facadeDetail(P, court, true, 21, hexDoors, true);
     this.lawn(court, 0.07);
@@ -510,7 +516,7 @@ export class Estate {
       const p = at(s, D);
       P.buff.box(1.5, colH, 1.5, CREAM, p[0], colH / 2, p[1], ang);
       P.red.box(1.9, 0.6, 1.9, RED, p[0], 0.3, p[1], ang).box(1.9, 0.7, 1.9, RED, p[0], colH - 0.35, p[1], ang);
-      this.solids.push({ kind: 'circle', x: p[0], z: p[1], r: 0.95 });
+      this.solids.push({ kind: 'circle', x: p[0], z: p[1], r: 0.95, top: colH + 1.5 });
     }
     // canopy: entablature + slab, with the chakra disc on the front
     const cm = at(0, D / 2 + 0.3);
@@ -524,7 +530,7 @@ export class Estate {
       const dm = at(0, 0.35);
       P.dark.box(7, 9, 0.4, 0x5b4024, dm[0], 4.5, dm[1], ang);
       P.dark.box(7.8, 0.6, 0.6, GOLD, dm[0], 9.2, dm[1], ang);
-      this.solids.push(polySolid(rectPts(x + dx * 1.5, z + dz * 1.5, ux, uz, W / 2 - 1, 1.6)));
+      this.solids.push(polySolid(rectPts(x + dx * 1.5, z + dz * 1.5, ux, uz, W / 2 - 1, 1.6), 9.6));
     }
     // guardian statues either side of the steps, facing out
     for (const s of [-1, 1]) {
@@ -534,7 +540,7 @@ export class Estate {
       m.rotation.y = Math.atan2(-dz, dx);
       m.castShadow = true;
       this.group.add(m);
-      this.solids.push(polySolid(rectPts(p[0], p[1], dx, dz, 1.9, 1.05)));
+      this.solids.push(polySolid(rectPts(p[0], p[1], dx, dz, 1.9, 1.05), 4.2));
     }
     void name;
   }
@@ -566,7 +572,7 @@ export class Estate {
     this.floor(room, carpetTex(lok ? '#2f6f63' : '#8a2633', lok ? '#d8c27a' : '#e0b45c'), 3);
     const rb = bb(room), size = Math.max(rb.maxx - rb.minx, rb.maxz - rb.minz) * 1.1, rc = cen(room);
     this.texFlat(room, ceilY, lok ? peacockCeiling() : lotusCeiling(), size, rc, false);
-    P.roof.add(flat(room, [], 15.4, true), 0xe4dccb);
+    P.roof.add(this.roofFlat(room, [], 15.4, true), 0xe4dccb);
     const top: number[] = []; P.facade(top, room, ceilY, 15.4, false); P.buff.tris(top, BUFF);
     this.addCeiling(room, ceilY);
     // seats: rows on arcs around S, rising in tiers
@@ -603,7 +609,7 @@ export class Estate {
     const sec: P2[] = [];
     for (let k = 0; k <= 12; k++) { const a = base - amax + (2 * amax * k) / 12; sec.push([S[0] + Math.cos(a) * (r0 - 0.7), S[1] + Math.sin(a) * (r0 - 0.7)]); }
     for (let k = 12; k >= 0; k--) { const a = base - amax + (2 * amax * k) / 12; const R = r0 + rows * dr + 0.5; sec.push([S[0] + Math.cos(a) * R, S[1] + Math.sin(a) * R]); }
-    P.solids.push(polySolid(sec));
+    P.solids.push(polySolid(sec, 4));
     // dais: platform, high-backed chair, officials' table, the chakra above, screens either side
     const ang = Math.atan2(-uz, ux);
     const dz0: P2 = [M[0] + nx * 2.4, M[1] + nz * 2.4];
@@ -612,7 +618,7 @@ export class Estate {
     P.dark.box(1.1, 0.6, 1.0, seatCol, M[0] + nx * 1.9, 1.5, M[1] + nz * 1.9, ang);
     P.dark.box(4, 1.1, 1.2, WOOD, M[0] + nx * 3.4, 1.75, M[1] + nz * 3.4, ang);             // speaker's desk
     P.dark.box(9, 0.85, 2.2, WOOD, M[0] + nx * 6.2, 0.52, M[1] + nz * 6.2, ang);            // table of the house
-    P.solids.push(polySolid(rectPts(dz0[0], dz0[1], ux, uz, 5.5, 1.8)), polySolid(rectPts(M[0] + nx * 6.2, M[1] + nz * 6.2, ux, uz, 4.5, 1.1)));
+    P.solids.push(polySolid(rectPts(dz0[0], dz0[1], ux, uz, 5.5, 1.8), 4.5), polySolid(rectPts(M[0] + nx * 6.2, M[1] + nz * 6.2, ux, uz, 4.5, 1.1), 1.2));
     const wheel = new THREE.TorusGeometry(1.6, 0.16, 6, 28);
     P.dark.add(wheel, 0x5a3a1c, M[0] + nx * 0.5, 8.2, M[1] + nz * 0.5, 0, Math.atan2(nx, nz), 0);
     for (let k = 0; k < 12; k++) P.dark.box(0.08, 3.1, 0.08, 0x5a3a1c, M[0] + nx * 0.5, 8.2, M[1] + nz * 0.5, ang, 0, (k / 12) * Math.PI);
@@ -679,7 +685,7 @@ export class Estate {
   private bench(P: Parts, x: number, z: number, ang: number) {
     P.buff.box(2.4, 0.12, 0.6, 0xd8c4a0, x, 0.48, z, ang);
     for (const s of [-0.9, 0.9]) P.red.box(0.3, 0.42, 0.55, RED, x + Math.cos(ang) * s, 0.21, z - Math.sin(ang) * s, ang);
-    this.solids.push(polySolid(rectPts(x, z, Math.cos(ang), -Math.sin(ang), 1.25, 0.35)));
+    this.solids.push(polySolid(rectPts(x, z, Math.cos(ang), -Math.sin(ang), 1.25, 0.35), 0.7));
   }
 
   /** Light strips (unlit, glowing) along a line just under a ceiling. */
@@ -717,9 +723,9 @@ export class Estate {
     const cm = crown.mesh(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, flatShading: true }));
     tm.castShadow = cm.castShadow = true;
     this.group.add(tm, cm);
-    P.solids.push({ kind: 'circle', x, z, r: 1.7 });
+    P.solids.push({ kind: 'circle', x, z, r: 1.7, top: 16 });
     P.dark.cyl(4.5, 4.7, 0.5, 0xa85a42, x, 0.25, z, 24);   // red stone platform round the tree
-    P.solids.push({ kind: 'circle', x, z, r: 4.6 });
+    P.solids.push({ kind: 'circle', x, z, r: 4.6, top: 0.6 });
   }
 
   /** Flag mast with a waving tricolour. */
@@ -777,7 +783,7 @@ export class Estate {
       P.glass.box(1.0, 2.0, 0.2, GLASS, cx + Math.cos(a) * (R - 1.45), 15.9, cz + Math.sin(a) * (R - 1.45), -a + Math.PI / 2);
     }
     // roof ring and the inner parts: three chambers between three courtyards, the central hall dome
-    P.roof.add(flat(Array.from({ length: 72 }, (_, i) => { const a = (i / 72) * Math.PI * 2; return [cx + Math.cos(a) * (R - 1.2), cz + Math.sin(a) * (R - 1.2)] as P2; }), op.inner, 20.6, true), 0xe4dccb);
+    P.roof.add(this.roofFlat(Array.from({ length: 72 }, (_, i) => { const a = (i / 72) * Math.PI * 2; return [cx + Math.cos(a) * (R - 1.2), cz + Math.sin(a) * (R - 1.2)] as P2; }), op.inner, 20.6, true), 0xe4dccb);
     for (const court of op.inner) {
       const w: number[] = []; P.facade(w, court, 0, 20.6, true); P.buff.tris(w, BUFF);
       this.lawn(court, 0.08);
@@ -918,13 +924,13 @@ export class Estate {
         P.buff.box(1.3, 4.2, 1.3, BUFF, x, 2.1, z, ang);
         P.red.box(1.6, 0.4, 1.6, RED, x, 4.4, z, ang);
         P.dark.box(0.45, 0.8, 0.45, IRON, x, 5.0, z); P.glass.box(0.32, 0.5, 0.32, 0xfff1c4, x, 5.0, z);
-        this.solids.push({ kind: 'circle', x, z, r: 0.8 });
+        this.solids.push({ kind: 'circle', x, z, r: 0.8, top: 5.5 });
       }
       if (g.w > 5) {
         const bx = g.x + ux * (g.w / 2 + 3.2) + nx * 3, bz = g.z + uz * (g.w / 2 + 3.2) + nz * 3;
         P.plain.box(2.2, 2.6, 2.2, 0xf2f0ea, bx, 1.3, bz, ang).box(2.6, 0.2, 2.6, 0x5a5f63, bx, 2.7, bz, ang);
         P.glass.box(2.25, 0.9, 1.6, GLASS, bx, 1.6, bz, ang);
-        this.solids.push(polySolid(rectPts(bx, bz, ux, uz, 1.2, 1.2)));
+        this.solids.push(polySolid(rectPts(bx, bz, ux, uz, 1.2, 1.2), 2.9));
         const px = g.x + ux * (g.w / 2) + nx * 1.2, pz = g.z + uz * (g.w / 2) + nz * 1.2;
         P.plain.box(0.4, 1.1, 0.4, 0x333333, px, 0.55, pz);
         for (let k = 0; k < 6; k++) P.plain.box(0.14, 0.75, 0.14, k % 2 ? 0xd32f2f : 0xffffff, px - ux * 0.2, 1.4 + k * 0.75, pz - uz * 0.2);   // boom, raised
@@ -950,7 +956,7 @@ export class Estate {
       m.rotation.y = Math.atan2(-(s.z - c[1]), s.x - c[0]);    // faces away from the old Parliament
       m.castShadow = true;
       this.group.add(m);
-      this.solids.push({ kind: 'circle', x: s.x, z: s.z, r: 2.6 });
+      this.solids.push({ kind: 'circle', x: s.x, z: s.z, r: 2.6, top: 5 });
     }
     this.flush(P, this.group, true);
   }
@@ -966,7 +972,7 @@ export class Estate {
     P.dark.cyl(0.08, 0.13, 4.2, IRON, x, 2.1, z, 6).cyl(0.22, 0.28, 0.45, IRON, x, 0.22, z, 8);
     P.dark.cyl(0.24, 0.14, 0.2, IRON, x, 4.95, z, 6);
     P.glass.box(0.34, 0.55, 0.34, 0xfff1c4, x, 4.6, z);
-    this.solids.push({ kind: 'circle', x, z, r: 0.2 });
+    this.solids.push({ kind: 'circle', x, z, r: 0.2, top: 5.2 });
   }
 
   /* ---------------------------------------------------------------- small helpers */
@@ -1035,7 +1041,7 @@ export class Estate {
   private flush(P: Parts, into: THREE.Group, shadow: boolean) {
     this.mats ??= {
       red: triMat({ tex: 'redstone', scale: 0.5, vertexColors: true, roughness: 0.9, boost: 1.7 }),
-      buff: triMat({ tex: 'buffstone', scale: 0.3, vertexColors: true, roughness: 0.92, boost: 2.1 }),
+      buff: triMat({ tex: 'buffstone', scale: 0.3, vertexColors: true, roughness: 0.9, boost: 2.25 }),
       roof: triMat({ tex: 'plaster', scale: 0.12, vertexColors: true, roughness: 0.95, boost: 1.25 }),
       glass: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.12, metalness: 0.7 }),
       // interiors: lit as if by warm lamps (a touch of emissive) + stronger sky light

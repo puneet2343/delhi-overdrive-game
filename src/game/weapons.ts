@@ -6,22 +6,40 @@ import type { Ped } from './people';
 import type { Vehicle } from './vehicles';
 import type { World } from './world';
 
-export type WeaponId = 'pistol' | 'ak' | 'sniper' | 'rpg' | 'grenade';
+export type WeaponId = 'pistol' | 'uzi' | 'shotgun' | 'ak' | 'm416' | 'sniper' | 'minigun' | 'rpg' | 'grenade' | 'sticky';
 interface Def {
   name: string; file: string; len: number; flipX: boolean; dmg: number; rate: number; auto: boolean; mag: number;
   reload: number; spread: number; range: number; zoomFov: number; twoHand: boolean; key: string;
+  /** pellets per shot (shotgun), how hard a hit shoves a person, seconds of barrel spin before it fires (minigun) */
+  pellets?: number; push?: number; spinUp?: number;
 }
 export const WEAPONS: Record<WeaponId, Def> = {
   pistol: { name: 'Pistol', file: 'gun_pistol', len: 0.2, flipX: false, dmg: 34, rate: 0.26, auto: false, mag: 15, reload: 1.2, spread: 0.012, range: 140, zoomFov: 45, twoHand: false, key: '1' },
   ak: { name: 'AK-47', file: 'gun_ak', len: 0.88, flipX: false, dmg: 30, rate: 0.1, auto: true, mag: 30, reload: 2.0, spread: 0.028, range: 260, zoomFov: 42, twoHand: true, key: '2' },
-  sniper: { name: 'Sniper', file: 'gun_sniper', len: 1.22, flipX: false, dmg: 250, rate: 1.1, auto: false, mag: 5, reload: 2.4, spread: 0, range: 700, zoomFov: 11, twoHand: true, key: '3' },
+  // sniper: 10-round magazine, quick follow-up shots, and a hit that throws people / punches through cars
+  sniper: { name: 'Sniper', file: 'gun_sniper', len: 1.22, flipX: false, dmg: 320, rate: 0.38, auto: false, mag: 10, reload: 2.2, spread: 0, range: 800, zoomFov: 11, twoHand: true, key: '3', push: 11 },
   rpg: { name: 'Rocket launcher', file: 'gun_rpg', len: 1.0, flipX: false, dmg: 0, rate: 1.6, auto: false, mag: 1, reload: 1.8, spread: 0.004, range: 300, zoomFov: 45, twoHand: true, key: '4' },
   grenade: { name: 'Grenade', file: '', len: 0.12, flipX: false, dmg: 0, rate: 0.9, auto: false, mag: 3, reload: 1.4, spread: 0, range: 40, zoomFov: 52, twoHand: false, key: '5' },
+  // 5 again = sticky bomb (K sets them off)
+  sticky: { name: 'Sticky bomb', file: 'gun_c4', len: 0.2, flipX: false, dmg: 0, rate: 0.7, auto: false, mag: 5, reload: 1.6, spread: 0, range: 40, zoomFov: 52, twoHand: false, key: '5' },
+  uzi: { name: 'Uzi', file: 'gun_uzi', len: 0.34, flipX: false, dmg: 17, rate: 0.055, auto: true, mag: 32, reload: 1.5, spread: 0.045, range: 90, zoomFov: 46, twoHand: false, key: '6' },
+  shotgun: { name: 'Shotgun', file: 'gun_shotgun', len: 1.0, flipX: false, dmg: 34, rate: 0.8, auto: false, mag: 6, reload: 2.4, spread: 0.055, range: 45, zoomFov: 46, twoHand: true, key: '7', pellets: 9, push: 3.5 },
+  m416: { name: 'M416', file: 'gun_m416', len: 0.84, flipX: false, dmg: 27, rate: 0.075, auto: true, mag: 30, reload: 1.8, spread: 0.016, range: 300, zoomFov: 40, twoHand: true, key: '8' },
+  minigun: { name: 'Minigun', file: 'gun_minigun', len: 1.15, flipX: false, dmg: 24, rate: 0.034, auto: true, mag: 300, reload: 4.0, spread: 0.04, range: 220, zoomFov: 50, twoHand: true, key: '9', spinUp: 0.55, push: 2.5 },
 };
-const ORDER: WeaponId[] = ['pistol', 'ak', 'sniper', 'rpg', 'grenade'];
+/** number-key order (the HUD slot bar) */
+export const ORDER: WeaponId[] = ['pistol', 'ak', 'sniper', 'rpg', 'grenade', 'uzi', 'shotgun', 'm416', 'minigun', 'sticky'];
+/** grouped like a GTA weapon wheel: handguns, shotgun, rifles, sniper, heavy, throwables (wheel + Q / scroll order) */
+export const WHEEL: WeaponId[] = ['pistol', 'uzi', 'shotgun', 'ak', 'm416', 'sniper', 'minigun', 'rpg', 'grenade', 'sticky'];
+const THROWN = (id: WeaponId | null) => id === 'grenade' || id === 'sticky';
 const smooth = (t: number) => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t); };
 const GRENADE_FUSE = 2.8;
 
+const WOOD = 0x5e3a20;
+/** colours for gun models that come plain white (material name -> colour) */
+const PAINT: Partial<Record<WeaponId, Record<string, number>>> = {
+  shotgun: { Material: 0x26272a, 'Material.001': WOOD, 'Material.002': 0x1b1c1e, 'Material.003': 0x121212, 'Material.004': WOOD },
+};
 /** Gun model normalised so the barrel points along +x, centred, `len` metres long. */
 const guns = new Map<WeaponId, THREE.Object3D>();
 export async function loadGuns(base: string) {
@@ -35,10 +53,15 @@ export async function loadGuns(base: string) {
       g.scene.traverse((o) => {
         const m = o as THREE.Mesh;
         if (!m.isMesh || /rocket/i.test(m.name)) return;   // the RPG file has a spare rocket floating above it
-        const geo = m.geometry.clone().applyMatrix4(m.matrixWorld);
+        const geo = m.geometry.clone();
+        // rigged guns (FBX exports: bolt / barrels on bones): their vertices are already laid out in the gun's own
+        // space, while the node and bone scales are tiny / huge. Use the vertices as they are (sized below).
+        if (!(m as THREE.SkinnedMesh).isSkinnedMesh) geo.applyMatrix4(m.matrixWorld);
         for (const k of Object.keys(geo.attributes)) if (!['position', 'normal', 'uv'].includes(k)) geo.deleteAttribute(k);
         const mat = Array.isArray(m.material) ? m.material[0] : m.material;
         (mat as THREE.MeshStandardMaterial).transparent = false;
+        const paint = PAINT[id]?.[mat.name];   // untextured models: our own gunmetal / wood colours
+        if (paint !== undefined) { const sm = mat as THREE.MeshStandardMaterial; sm.color.setHex(paint); sm.metalness = paint === WOOD ? 0 : 0.6; sm.roughness = paint === WOOD ? 0.7 : 0.4; }
         let l = byMat.get(mat); if (!l) byMat.set(mat, l = []); l.push(geo.index ? geo.toNonIndexed() : geo);
       });
       const grp = new THREE.Group();
@@ -62,6 +85,7 @@ export async function loadGuns(base: string) {
 /** Per-gun fix-ups found by looking at them in game: [flip end-to-end, roll]. */
 const FIX: Record<WeaponId, { yaw: number; roll: number }> = {
   pistol: { yaw: 0, roll: 0 }, ak: { yaw: 0, roll: 0 }, sniper: { yaw: 0, roll: 0 }, rpg: { yaw: Math.PI, roll: 0 }, grenade: { yaw: 0, roll: 0 },
+  uzi: { yaw: 0, roll: 0 }, shotgun: { yaw: 0, roll: 0 }, m416: { yaw: 0, roll: 0 }, minigun: { yaw: Math.PI, roll: 0 }, sticky: { yaw: 0, roll: 0 },
 };
 
 /** A gun for an NPC (barrel along +x, centred). */
@@ -75,7 +99,7 @@ export function npcGun(id: 'pistol' | 'ak'): THREE.Object3D {
 
 export interface Ctx {
   world: World; effects: Effects; peds: Ped[]; vehicles: Vehicle[];
-  sound: { shot(kind: WeaponId): void; boom(dist: number): void; click(): void; pop(): void; magOut(): void; magIn(): void; tink(k?: number): void };
+  sound: { shot(kind: WeaponId): void; spin(on: number): void; boom(dist: number): void; click(): void; pop(): void; magOut(): void; magIn(): void; tink(k?: number): void };
   onKill(kind: 'ped' | 'cop' | 'vehicle', x: number, z: number): void;
   onShot(x: number, z: number): void;
   hurtPlayer(dmg: number, fromX: number, fromZ: number): void;
@@ -86,6 +110,8 @@ export interface Ctx {
 
 interface Rocket { mesh: THREE.Object3D; x: number; y: number; z: number; vx: number; vy: number; vz: number; t: number }
 interface Body { mesh: THREE.Object3D; x: number; y: number; z: number; vx: number; vy: number; vz: number; t: number; spin: number }
+/** A sticky bomb: flies like a grenade, sticks to the first car / wall / ground it touches, goes off on K */
+interface Sticky extends Body { stuck: boolean; car: Vehicle | null; lx: number; ly: number; lz: number; dh: number }
 
 /** Hand grenade model: ribbed olive body, lever and pin ring. */
 function grenadeModel(): THREE.Object3D {
@@ -103,7 +129,11 @@ function grenadeModel(): THREE.Object3D {
 
 export class Arsenal {
   current: WeaponId | null = null;
-  ammo: Record<WeaponId, number> = { pistol: 15, ak: 30, sniper: 5, rpg: 1, grenade: 3 };
+  ammo = Object.fromEntries(ORDER.map((id) => [id, WEAPONS[id].mag])) as Record<WeaponId, number>;
+  /** minigun barrels: 0 still .. 1 at full speed (fires only near full speed) */
+  spin = 0;
+  /** sniper scope field of view, mouse wheel / + - zoom it (degrees) */
+  scopeFov = 11;
   private cool = 0;
   reloadT = 0;
   gun = new THREE.Group();
@@ -138,11 +168,14 @@ export class Arsenal {
   private magGeo: Record<WeaponId, THREE.BufferGeometry> = {
     pistol: new THREE.BoxGeometry(0.025, 0.1, 0.02), ak: new THREE.BoxGeometry(0.06, 0.2, 0.03).translate(0, -0.08, 0),
     sniper: new THREE.BoxGeometry(0.06, 0.08, 0.03), rpg: new THREE.CylinderGeometry(0.05, 0.05, 0.7, 8).rotateZ(Math.PI / 2),
-    grenade: new THREE.SphereGeometry(0.035, 8, 6),
+    grenade: new THREE.SphereGeometry(0.035, 8, 6), sticky: new THREE.BoxGeometry(0.12, 0.05, 0.08),
+    uzi: new THREE.BoxGeometry(0.025, 0.16, 0.02), shotgun: new THREE.CylinderGeometry(0.011, 0.011, 0.07, 8),
+    m416: new THREE.BoxGeometry(0.06, 0.18, 0.03).translate(0, -0.07, 0), minigun: new THREE.BoxGeometry(0.2, 0.16, 0.14),
   };
   private handItem = new THREE.Mesh(this.magGeo.ak, this.magMat);
   private dropped: Body[] = [];
   private nades: Body[] = [];
+  private stickies: Sticky[] = [];
   private arc = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.75, depthTest: false }));
   private ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.75, 24), new THREE.MeshBasicMaterial({ color: 0xff5040, transparent: true, opacity: 0.6, depthWrite: false }));
   private throwT = 9;
@@ -159,9 +192,9 @@ export class Arsenal {
     for (const [k, m] of this.gunModels) m.visible = k === id;
   }
   cycle(dir: number) {
-    const i = this.current ? ORDER.indexOf(this.current) : -1;
-    const n = (i + dir + ORDER.length + 1) % (ORDER.length + 1);
-    this.select(n === ORDER.length ? null : ORDER[n]);
+    const i = this.current ? WHEEL.indexOf(this.current) : -1;
+    const n = (i + dir + WHEEL.length + 1) % (WHEEL.length + 1);
+    this.select(n === WHEEL.length ? null : WHEEL[n]);
   }
   reload() {
     const d = this.def;
@@ -176,10 +209,10 @@ export class Arsenal {
     if (!this.current) return;
     this.gun.position.copy(center);
     // magazine change: the gun rolls over to show the mag well, then comes back
-    const f = this.reloadFrac, tilt = f >= 0 && this.current !== 'grenade' ? Math.sin(Math.PI * smooth(f)) * (this.current === 'rpg' ? 0.15 : 0.55) : 0;
+    const f = this.reloadFrac, tilt = f >= 0 && !THROWN(this.current) ? Math.sin(Math.PI * smooth(f)) * (this.current === 'rpg' || this.current === 'minigun' ? 0.15 : 0.55) : 0;
     this.gun.rotation.set(tilt, -yaw, -pitch + this.recoil - tilt * 0.3, 'YZX');
     // the grenade leaves the hand when thrown; a new one comes out of the pocket
-    if (this.current === 'grenade') this.gunModels.get('grenade')!.visible = this.throwT > 0.45 && this.ammo.grenade > 0 && this.reloadT <= 0;
+    if (THROWN(this.current)) this.gunModels.get(this.current!)!.visible = this.throwT > 0.45 && this.ammo[this.current!] > 0 && this.reloadT <= 0;
   }
 
   /** Where the gun and both hands go, and how the hands are turned.
@@ -194,7 +227,7 @@ export class Arsenal {
     const V = () => new THREE.Vector3();
     let rPalm: THREE.Vector3, lPalm: THREE.Vector3, rDir: THREE.Vector3, lDir: THREE.Vector3;
     const WUP = new THREE.Vector3(0, 1, 0);
-    if (id === 'grenade') {
+    if (THROWN(id)) {
       // ready: grenade at the chest; aiming: arm cocked back beside the head; just thrown: arm follows through
       const chest = V().addVectors(shR, shL).multiplyScalar(0.5);
       const ready = V().copy(chest).addScaledVector(d, 0.3).addScaledVector(WUP, -0.12).addScaledVector(right, 0.08);
@@ -208,7 +241,7 @@ export class Arsenal {
       lPalm = right.clone(); lDir = V().copy(d).addScaledVector(WUP, 0.3).normalize();
       return { center, rh, lh, rPalm, lPalm, rDir, lDir };
     }
-    if (id === 'pistol') {
+    if (id === 'pistol' || id === 'uzi') {
       const chest = V().addVectors(shR, shL).multiplyScalar(0.5);
       const grip = chest.addScaledVector(d, 0.48 - kick).addScaledVector(up, -0.02).addScaledVector(right, 0.03);
       center.copy(grip).addScaledVector(d, 0.03).addScaledVector(up, 0.045);
@@ -224,9 +257,11 @@ export class Arsenal {
       lPalm = V().copy(right).addScaledVector(up, 0.4).normalize(); lDir = V().copy(d).addScaledVector(up, -0.5).normalize();
     } else {
       // butt in the shoulder pocket (a little in from the shoulder joint), sights up near the eye line
-      const pocket = V().copy(shR).addScaledVector(right, -0.07).addScaledVector(up, -0.03).addScaledVector(d, 0.02 - kick);
-      center.copy(pocket).addScaledVector(d, L * 0.5).addScaledVector(up, -0.035);
-      const gripAt = id === 'sniper' ? 0.36 : 0.28, foreAt = id === 'sniper' ? 0.58 : 0.5;
+      // (minigun: carried low at the hip, not shouldered)
+      const hip = id === 'minigun';
+      const pocket = V().copy(shR).addScaledVector(right, hip ? 0.02 : -0.07).addScaledVector(up, hip ? -0.42 : -0.03).addScaledVector(d, (hip ? 0.12 : 0.02) - kick);
+      center.copy(pocket).addScaledVector(d, L * (hip ? 0.38 : 0.5)).addScaledVector(up, hip ? 0.02 : -0.035);
+      const gripAt = id === 'sniper' ? 0.36 : hip ? 0.1 : 0.28, foreAt = id === 'sniper' ? 0.58 : hip ? 0.42 : id === 'shotgun' ? 0.56 : 0.5;
       rh.copy(pocket).addScaledVector(d, gripAt - 0.05).addScaledVector(up, -0.08).addScaledVector(right, 0.01);
       lh.copy(pocket).addScaledVector(d, foreAt - 0.07).addScaledVector(up, -0.025).addScaledVector(right, -0.04);
       rPalm = right.clone().negate(); rDir = V().copy(d).addScaledVector(up, -0.7).normalize();
@@ -236,7 +271,7 @@ export class Arsenal {
     const f = this.reloadFrac;
     this.handItem.visible = false;
     if (f >= 0) {
-      const well = V().copy(center).addScaledVector(up, id === 'rpg' ? 0.05 : -0.1).addScaledVector(d, id === 'pistol' ? -0.04 : id === 'rpg' ? L * 0.45 : L * 0.05);
+      const well = V().copy(center).addScaledVector(up, id === 'rpg' ? 0.05 : -0.1).addScaledVector(d, id === 'pistol' || id === 'uzi' ? -0.04 : id === 'rpg' ? L * 0.45 : L * 0.05);
       const belt = V().copy(shL).addScaledVector(WUP, -0.55).addScaledVector(d, 0.12).addScaledVector(right, 0.05);
       const home = lh.clone();
       if (f < 0.2) lh.copy(home).lerp(well, smooth(f / 0.2));
@@ -261,37 +296,47 @@ export class Arsenal {
   /** Per frame. `ray` = camera ray through the crosshair. */
   update(dt: number, fireHeld: boolean, firePressed: boolean, aiming: boolean, ray: THREE.Ray) {
     this.cool -= dt;
-    this.recoil = Math.max(0, this.recoil - dt * 3);
+    this.recoil = Math.max(0, this.recoil - dt * (this.current === 'sniper' ? 6 : 3));   // the sniper settles fast
     this.updateRockets(dt);
     this.updateBodies(dt);
+    this.updateStickies(dt);
     this.throwT += dt;
     const id = this.current;
     this.arc.visible = this.ring.visible = false;
+    // minigun barrels wind up while the trigger is held, run down when let go
+    const spinning = id === 'minigun' && fireHeld && this.reloadT <= 0;
+    this.spin = Math.max(0, Math.min(1, this.spin + (spinning ? dt / WEAPONS.minigun.spinUp! : -dt / 0.9)));
+    this.ctx.sound.spin(id === 'minigun' ? this.spin : 0);
     if (!id) return;
     const d = WEAPONS[id];
     if (this.reloadT > 0) {   // unlimited spare magazines: only the time to change one
       this.reloadT -= dt;
       const f = this.reloadFrac;
-      if (this.reloadStage === 0 && f > 0.18) { this.reloadStage = 1; if (id !== 'rpg' && id !== 'grenade') { this.dropMag(id); this.ctx.sound.magOut(); } }
+      if (this.reloadStage === 0 && f > 0.18) { this.reloadStage = 1; if (id !== 'rpg' && !THROWN(id) && id !== 'shotgun') { this.dropMag(id); this.ctx.sound.magOut(); } }
       if (this.reloadStage === 1 && f > 0.78) { this.reloadStage = 2; this.ctx.sound.magIn(); }
       if (this.reloadT <= 0) { this.ammo[id] = d.mag; this.reloadT = 0; }
       return;
     }
-    if (id === 'grenade' && aiming) this.previewArc(ray);
+    if (THROWN(id) && aiming) this.previewArc(ray);
     const want = d.auto ? fireHeld : firePressed;
     if (!want || this.cool > 0) return;
+    if (id === 'minigun' && this.spin < 0.95) return;
     if (this.ammo[id] <= 0) { this.ctx.sound.click(); this.cool = 0.3; this.reload(); return; }
     this.cool = d.rate;
     this.ammo[id]--;
     this.shots++;
-    if (id === 'grenade') { this.throwNade(ray); if (this.ammo[id] <= 0) this.reload(); return; }
-    this.recoil = id === 'pistol' ? 0.12 : id === 'ak' ? 0.06 : 0.25;
+    if (THROWN(id)) { this.throwNade(ray, id === 'sticky'); if (this.ammo[id] <= 0) this.reload(); return; }
+    this.recoil = { pistol: 0.12, uzi: 0.05, shotgun: 0.3, ak: 0.06, m416: 0.045, sniper: 0.12, minigun: 0.02, rpg: 0.25, grenade: 0, sticky: 0 }[id];
     this.gun.updateMatrixWorld(true);
     const mz = this.muzzle(new THREE.Vector3());
-    const dir = ray.direction.clone();
-    const sp = d.spread * (aiming ? 0.35 : 0.9);
-    dir.x += (Math.random() - 0.5) * sp * 2; dir.y += (Math.random() - 0.5) * sp * 2; dir.z += (Math.random() - 0.5) * sp * 2;
-    dir.normalize();
+    // the shotgun's spread stays wide even when aimed (it is a cone of pellets)
+    const sp = d.spread * (id === 'shotgun' ? 1 : aiming ? 0.35 : 0.9);
+    const aimDir = () => {
+      const v = ray.direction.clone();
+      v.x += (Math.random() - 0.5) * sp * 2; v.y += (Math.random() - 0.5) * sp * 2; v.z += (Math.random() - 0.5) * sp * 2;
+      return v.normalize();
+    };
+    const dir = aimDir();
     this.ctx.sound.shot(id);
     this.ctx.onShot(this.ctx.player.x, this.ctx.player.z);
     if (id === 'rpg') {
@@ -306,23 +351,36 @@ export class Arsenal {
       this.ammo[id] = 0; this.reload();
       return;
     }
-    this.ctx.effects.muzzle(mz.x, mz.y, mz.z, dir.x, dir.y, dir.z, id === 'sniper');
+    this.ctx.effects.muzzle(mz.x, mz.y, mz.z, dir.x, dir.y, dir.z, id === 'sniper' || id === 'shotgun');
+    const n = d.pellets ?? 1;
+    for (let i = 0; i < n; i++) this.bullet(id, mz, ray.origin, i ? aimDir() : dir, i === 0 || i % 3 === 0);
+  }
+
+  /** One bullet / pellet from the crosshair ray: people, vehicles (paint, glass, tyres, driver), walls. */
+  private bullet(id: WeaponId, mz: THREE.Vector3, origin: THREE.Vector3, dir: THREE.Vector3, tracer: boolean) {
+    const d = WEAPONS[id], ray = { origin };
     const hit = this.trace(ray.origin, dir, d.range, true);
     const hp = ray.origin.clone().addScaledVector(dir, hit.dist);
-    this.ctx.effects.tracer(mz.x, mz.y, mz.z, hp.x, hp.y, hp.z);
+    if (tracer) this.ctx.effects.tracer(mz.x, mz.y, mz.z, hp.x, hp.y, hp.z);
     const fx = this.ctx.effects;
     const hx = dir.x, hz = dir.z, hl = Math.hypot(hx, hz) || 1;
+    // shotgun pellets lose punch with distance (deadly close up, weak across the road)
+    const fall = id === 'shotgun' ? Math.max(0.25, 1 - hit.dist / d.range) : 1;
     if (hit.ped) {
       const p = hit.ped;
-      fx.blood(hp.x, hp.y, hp.z, hx / hl, hz / hl, id === 'sniper' ? 2 : 1);
+      fx.blood(hp.x, hp.y, hp.z, hx / hl, hz / hl, id === 'sniper' ? 3 : id === 'shotgun' ? 0.6 : 1);
       const head = hp.y - p.y > 1.45;
-      if (p.damage(head ? d.dmg * 3 : d.dmg, hx / hl, hz / hl, id === 'sniper' ? 4 : 1.5)) {
+      if (p.damage((head ? d.dmg * 3 : d.dmg) * fall, hx / hl, hz / hl, (d.push ?? 1.5) * fall)) {
         fx.pool(p.x + hx / hl * 0.6, p.z + hz / hl * 0.6, p.y);
         this.ctx.onKill(p.cop ? 'cop' : 'ped', p.x, p.z);
       }
     } else if (hit.veh) {
       fx.impact(hp.x, hp.y, hp.z, false);
-      this.damageVehicle(hit.veh, d.dmg * (id === 'sniper' ? 0.6 : 1));
+      if (id === 'sniper') {   // a heavy round: sparks, the car rocks with the hit, glass goes
+        fx.impact(hp.x, hp.y, hp.z, true);
+        if (!hit.veh.ai || hit.veh.driver !== 'ai') hit.veh.launch(hx / hl * 0.8, 0.25, hz / hl * 0.8, 0.15);
+      }
+      this.damageVehicle(hit.veh, d.dmg * fall * (id === 'sniper' ? 1.4 : 1));
       // low shot near a corner: the tyre bursts
       if (hp.y - hit.veh.y < 0.75 && hit.veh.puncture(hp.x, hp.z)) { this.ctx.sound.pop(); fx.impact(hp.x, hp.y, hp.z, true); }
       // bullet holes in the paint, cracked then smashed windows
@@ -330,12 +388,63 @@ export class Arsenal {
       if (bh === 'glass' || bh === 'smash') { fx.glass(hp.x, hp.y, hp.z, bh === 'smash' ? 2 : 0.6); this.ctx.sound.tink(bh === 'smash' ? 1 : 0.6); }
       // ...and on through the window or the door into whoever is driving
       const occ = hit.veh.occupantHit(ray.origin, dir);
-      const pen = bh === 'body' ? (id === 'sniper' ? 1 : id === 'ak' ? 0.75 : 0.45) : 1;   // glass / open side: always
+      const pen = bh === 'body' ? (id === 'sniper' || id === 'minigun' ? 1 : id === 'ak' || id === 'm416' ? 0.75 : 0.45) : 1;   // glass / open side: always
       if (occ && occ.t < hit.dist + 3.2 && Math.random() < pen) {
         const op = ray.origin.clone().addScaledVector(dir, occ.t);
-        this.ctx.hitOccupant(hit.veh, d.dmg, occ.head, op.x, op.y, op.z, hx / hl, hz / hl);
+        this.ctx.hitOccupant(hit.veh, d.dmg * fall, occ.head, op.x, op.y, op.z, hx / hl, hz / hl);
       }
-    } else if (hit.dist < d.range) fx.impact(hp.x, hp.y, hp.z);
+    } else if (hit.dist < d.range) {
+      fx.impact(hp.x, hp.y, hp.z);
+      if (id === 'sniper') fx.impact(hp.x, hp.y, hp.z, true);   // a big puff of dust where it lands
+    }
+  }
+
+  /** K: every sticky bomb out there goes off (one stuck to a car wrecks it). */
+  detonate() {
+    if (!this.stickies.length) return false;
+    for (const b of this.stickies) {
+      this.scene.remove(b.mesh);
+      if (b.car && !b.car.wrecked && !b.car.dead) this.blowUp(b.car);
+      else this.explode(b.x, b.y, b.z, 1.05);
+    }
+    this.stickies = [];
+    return true;
+  }
+  get stickyCount() { return this.stickies.length; }
+
+  private updateStickies(dt: number) {
+    for (const b of this.stickies) {
+      b.t += dt;
+      if (b.car) {
+        if (b.car.dead || b.car.wrecked) { b.car = null; b.stuck = false; b.vx = b.vz = 0; b.vy = 0; }
+        else {   // rides along on the car (its spot in the car's own frame)
+          const v = b.car, c = Math.cos(v.h), s = Math.sin(v.h);
+          b.x = v.x + c * b.lx - s * b.lz; b.z = v.z + s * b.lx + c * b.lz; b.y = v.y + b.ly;
+          b.mesh.position.set(b.x, b.y, b.z); b.mesh.rotation.y = -(v.h + b.dh);
+          continue;
+        }
+      }
+      if (b.stuck) continue;
+      // in flight: the first car it touches catches it
+      for (const v of this.ctx.vehicles) {
+        if (v.dead || v.wrecked || v === this.ctx.player.vehicle || Math.abs(v.x - b.x) > 5 || Math.abs(v.z - b.z) > 5) continue;
+        const c = Math.cos(v.h), s = Math.sin(v.h), dx = b.x - v.x, dz = b.z - v.z;
+        const lx = dx * c + dz * s, lz = -dx * s + dz * c, top = v.y + ((v.group.children[0]?.userData.height as number | undefined) ?? 1.5);
+        if (Math.abs(lx) < v.halfL + 0.1 && Math.abs(lz) < v.halfW + 0.1 && b.y < top + 0.1 && b.y > v.y) {
+          b.car = v; b.stuck = true; b.lx = lx; b.lz = lz; b.ly = Math.min(b.y - v.y, top - v.y); b.dh = 0;
+          this.ctx.sound.tink(0.5);
+          break;
+        }
+      }
+      if (b.car) continue;
+      const before = Math.hypot(b.vx, b.vy, b.vz);
+      for (let k = 0; k < 3; k++) {
+        const hit = this.stepBody(b, dt / 3, false);
+        if (hit > 0.5 || (b.vy === 0 && before > 0)) { b.stuck = true; b.vx = b.vy = b.vz = 0; this.ctx.sound.tink(0.4); break; }
+      }
+      b.mesh.position.set(b.x, b.y, b.z);
+      if (!b.stuck) b.mesh.rotation.z -= b.spin * dt;
+    }
   }
 
   /** Blow a vehicle up now (the crash limit was passed). */
@@ -423,12 +532,16 @@ export class Arsenal {
     return hit;
   }
 
-  private throwNade(ray: THREE.Ray) {
+  private throwNade(ray: THREE.Ray, sticky = false) {
     const p = this.handPos(), v = this.throwVel(ray);
-    const mesh = grenadeModel();
+    const g = guns.get('sticky');
+    const mesh = sticky ? (g ? g.clone(true) : new THREE.Mesh(this.magGeo.sticky, this.magMat)) : grenadeModel();
     mesh.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
     this.scene.add(mesh);
-    this.nades.push({ mesh, x: p.x, y: p.y, z: p.z, vx: v.x, vy: v.y, vz: v.z, t: 0, spin: 9 });
+    if (sticky) {
+      this.stickies.push({ mesh, x: p.x, y: p.y, z: p.z, vx: v.x, vy: v.y, vz: v.z, t: 0, spin: 7, stuck: false, car: null, lx: 0, ly: 0, lz: 0, dh: 0 });
+      if (this.stickies.length > 8) { const o = this.stickies.shift()!; this.scene.remove(o.mesh); }
+    } else this.nades.push({ mesh, x: p.x, y: p.y, z: p.z, vx: v.x, vy: v.y, vz: v.z, t: 0, spin: 9 });
     this.throwT = 0;
   }
 
@@ -489,7 +602,9 @@ export class Arsenal {
       const hit = this.trace(o, dv, len, true);
       if (hit.dist < len || ny <= 0.05 || r.t > 6) {
         const p = o.addScaledVector(dv, Math.min(hit.dist, len));
-        this.explode(p.x, Math.max(0, p.y), p.z, 1.2);
+        // a rocket straight into a vehicle destroys it (it blows up where it is hit)
+        if (hit.veh && hit.dist < len && !hit.veh.wrecked) this.blowUp(hit.veh);
+        else this.explode(p.x, Math.max(0, p.y), p.z, 1.2);
         r.t = -1;
       } else {
         r.x = nx; r.y = ny; r.z = nz;
@@ -530,6 +645,8 @@ export class Arsenal {
         if (d < R * 0.8) { v.smashGlass(); c.effects.glass(v.x, v.y + 1.2, v.z, 1.5); }
         v.dent(x, v.y + 0.7, z, 0.18 * (1 - d / R));
         v.launch(dx * Math.min(9, 6 * k), Math.min(10, 3 + 5 * k), dz * Math.min(9, 6 * k), Math.min(5, 3 * k));   // car ~3-4 m, bike ~5 m, bus ~1.5 m
+        // right next to a rocket / grenade blast: the fuel catches, it burns briefly and goes up too
+        if (d < R * 0.4 && size >= 0.95 && v.burnT < 0) v.burnT = 4.4;
       }
     }
     const dp = Math.hypot(pl.x - x, pl.z - z);

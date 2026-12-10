@@ -252,11 +252,12 @@ export class Police {
     const was = this.stars;
     this.stars = Math.min(5, this.stars + n);
     this.evadeT = 0;
-    if (was === 0 && this.stars > 0) {
-      const base = this.playTime < 240 ? 45 : 28;   // first minutes: let people enjoy the city
-      this.respondT = base / Math.sqrt(this.stars);
-      this.huntT = 0;
-    } else this.respondT = Math.min(this.respondT, 12 / this.stars);
+    // response time: 45 s for 1 star early in the game (28 s later), shorter for more stars (5 stars ~ 1/3 of it);
+    // a jump in stars while the call is going through only shortens the wait to that level's time, never to ~0
+    const base = this.playTime < 240 ? 45 : 28;   // first minutes: let people enjoy the city
+    const wait = base / Math.pow(this.stars, 0.7);
+    if (was === 0 && this.stars > 0) { this.respondT = wait; this.huntT = 0; }
+    else if (this.respondT > 0) this.respondT = Math.min(this.respondT, wait);
   }
 
   clear() {

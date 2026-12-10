@@ -6,6 +6,7 @@ export class Sound {
   private engOsc!: OscillatorNode; private engGain!: GainNode; private engFilter!: BiquadFilterNode;
   private sirenOsc!: OscillatorNode; private sirenGain!: GainNode;
   private hornA!: OscillatorNode; private hornB!: OscillatorNode; private hornGain!: GainNode;
+  private spinOsc: OscillatorNode | null = null; private spinGain: GainNode | null = null;
 
   start() {
     if (this.ctx) { this.ctx.resume(); return; }
@@ -94,10 +95,13 @@ export class Sound {
 
   /** Gunshot: sharp crack + low thump, per weapon. */
   /** A gunshot. pan -1 left .. 1 right, dist in metres, behind = from behind the camera (duller, so you can tell). */
-  shot(kind: 'pistol' | 'ak' | 'sniper' | 'rpg', pan = 0, dist = 0, behind = false) {
+  shot(kind: string, pan = 0, dist = 0, behind = false) {
     if (!this.ctx || this.muted) return;
     const ctx = this.ctx, now = ctx.currentTime;
-    const P = { pistol: [0.18, 2600, 0.45, 150], ak: [0.16, 2000, 0.5, 120], sniper: [0.5, 1500, 0.75, 80], rpg: [0.7, 700, 0.6, 60] }[kind];
+    // [noise length s, crack filter Hz, crack gain, thump Hz]
+    const T: Record<string, number[]> = { pistol: [0.18, 2600, 0.45, 150], ak: [0.16, 2000, 0.5, 120], sniper: [0.6, 1400, 0.85, 70], rpg: [0.7, 700, 0.6, 60],
+      uzi: [0.09, 3000, 0.36, 180], m416: [0.13, 2300, 0.46, 135], shotgun: [0.5, 1100, 0.85, 62], minigun: [0.06, 2600, 0.3, 150] };
+    const P = T[kind] ?? T.pistol;
     const fall = Math.max(0.16, 1 - dist / 110), dull = (1 - Math.min(0.65, dist / 160)) * (behind ? 0.55 : 1);
     const out = ctx.createStereoPanner(); out.pan.value = Math.max(-1, Math.min(1, pan)); out.connect(this.master);
     const n = this.noise(P[0] + Math.min(0.25, dist / 400), 4);   // far shots ring out a little longer (echo off buildings)
@@ -109,6 +113,21 @@ export class Sound {
     og.gain.setValueAtTime(0.5 * fall, now); og.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     o.connect(og).connect(out); o.start(now); o.stop(now + 0.2);
   }
+  /** Minigun barrels: a rising electric whine while they spin (0 = off). */
+  spin(on: number) {
+    if (!this.ctx) return;
+    const ctx = this.ctx, now = ctx.currentTime;
+    if (!this.spinOsc) {
+      if (on <= 0) return;
+      this.spinOsc = ctx.createOscillator(); this.spinOsc.type = 'sawtooth';
+      const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 900; f.Q.value = 1.4;
+      this.spinGain = ctx.createGain(); this.spinGain.gain.value = 0;
+      this.spinOsc.connect(f).connect(this.spinGain).connect(this.master); this.spinOsc.start();
+    }
+    this.spinOsc.frequency.setTargetAtTime(60 + on * 260, now, 0.05);
+    this.spinGain!.gain.setTargetAtTime(this.muted ? 0 : on * 0.07, now, 0.05);
+  }
+
   /** A bullet passing close by: a short crack-whizz from the side it passed. */
   whiz(pan = 0) {
     if (!this.ctx || this.muted) return;

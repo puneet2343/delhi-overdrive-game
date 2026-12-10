@@ -77,8 +77,13 @@ class Particles {
     this.mat = new THREE.ShaderMaterial({
       uniforms: { scale: { value: 500 }, map: { value: map } },
       defines: map ? { USE_SPRITE: '' } : {},
+      // textured smoke fades out as the camera gets into it (a puff right at the lens is a flat dark smear, not smoke)
       vertexShader: `attribute float size; attribute float rot; attribute vec4 rgba; varying vec4 vC; varying float vR; uniform float scale;
-        void main(){ vC = rgba; vR = rot; vec4 mv = modelViewMatrix * vec4(position,1.0); gl_PointSize = size * scale / max(0.1, -mv.z); gl_Position = projectionMatrix * mv; }`,
+        void main(){ vC = rgba; vR = rot; vec4 mv = modelViewMatrix * vec4(position,1.0);
+        #ifdef USE_SPRITE
+          vC.a *= clamp((-mv.z - 0.6 - size * 0.35) / (1.2 + size * 0.6), 0.0, 1.0);
+        #endif
+          gl_PointSize = size * scale / max(0.1, -mv.z); gl_Position = projectionMatrix * mv; }`,
       fragmentShader: `varying vec4 vC; varying float vR; uniform sampler2D map;
         void main(){
           vec2 p = gl_PointCoord - 0.5;

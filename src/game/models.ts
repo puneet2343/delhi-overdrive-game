@@ -51,7 +51,7 @@ const VARIANTS: Record<VType, Variant[]> = {
   bike: [{ file: 'scooter', length: 1.8 }],
 };
 /** Types whose models are loaded at start (the rest are not used on this map). */
-const LOAD: VType[] = ['car', 'police', 'sport', 'heli'];
+const LOAD: VType[] = ['car', 'police', 'sport', 'heli', 'bike'];
 
 export const FLIPS: Record<string, boolean> = {};   // tuned after looking at screenshots
 const templates = new Map<VType, THREE.Group[]>();

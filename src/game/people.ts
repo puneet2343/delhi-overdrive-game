@@ -42,7 +42,10 @@ export const ROLES: Record<RoleId, RoleDef> = {
   business: { label: 'Rich businessman', w: 5, speed: [1.2, 1.4], pause: 0.8, brave: 1, armed: 0.7, hp: 140 },
   goon: { label: 'Local goon', w: 4, speed: [1.0, 1.25], pause: 2.5, brave: 1, armed: 0.85, hp: 150 },
 };
-const NAMES = ['Aarav', 'Rohan', 'Kabir', 'Ishaan', 'Vikram', 'Arjun', 'Rahul', 'Sameer', 'Aditya', 'Karan', 'Manish', 'Deepak', 'Harpreet', 'Gurpreet', 'Imran', 'Faizan', 'Ananya', 'Priya', 'Neha', 'Pooja', 'Simran', 'Kavya', 'Meera', 'Riya', 'Sana', 'Ayesha', 'Divya', 'Nisha', 'Raj', 'Sunil', 'Ramesh', 'Mohan', 'Lakshmi', 'Sunita', 'Tenzin', 'Joseph'];
+const MALE_NAMES = ['Aarav', 'Rohan', 'Kabir', 'Ishaan', 'Vikram', 'Arjun', 'Rahul', 'Sameer', 'Aditya', 'Karan', 'Manish', 'Deepak', 'Harpreet', 'Gurpreet', 'Imran', 'Faizan', 'Raj', 'Sunil', 'Ramesh', 'Mohan', 'Tenzin', 'Joseph', 'Vivek', 'Amit', 'Sanjay', 'Abdul'];
+const FEMALE_NAMES = ['Ananya', 'Priya', 'Neha', 'Pooja', 'Simran', 'Kavya', 'Meera', 'Riya', 'Sana', 'Ayesha', 'Divya', 'Nisha', 'Lakshmi', 'Sunita', 'Jaspreet', 'Fatima', 'Anjali', 'Rekha'];
+/** person models that are women (RenderPeople scans); everything else is a man */
+const FEMALE_MODELS = new Set(['rp_carla', 'rp_claudia', 'rp_sophia']);
 function pickRole(): RoleId {
   const all = Object.entries(ROLES) as [RoleId, RoleDef][];
   let r = Math.random() * all.reduce((a, [, d]) => a + d.w, 0);
@@ -303,7 +306,9 @@ export class Ped {
   assignRole(role: RoleId = pickRole()) {
     const d = ROLES[role];
     this.role = role;
-    this.name = NAMES[Math.floor(Math.random() * NAMES.length)];
+    // a name that fits the person you see (no 'Pooja' on a man)
+    const list = FEMALE_MODELS.has(this.human.real?.name ?? '') ? FEMALE_NAMES : MALE_NAMES;
+    this.name = list[Math.floor(Math.random() * list.length)];
     this.speed = d.speed[0] + Math.random() * (d.speed[1] - d.speed[0]);
     this.brave = Math.random() < d.brave;
     this.armed = Math.random() < d.armed;
@@ -413,7 +418,9 @@ export class Ped {
     if (this.down > 0) return false;
     const sp = Math.hypot(vx, vz);
     this.down = 0.0001;
-    this.vx = vx * 0.75; this.vz = vz * 0.75; this.vy = 1.5 + sp * 0.28;
+    // thrown ahead of the car (never slower than it, or the car drives through the body) and a little to one side
+    const sx = -vz / (sp || 1), sz = vx / (sp || 1), side = (Math.random() < 0.5 ? -1 : 1) * Math.min(3, sp * 0.18);
+    this.vx = vx * 1.04 + sx * side; this.vz = vz * 1.04 + sz * side; this.vy = 1.5 + sp * 0.22;
     if (sp > 9) { this.killed = true; this.hp = 0; }
     this.spinRate = sp > 6 ? sp * (0.9 + Math.random() * 0.5) : 0;   // fast hits send people tumbling
     this.tumble = 0;

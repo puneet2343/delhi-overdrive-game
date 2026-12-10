@@ -4,7 +4,7 @@ import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { loadVehicleModels, loadHumanModels, forceVariant, vehicleSamples, humanNames, humanModel, findArms, armIK, ArmRig, resetRig, orientHand, curlFingers, aimTorso } from './models';
 import { Effects } from './fx';
 import { SkidMarks } from './skids';
-import { Arsenal, loadGuns, npcGun, WEAPONS, WeaponId } from './weapons';
+import { Arsenal, loadGuns, npcGun, WEAPONS, WeaponId, ORDER, WHEEL } from './weapons';
 import { StreetProps } from './props';
 import { loadTree, NearTrees } from './trees';
 import { buildPlaceBoard, GiantFlag } from './signs';
@@ -13,6 +13,7 @@ import type { EstateData } from './parliament';
 import { axisPoint, AXIS_ANGLE } from './landmarks';
 import { Vehicle, VType, vehicleFxSamples, dentWork } from './vehicles';
 import { Duties } from './duty';
+import { Parachute } from './parachute';
 import { Human, Ped } from './people';
 import { Traffic, Police } from './traffic';
 import { Input } from './input';
@@ -27,6 +28,21 @@ interface Player { human: Human; x: number; z: number; y: number; h: number; veh
 const $ = (id: string) => document.getElementById(id);
 
 /** Afternoon look (Delhi, ~2:30 pm): high white sun, clear blue sky with a little haze at the horizon. */
+/** Over-the-shoulder camera while aiming, per weapon: distance, distance when zoomed, pivot height, shoulder offset,
+ *  pitch. Handguns sit close; rifles a little further back; the minigun / RPG / throws wide so the big gun and the
+ *  arc stay in view and nothing covers the crosshair. */
+const AIM_CAM: Record<string, { dist: number; zoom: number; h: number; side: number; pitch: number }> = {
+  pistol: { dist: 2.6, zoom: 2.2, h: 1.66, side: 0.74, pitch: 0.05 },
+  uzi: { dist: 2.6, zoom: 2.2, h: 1.66, side: 0.76, pitch: 0.05 },
+  shotgun: { dist: 2.85, zoom: 2.35, h: 1.68, side: 0.84, pitch: 0.05 },
+  ak: { dist: 2.9, zoom: 2.4, h: 1.68, side: 0.86, pitch: 0.05 },
+  m416: { dist: 2.9, zoom: 2.4, h: 1.68, side: 0.86, pitch: 0.05 },
+  sniper: { dist: 2.9, zoom: 2.4, h: 1.68, side: 0.86, pitch: 0.05 },
+  minigun: { dist: 3.7, zoom: 3.2, h: 1.8, side: 1.0, pitch: 0.08 },
+  rpg: { dist: 3.4, zoom: 2.9, h: 1.76, side: 1.02, pitch: 0.06 },
+  grenade: { dist: 3.5, zoom: 3.1, h: 1.9, side: 0.82, pitch: 0.15 },
+  sticky: { dist: 3.5, zoom: 3.1, h: 1.9, side: 0.82, pitch: 0.15 },
+};
 const DAYLIGHT = { fog: 0xcdd9e6, hemiSky: 0xbcd3f2, hemiGround: 0x76705e, hemi: 0.5, env: 0.85, bg: 1.0, sun: 0xfff3e0, sunI: 3.1 };
 
 export class Game {
@@ -71,7 +87,6 @@ export class Game {
   private raf = 0;
   private last = 0;
   private hudT = 0;
-  private crimeCooldown = 0;
   private bannerUntil = 0;
   private bustedT = -1;
   private mm: CanvasRenderingContext2D | null = null;
@@ -101,6 +116,7 @@ export class Game {
   lowGpu = false;
   softwareGpu = false;
   private fpsEl: HTMLDivElement | null = null;
+  private showFps = typeof location !== 'undefined' && /[?&]fps/.test(location.search);
 
   constructor(public canvas: HTMLCanvasElement) {
     this.mobile = matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 600;
@@ -137,6 +153,7 @@ export class Game {
   async init(onProgress: (msg: string) => void) {
     onProgress('Loading the map of New Delhi…');
     const base = (process.env.NEXT_PUBLIC_BASE_PATH || '');
+    this.assetBase = base;
     const [map, estate] = await Promise.all([
       fetch(`${base}/map.json`).then((r) => r.json() as Promise<MapData>),
       fetch(`${base}/estate.json`).then((r) => (r.ok ? r.json() as Promise<EstateData> : null)).catch(() => null),
@@ -344,18 +361,20 @@ export class Game {
       const atParl = !!this.world.estate;
       this.scene.add(buildPlaceBoard(this.world, { x: bx, z: bz, fx: fx / l, fz: fz / l },
         atParl ? ['SANSAD BHAVAN', 'संसद भवन', 'Parliament House · New Delhi'] : undefined));
-      // first view: the board and the landmark (Parliament / CP's giant flag) both in frame, looking up a little
-      const f = this.focus;
-      const toBoard = Math.atan2(-fz, -fx), toFlag = Math.atan2(f.z - st.z, f.x - st.x);
-      this.camYaw = toBoard + angleDiff(toBoard, toFlag) * 0.55;
-      this.camPitch = 0.02;
+      // first view: straight along the pavement (W walks down it, not into the fence), the Lamborghini at the
+      // kerb just ahead and the Parliament on the side; turned a touch towards the road, away from the fence
+      const f = this.focus, toFlag = Math.atan2(f.z - st.z, f.x - st.x);
+      const away = angleDiff(st.h, toFlag) > 0 ? -1 : 1;   // fence side is the Parliament side
+      this.camYaw = st.h + away * 0.12;
+      this.camPitch = 0.06;
       this.player.h = this.camYaw;
     }
-    // a row along the kerb, 9.5 m apart; the Lamborghini at the front so it can drive straight off
-    forceVariant(0); park(5, 'sport');    // open-roof Lamborghini right next to the player
-    forceVariant(1); park(-4.5, 'car');   // Rolls-Royce
-    forceVariant(0); park(-14, 'car');    // Range Rover
-    forceVariant(2); park(-23.5, 'car');  // G-Class
+    // a row along the kerb behind the player, 11 m apart: the Lamborghini (nearest, at the front of the row, open
+    // road ahead) drives straight off; the others are a short walk back and each has room to pull out
+    forceVariant(0); park(3, 'sport');    // open-roof Lamborghini right beside the player
+    forceVariant(1); park(-9, 'car');     // Rolls-Royce
+    forceVariant(0); park(-20, 'car');    // Range Rover
+    forceVariant(2); park(-31, 'car');    // G-Class
     this.placeHeli(st.x, st.z);
   }
 
@@ -494,17 +513,107 @@ export class Game {
     this.paused = p;
     if (!p) this.lockMouse(); else if (document.pointerLockElement) document.exitPointerLock();
     $('pause')?.classList.toggle('hidden', !p);
+    if (p) this.hint('');   // refreshed on the first frame after Resume
     if (p) this.sound.ctx?.suspend(); else this.sound.ctx?.resume();
   }
 
   /* ------------------------------------------------------------ frame */
 
+  /* ------------------------------------------------------------ weapon wheel (GTA-style) */
+  /** T or Tab: hold it, point with the mouse (or scroll), let go = take that weapon. A quick tap keeps the wheel
+   *  open: click a weapon, or press T again. Phone: the WEAPON button opens it, tap a weapon. The world runs
+   *  slow while it is open. */
+  wheelOn = false;
+  private assetBase = '';
+  private wheelPick = 0; private wheelHoldT = 0; private wheelSticky = false; private wheelKey = 'T';
+  private wheelTapped = -2; private fireBlock = false; private wheelDrawn = '';
+  private updateWheel(dt: number) {
+    const inp = this.input, ars = this.arsenal, pl = this.player;
+    if (!ars) return;
+    const items: (WeaponId | null)[] = [null, ...WHEEL], N = items.length;
+    const can = !pl.vehicle && this.downT < 0 && this.bustedT < 0 && !this.chute && !this.boarding && this.running && !this.menu && !this.paused;
+    const press = inp.tapped('t') || inp.tapped('tab') || inp.tapped('btn:wpn');
+    const held = inp.keys.has('t') || inp.keys.has('tab');
+    if (!this.wheelOn) {
+      if (!press || !can) return;
+      if (this.t < this.weaponLockUntil) {
+        const s = Math.ceil(this.weaponLockUntil - this.t);
+        this.toast(`Weapons back in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
+        return;
+      }
+      this.wheelOn = true; this.wheelSticky = !held; this.wheelHoldT = 0; this.wheelTapped = -2; this.wheelDrawn = '';
+      this.wheelKey = inp.tapped('tab') ? 'TAB' : 'T';
+      inp.wheelOpen = true; inp.wheelX = inp.wheelY = 0;
+      this.wheelPick = Math.max(0, items.indexOf(ars.current));
+      this.ui.wwheel?.classList.remove('hidden');
+      this.ui.wwheel?.classList.toggle('touch', inp.touchMode);
+      document.body.classList.add('wheel');
+    } else {
+      if (!can) { this.closeWheel(undefined); return; }
+      if (!this.wheelSticky) {
+        this.wheelHoldT += dt;
+        // let go quickly = it stays open for a click; held and let go = take what is pointed at
+        if (!held) { if (this.wheelHoldT < 0.25) this.wheelSticky = true; else { this.closeWheel(items[this.wheelPick]); return; } }
+      } else if (press) { this.closeWheel(items[this.wheelPick]); return; }
+    }
+    // pointing: scroll steps round the circle, a mouse flick points (pointer locked), a finger / cursor (DOM events)
+    if (inp.wheel) { this.wheelPick = (this.wheelPick + Math.sign(inp.wheel) + N) % N; inp.wheelX = inp.wheelY = 0; }
+    const L = Math.hypot(inp.wheelX, inp.wheelY);
+    if (L > 28) {
+      const a = Math.atan2(inp.wheelY, inp.wheelX) + Math.PI / 2;
+      this.wheelPick = ((Math.round(a / (Math.PI * 2 / N)) % N) + N) % N;
+      if (L > 120) { inp.wheelX *= 120 / L; inp.wheelY *= 120 / L; }
+    }
+    if (this.wheelTapped === -1) { this.closeWheel(undefined); return; }   // tapped the middle / outside: no change
+    if (this.wheelTapped >= 0) { this.wheelPick = this.wheelTapped; this.closeWheel(items[this.wheelPick]); return; }
+    if (inp.tapped('mouse0')) { this.fireBlock = true; this.closeWheel(items[this.wheelPick]); return; }
+    // a number key picks straight away (the normal key path) and shuts the wheel
+    if (['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'].some((k) => inp.tapped(k))) { this.closeWheel(undefined); return; }
+    this.drawWheel(items);
+  }
+  /** pick: the weapon to take, null = fists, undefined = keep what is in your hands */
+  private closeWheel(pick: WeaponId | null | undefined) {
+    if (pick !== undefined && pick !== this.arsenal.current) this.arsenal.select(pick);
+    this.wheelOn = false; this.input.wheelOpen = false; this.wheelTapped = -2;
+    this.ui.wwheel?.classList.add('hidden');
+    document.body.classList.remove('wheel');
+  }
+  private drawWheel(items: (WeaponId | null)[]) {
+    const el = this.ui.wwheel, ars = this.arsenal;
+    if (!el) return;
+    const id = items[this.wheelPick];
+    const info = id ? (id === 'sticky' ? `${ars.ammo[id]} bombs · K sets them off` : id === 'grenade' ? `${ars.ammo[id]} grenades` : `${ars.ammo[id]} / ${WEAPONS[id].mag} loaded`) : 'Punch and kick';
+    const hint = this.input.touchMode ? 'Tap a weapon' : this.wheelSticky ? `Click one · or ${this.wheelKey} again` : `Point the mouse · let go of ${this.wheelKey}`;
+    const key = `${this.wheelPick}|${info}|${hint}|${ars.current}`;
+    if (key === this.wheelDrawn) return;
+    this.wheelDrawn = key;
+    el.querySelectorAll<HTMLElement | SVGElement>('[data-i]').forEach((s) => {
+      const i = Number((s as HTMLElement).dataset.i);
+      s.classList.toggle('on', i === this.wheelPick);
+      s.classList.toggle('cur', items[i] === ars.current);
+    });
+    (el.querySelector('.ptr') as HTMLElement).style.transform = `rotate(${(this.wheelPick / items.length) * 360}deg)`;
+    el.querySelector('.nm')!.textContent = id ? WEAPONS[id].name : 'Fists';
+    el.querySelector('.info')!.textContent = info;
+    el.querySelector('.hint')!.textContent = hint;
+  }
+
   step(dt: number) {
+    // the weapon wheel slows the world down while it is open
+    this.updateWheel(dt);
+    if (this.wheelOn) dt *= 0.3;
     this.t += dt;
     const inp = this.input;
     const pl = this.player;
-    if (inp.hit('mute')) this.banner(this.sound.toggleMute() ? 'SOUND OFF' : 'SOUND ON', 0.8);
-    if (inp.hit('cam')) this.camMode = (this.camMode + 1) % 3;
+    if (inp.hit('mute')) {
+      const m = this.sound.toggleMute();
+      this.toast(m ? 'Sound off' : 'Sound on');
+      $('mute')?.classList.toggle('hidden', !m);
+    }
+    if (inp.hit('cam')) {
+      this.camMode = (this.camMode + 1) % 3;
+      this.toast(`Camera: ${['normal', 'far', this.player.vehicle && this.player.vehicle.type !== 'heli' ? 'cockpit' : 'close'][this.camMode]}`);
+    }
     // smoothed mouse look: input goes into a small buffer that is played out over ~40 ms (no jitter, no lag feel)
     this.lookX += inp.camYawDelta; this.lookY += inp.camPitchDelta;
     const lk = 1 - Math.exp(-dt * 28), ax = this.lookX * lk, ay = this.lookY * lk;
@@ -512,16 +621,17 @@ export class Game {
     this.camYaw += ax;
     this.camPitch = clamp(this.camPitch + ay, this.arsenal?.current && !this.player.vehicle ? -0.75 : -0.35, 1.25);
     if (inp.camYawDelta || inp.camPitchDelta || Math.abs(this.lookX) > 1e-4) this.camIdle = 0; else this.camIdle += dt;
-    this.crimeCooldown -= dt;
 
+    if (this.downT >= 0 || this.bustedT >= 0) this.hint('');   // no "get in the car" while lying on the road
     if (this.downT >= 0) {
       this.downT += dt;
       pl.human.lieDown(this.downT);
-      if (this.downT > 3.5) { this.downT = -1; this.playerHp = 100; pl.human.standUp(); this.respawn(); }
+      if (this.downT > 3.5) { this.downT = -1; this.playerHp = 100; pl.human.standUp(); this.respawn('hospital'); }
     } else if (this.bustedT >= 0) {
       this.bustedT += dt;
-      if (this.bustedT > 2.6) this.respawn();
-    } else if (this.boarding) this.updateBoarding(dt);
+      if (this.bustedT > 2.6) this.respawn('busted');
+    } else if (this.chute) this.updateChute(dt);
+    else if (this.boarding) this.updateBoarding(dt);
     else if (pl.vehicle) this.updateDriving(dt);
     else this.updateOnFoot(dt);
 
@@ -592,8 +702,10 @@ export class Game {
     let mx = f * fx - r * fz, mz = f * fz + r * fx;
     const l = Math.min(1, Math.hypot(mx, mz));
     const armed = this.aiming;
-    // jog by default, Shift = sprint, Alt = walk; aiming = slower. Real speeds: walk 1.6, jog 3.5, sprint 5.8 m/s
-    const top = armed ? (inp.run ? 4.2 : inp.walk ? 1.4 : 2.1) : inp.walk ? 1.6 : inp.run ? 5.8 : 3.5;
+    // jog by default, Shift = sprint, Alt = walk; aiming = slower. Game speeds (a bit above real life, Puneet 10 Dec):
+    // walk 2.0, jog 4.4, sprint 7.2 m/s. Carrying the minigun: a heavy, slow walk.
+    const heavy = this.arsenal?.current === 'minigun' ? 0.6 : 1;
+    const top = (armed ? (inp.run ? 5.2 : inp.walk ? 1.7 : 2.6) : inp.walk ? 2.0 : inp.run ? 7.2 : 4.4) * heavy;
     if (l > 0.1) { const k = Math.hypot(mx, mz); mx = (mx / k) * top * l; mz = (mz / k) * top * l; } else { mx = 0; mz = 0; }
     const h0 = pl.h;
     if (armed) {
@@ -648,7 +760,16 @@ export class Game {
       }
     }
     pl.x = p.x; pl.z = p.z;
-    pl.y = this.world.heightAt(pl.x, pl.z, pl.y);
+    // ground, flyover deck or a roof (after a parachute landing); walk off an edge and you fall
+    const gy = Math.max(this.world.heightAt(pl.x, pl.z, pl.y), pl.y > 2 ? this.world.roofAt(pl.x, pl.z, pl.y) : -Infinity);
+    if (pl.y - gy > 0.4) {
+      this.fallV += 9.8 * dt;
+      pl.y = Math.max(gy, pl.y - this.fallV * dt);
+    } else {
+      if (this.fallV > 11) this.hurtPlayer((this.fallV - 11) * 9, pl.x, pl.z);   // a long drop hurts (6+ m)
+      this.fallV = 0;
+      pl.y = gy;
+    }
     pl.human.animate(dt, pl.speed);
 
     const near = this.nearestVehicle(6.5);
@@ -659,9 +780,9 @@ export class Game {
       const d = Math.hypot(p.x - pl.x, p.z - pl.z);
       if (d < wd) { wd = d; who = p; }
     }
-    this.hint(near ? `${inp.touchMode ? 'ENTER' : 'E'} — get in the ${near.name}` : who && !inp.touchMode ? `T — play as ${who.name} (${who.roleLabel})` : '');
+    this.hint(near ? `${inp.touchMode ? 'ENTER' : 'E'} — get in the ${near.name}` : who && !inp.touchMode ? `Y — play as ${who.name} (${who.roleLabel})` : '');
     if (inp.hit('enter') && near) this.startBoarding(near);
-    else if (who && inp.tapped('t')) this.switchTo(who);
+    else if (who && inp.tapped('y')) this.switchTo(who);
   }
 
   private updateDriving(dt: number) {
@@ -681,8 +802,13 @@ export class Game {
       if (im > 4) this.crashFx(v, im);
       pl.x = v.x; pl.z = v.z; pl.y = v.y; pl.h = v.h; pl.speed = Math.hypot(v.vx, v.vz);
       const alt = v.y - Math.max(0, this.world.heightAt(v.x, v.z, v.y));
-      this.hint(v.rpm < 0.9 ? 'Rotor spinning up…' : !v.airborne && Math.abs(v.speed) < 2 && this.t % 6 < 2.5 ? `${inp.touchMode ? 'ENTER' : 'E'} — get out · SPACE — take off` : v.airborne ? `ALT ${Math.round(alt)} m` : '');
-      if (inp.hit('enter') && !v.airborne && Math.hypot(v.vx, v.vz) < 2) this.startExit();
+      const E = inp.touchMode ? 'ENTER' : 'E';
+      this.hint(v.rpm < 0.9 ? 'Rotor spinning up…' : !v.airborne && Math.abs(v.speed) < 2 && this.t % 6 < 2.5 ? `${E} — get out · ${inp.touchMode ? 'UP' : 'SPACE'} — take off`
+        : v.airborne ? `ALT ${Math.round(alt)} m${alt > 12 ? ` · ${E} — jump (parachute)` : ''}` : '');
+      if (inp.hit('enter')) {
+        if (!v.airborne && Math.hypot(v.vx, v.vz) < 2) this.startExit();
+        else if (alt > 12) this.bailOut(v);
+      }
       return;
     }
     // indicators cancel themselves after the turn
@@ -1102,6 +1228,79 @@ export class Game {
     v.setDriver(null);
   }
 
+  /* ---------------- jumping out of the helicopter ----------------
+     Free fall for a moment (body flat, arms out), the canopy opens by itself after ~1.6 s or lower than 60 m (or press
+     SPACE / E / FIRE to open it early), then it glides: W = faster and steeper, S = flare (slow, flat), A / D = turn.
+     Landing under the canopy is a few running steps; hitting the ground without it is fatal. */
+  private chute: { phase: 'fall' | 'open'; t: number; vx: number; vy: number; vz: number; k: number; bank: number } | null = null;
+  private chuteMesh: Parachute | null = null;
+  private bailOut(v: Vehicle) {
+    const pl = this.player;
+    v.setDriver(null); v.rider.visible = false;
+    pl.vehicle = null;
+    // step off the skid on the left, falling with the helicopter's speed
+    const sx = Math.sin(v.h) * 1.6, sz = -Math.cos(v.h) * 1.6;
+    pl.x = v.x + sx; pl.z = v.z + sz; pl.y = v.y - 0.3; pl.h = v.h;
+    this.chute = { phase: 'fall', t: 0, vx: v.vx, vy: Math.min(0, v.vy), vz: v.vz, k: 0, bank: 0 };
+    pl.human.group.visible = true;
+    this.arsenal.select(null);
+    if (!this.chuteMesh) { this.chuteMesh = new Parachute(); this.scene.add(this.chuteMesh.group); }
+    this.banner('JUMP!', 1, true);
+  }
+  private updateChute(dt: number) {
+    const c = this.chute!, pl = this.player, inp = this.input, m = this.chuteMesh!;
+    c.t += dt;
+    const { f, r } = inp.axes();
+    const ground = Math.max(this.world.heightAt(pl.x, pl.z, pl.y), this.world.roofAt(pl.x, pl.z, pl.y));
+    const alt = pl.y - ground;
+    const g = 9.8;
+    if (c.phase === 'fall') {
+      // free fall: drag gives ~55 m/s terminal speed; you can track a little with W A S D (camera direction)
+      c.vy -= g * dt; c.vy -= c.vy * Math.abs(c.vy) * 0.0032 * dt;
+      const fx = Math.cos(this.camYaw), fz = Math.sin(this.camYaw);
+      c.vx += (f * fx - r * fz) * 4 * dt - c.vx * 0.25 * dt; c.vz += (f * fz + r * fx) * 4 * dt - c.vz * 0.25 * dt;
+      if (Math.hypot(c.vx, c.vz) > 0.5) pl.h += angleDiff(pl.h, Math.atan2(c.vz, c.vx)) * Math.min(1, dt * 2);
+      pl.human.group.rotation.z = -1.25 * Math.min(1, c.t * 2);   // flat, face down
+      const pull = inp.hit('enter') || inp.brake || inp.tapped('mouse0');
+      if ((c.t > 1.6 || alt < 60 || pull) && alt > 3) { c.phase = 'open'; c.k = 0; this.sound.beep(300, 0.08); }
+    } else {
+      c.k = Math.min(1, c.k + dt / 0.9);
+      // canopy: glide forward along the heading; W dives (faster, steeper), S flares (slower, flatter)
+      const fwd = 7 + f * 3.5, sink = f >= 0 ? 4.6 + f * 1.6 : 4.6 + f * 3;   // flare: ~1.6 m/s down
+      const turn = r * 0.9;
+      pl.h += turn * dt;
+      c.bank += (turn * 0.35 - c.bank) * Math.min(1, dt * 3);
+      const want = { x: Math.cos(pl.h) * fwd, y: -sink, z: Math.sin(pl.h) * fwd };
+      const kk = Math.min(1, dt * (c.k < 1 ? 2.2 : 1.6));   // opening shock: the fall is caught over about a second
+      c.vx += (want.x - c.vx) * kk; c.vy += (want.y - c.vy) * kk; c.vz += (want.z - c.vz) * kk;
+      pl.human.group.rotation.z += (0 - pl.human.group.rotation.z) * Math.min(1, dt * 5);   // hanging upright
+    }
+    pl.x += c.vx * dt; pl.y += c.vy * dt; pl.z += c.vz * dt;
+    // buildings and trees: slide off them
+    const p = { x: pl.x, z: pl.z };
+    if (this.world.resolveCircleAt(p, 0.4, pl.y + 0.5).hit) { pl.x = p.x; pl.z = p.z; c.vx *= 0.5; c.vz *= 0.5; }
+    pl.speed = Math.hypot(c.vx, c.vz);
+    pl.human.group.position.set(pl.x, pl.y, pl.z);
+    pl.human.group.rotation.y = -pl.h;
+    pl.human.animate(dt, 0);
+    m.setOpen(c.phase === 'open' ? c.k : 0);
+    m.place(pl.x, pl.y, pl.z, pl.h, c.bank);
+    const gNow = Math.max(this.world.heightAt(pl.x, pl.z, pl.y), this.world.roofAt(pl.x, pl.z, pl.y));
+    this.hint(c.phase === 'fall' ? `${inp.touchMode ? 'ENTER' : 'SPACE'} — open the parachute` : `ALT ${Math.max(0, Math.round(pl.y - gNow))} m · ${inp.touchMode ? 'stick: speed and turn' : 'W / S speed · A / D turn'}`);
+    if (pl.y <= gNow) {
+      pl.y = gNow;
+      const hard = -c.vy;
+      this.chute = null; m.hide();
+      pl.human.group.rotation.z = 0;
+      if (c.phase === 'fall' || hard > 9) {   // no canopy: fatal
+        this.hurtPlayer(500, pl.x, pl.z);
+      } else {                                // touch down and run it out
+        this.pvx = c.vx * 0.6; this.pvz = c.vz * 0.6;
+        this.hint('');
+      }
+    }
+  }
+
   exitVehicle() {
     const pl = this.player, v = pl.vehicle!;
     v.setDriver(null);
@@ -1212,7 +1411,7 @@ export class Game {
       this.sun.intensity = DAYLIGHT.sunI; this.sun.color.setHex(DAYLIGHT.sun);
       if (this.hemi) this.hemi.intensity = DAYLIGHT.hemi;
     }
-    this.banner(on ? 'Night' : 'Day', 1.2);
+    this.toast(on ? 'Night' : 'Day');
   }
 
   /* ------------------------------------------------------------ weapons */
@@ -1224,9 +1423,29 @@ export class Game {
     mk('hurt');
     const dd = mk('dmgdir', '<i><b></b></i>'.repeat(6));
     this.dmgArcs = Array.from(dd.children).map((el) => ({ el: el as HTMLElement, x: 0, y: 0, z: 0, t0: -99, dur: 1, hit: false }));
-    // top right: current weapon + ammo, and the 0-4 weapon slots
-    const slots = [['0', 'Fists'], ...(Object.keys(WEAPONS) as WeaponId[]).map((id) => [WEAPONS[id].key, WEAPONS[id].name.replace('Rocket launcher', 'RPG')])];
-    mk('wpanel', `<div id="wname">Fists</div><div id="wammo"></div><div id="wslots">${slots.map(([k, n]) => `<span data-k="${k}"><kbd>${k}</kbd>${n}</span>`).join('')}</div>`);
+    // top right: a picture of the weapon in your hands, its name and the ammo
+    mk('wpanel', `<img id="wicon" alt="" src="${this.assetBase}/assets/icons/fists.svg"><div id="wname">Fists</div><div id="wammo"></div>`);
+    // weapon wheel (hold T / Tab, phone: WEAPON): every weapon as a picture round a ring, the name in the middle
+    const items = ['', ...WHEEL], N = items.length, R1 = 98, R0 = 47;
+    const pt = (r: number, a: number) => `${(Math.cos(a) * r).toFixed(2)} ${(Math.sin(a) * r).toFixed(2)}`;
+    const segs = items.map((_, i) => {
+      const a0 = ((i - 0.5) / N) * Math.PI * 2 - Math.PI / 2 + 0.012, a1 = ((i + 0.5) / N) * Math.PI * 2 - Math.PI / 2 - 0.012;
+      return `<path data-i="${i}" d="M${pt(R1, a0)} A${R1} ${R1} 0 0 1 ${pt(R1, a1)} L${pt(R0, a1)} A${R0} ${R0} 0 0 0 ${pt(R0, a0)} Z"/>`;
+    }).join('');
+    const pics = items.map((id, i) => {
+      const a = (i / N) * Math.PI * 2 - Math.PI / 2, x = 50 + Math.cos(a) * 36, y = 50 + Math.sin(a) * 36;
+      const kx = 50 + Math.cos(a) * 44.6, ky = 50 + Math.sin(a) * 44.6;
+      const key = id === 'sticky' ? '5×2' : id ? WEAPONS[id as WeaponId].key : '0';
+      return `<div class="ic" data-i="${i}" style="left:${x.toFixed(2)}%;top:${y.toFixed(2)}%"><img alt="" src="${this.assetBase}/assets/icons/${id || 'fists'}${id ? '.png' : '.svg'}"></div>`
+        + `<kbd class="k" data-i="${i}" style="left:${kx.toFixed(2)}%;top:${ky.toFixed(2)}%">${key}</kbd>`;
+    }).join('');
+    const wh = mk('wwheel', `<div class="ring"><svg viewBox="-100 -100 200 200">${segs}</svg>${pics}<div class="ptr"><i></i></div>`
+      + `<div class="mid"><div class="nm"></div><div class="info"></div><div class="hint"></div></div></div>`);
+    wh.classList.add('hidden');
+    // finger / free cursor: point at a weapon to light it up, tap / click it to take it; the middle or outside = no change
+    const idx = (e: Event) => { const t = (e.target as Element).closest?.('[data-i]') as HTMLElement | null; return t ? Number(t.dataset.i) : -1; };
+    wh.addEventListener('pointermove', (e) => { const i = idx(e); if (i >= 0 && this.wheelOn) this.wheelPick = i; });
+    wh.addEventListener('pointerdown', (e) => { if (!this.wheelOn) return; this.wheelTapped = idx(e); e.preventDefault(); e.stopPropagation(); });
     // bottom left, under the map: health + vehicle condition
     mk('bars', '<div class="bar hp"><b></b><em>HEALTH</em></div><div class="bar veh"><b></b><em>VEHICLE</em></div>');
     // always-on controls guide (right side, changes with what you are doing). G hides it.
@@ -1237,11 +1456,15 @@ export class Game {
   private updateHud() {
     const ars = this.arsenal, pl = this.player, v = pl.vehicle, ui = this.ui;
     const id = ars.current;
-    document.getElementById('wname')!.textContent = id ? WEAPONS[id].name : v ? v.name : 'Fists';
+    document.getElementById('wname')!.textContent = id ? WEAPONS[id].name : 'Fists';   // the vehicle is named once, in the speed box
+    const icon = document.getElementById('wicon') as HTMLImageElement;
+    if (icon.dataset.id !== (id ?? '')) { icon.dataset.id = id ?? ''; icon.src = `${this.assetBase}/assets/icons/${id ? id + '.png' : 'fists.svg'}`; }
     const ammo = document.getElementById('wammo')!;
-    ammo.textContent = id ? (ars.reloadT > 0 ? (id === 'grenade' ? 'GETTING GRENADE…' : 'CHANGING MAG…') : `${ars.ammo[id]} / ∞`) : '';
+    const lockLeft = Math.ceil(this.weaponLockUntil - this.t);
+    ammo.textContent = id ? (ars.reloadT > 0 ? (id === 'grenade' ? 'GETTING GRENADE…' : id === 'sticky' ? 'GETTING BOMBS…' : 'CHANGING MAG…')
+        : id === 'sticky' ? `${ars.ammo[id]} · ${ars.stickyCount} placed · K = BOOM` : id === 'sniper' && this.input.aimHeld ? `${ars.ammo[id]} / ∞ · ZOOM ${Math.round(11 / ars.scopeFov * 4)}×` : `${ars.ammo[id]} / ∞`)
+      : lockLeft > 0 ? `WEAPONS BACK IN ${Math.floor(lockLeft / 60)}:${String(lockLeft % 60).padStart(2, '0')}` : '';
     ammo.classList.toggle('low', !!id && ars.ammo[id] <= Math.ceil(WEAPONS[id].mag * 0.2));
-    for (const sp of ui.wpanel.querySelectorAll('span')) sp.classList.toggle('on', (sp as HTMLElement).dataset.k === (id ? WEAPONS[id].key : '0'));
     const hp = ui.bars.querySelector('.hp') as HTMLElement, vb = ui.bars.querySelector('.veh') as HTMLElement;
     (hp.firstChild as HTMLElement).style.width = `${clamp(this.playerHp, 0, 100)}%`;
     (hp.lastChild as HTMLElement).textContent = `HEALTH ${Math.max(0, Math.round(this.playerHp))}`;
@@ -1253,7 +1476,7 @@ export class Game {
       const k = clamp(Math.min(v.hp / v.maxHp, crashLeft), 0, 1);
       const st = v.crashStage;
       (vb.firstChild as HTMLElement).style.width = `${k * 100}%`;
-      (vb.lastChild as HTMLElement).textContent = `${v.name.toUpperCase()} ${Math.round(k * 100)}%${st === 3 ? ' · ON FIRE' : st === 2 ? ' · SMOKING' : ''}`;
+      (vb.lastChild as HTMLElement).textContent = `${v.type === 'heli' ? 'HELICOPTER' : v.type === 'bike' ? 'BIKE' : 'VEHICLE'} ${Math.round(k * 100)}%${st === 3 ? ' · ON FIRE' : st === 2 ? ' · SMOKING' : ''}`;
       vb.classList.toggle('low', k < 0.3);
     }
     if (this.input.tapped('g')) ui.guide.classList.toggle('hidden');
@@ -1261,14 +1484,15 @@ export class Game {
     if (mode !== this.guideMode) {
       this.guideMode = mode;
       const row = (k: string, t: string) => `<div><kbd>${k}</kbd><span>${t}</span></div>`;
-      const common = row('1 2 3 4 5', 'Pistol · AK-47 · Sniper · RPG · Grenade') + row('0 / Q', 'Fists / next weapon');
+      const common = row('T / TAB', 'Weapon wheel (hold, point, let go)') + row('1 – 9', 'Quick pick (5 twice: sticky bomb)') + row('0 / Q', 'Fists / next weapon (or scroll)');
       ui.guide.innerHTML = mode === 'touch' ? '' : mode === 'heli'
-        ? row('SPACE', 'Climb') + row('SHIFT', 'Descend') + row('W / S', 'Nose down (forward) / up') + row('A / D', 'Turn') + row('N', 'Day / night') + row('E', 'Get out (landed)') + row('C', 'Camera distance') + row('G', 'Hide this guide')
+        ? row('SPACE', 'Climb') + row('SHIFT', 'Descend') + row('W / S', 'Nose down (forward) / up') + row('A / D', 'Turn') + row('N', 'Day / night') + row('E', 'Get out · in the air: jump (parachute)') + row('C', 'Camera view (3)') + row('G', 'Hide this guide')
         : mode === 'drive'
-        ? row('W / S', 'Gas / brake, reverse') + row('A / D', 'Steer') + row('SPACE', 'Handbrake · drift') + row('L', 'Lights: off / on / full beam') + row('Z / X / B', 'Indicator left / right / hazards') + row('O / I', 'Driver door / all doors') + row('N', 'Day / night') + row('H', 'Horn') + row('V (hold)', 'Look behind') + row('E', 'Get out') + row('C', 'Camera distance') + row('G', 'Hide this guide')
+        ? row('W / S', 'Gas / brake, reverse') + row('A / D', 'Steer') + row('SPACE', 'Handbrake · drift') + row('L', 'Lights: off / on / full beam') + row('Z / X / B', 'Indicator left / right / hazards') + row('O / I', 'Driver door / all doors') + row('N', 'Day / night') + row('H', 'Horn') + row('V (hold)', 'Look behind') + row('K', 'Set off sticky bombs') + row('E', 'Get out') + row('C', 'Camera view (3)') + row('G', 'Hide this guide')
         : mode === 'foot'
-          ? row('W A S D', 'Move (camera direction)') + row('SHIFT', 'Sprint') + row('ALT', 'Walk (hold)') + row('E', 'Get in vehicle') + row('T', 'Play as the person next to you') + row('MOUSE', 'Look around') + common + row('ESC', 'Pause') + row('G', 'Hide this guide')
-          : mode === 'gun-grenade' ? row('RIGHT MB', 'Show throw arc (hold)') + row('LEFT MB', 'Throw grenade') + row('SHIFT', 'Sprint') + common + row('E', 'Get in vehicle') + row('G', 'Hide this guide')
+          ? row('W A S D', 'Move (camera direction)') + row('SHIFT', 'Sprint') + row('ALT', 'Walk (hold)') + row('E', 'Get in vehicle') + row('Y', 'Play as the person next to you') + row('MOUSE', 'Look around') + common + row('ESC', 'Pause') + row('G', 'Hide this guide')
+          : mode === 'gun-grenade' || mode === 'gun-sticky' ? row('RIGHT MB', 'Show throw arc (hold)') + row('LEFT MB', mode === 'gun-sticky' ? 'Throw sticky bomb' : 'Throw grenade') + (mode === 'gun-sticky' ? row('K', 'Set off sticky bombs') : '') + row('SHIFT', 'Sprint') + common + row('E', 'Get in vehicle') + row('G', 'Hide this guide')
+          : mode === 'gun-sniper' ? row('RIGHT MB', 'Scope (hold)') + row('SCROLL / + −', 'Zoom in / out (scoped)') + row('LEFT MB', 'Shoot') + row('R', 'Change magazine') + common + row('G', 'Hide this guide')
           : row('RIGHT MB', 'Aim (hold)') + row('LEFT MB', 'Shoot') + row('R', 'Change magazine') + row('SHIFT', 'Sprint') + common + row('E', 'Get in vehicle') + row('G', 'Hide this guide');
       ui.guide.classList.toggle('touch', mode === 'touch');
     }
@@ -1280,13 +1504,29 @@ export class Game {
     pl.human.group.rotation.y = -pl.h;
     const onFoot = !pl.vehicle && this.downT < 0 && this.bustedT < 0;
     if (onFoot) {
-      for (const id of Object.keys(WEAPONS) as WeaponId[]) if (inp.tapped(WEAPONS[id].key)) ars.select(id);
-      if (inp.tapped('q')) ars.cycle(1);
+      // after dying or being arrested your weapons are gone for a while (see respawn)
+      const locked = this.t < this.weaponLockUntil;
+      // number keys (5 twice = sticky bomb), Q = next, mouse wheel = next / previous (zooms the sniper scope instead)
+      if (!locked) for (const id of ORDER) {
+        if (id === 'sticky' || !inp.tapped(WEAPONS[id].key)) continue;
+        ars.select(id === 'grenade' && ars.current === 'grenade' ? 'sticky' : id === 'grenade' && ars.current === 'sticky' ? 'grenade' : id);
+      }
+      if (inp.tapped('q') && !locked) ars.cycle(1);
+      const scoping = ars.current === 'sniper' && inp.aimHeld;
+      if (scoping) {
+        const z = inp.wheel + (inp.keys.has('-') ? 0.12 : 0) - (inp.keys.has('+') ? 0.12 : 0);
+        if (z) ars.scopeFov = clamp(ars.scopeFov * Math.pow(1.2, z), 3.5, 32);
+      } else if (inp.wheel && !locked && !this.wheelOn) ars.cycle(Math.sign(inp.wheel));
+      if (locked && ars.current) ars.select(null);
       if (inp.tapped('0') && ars.current) ars.select(null);
       if (inp.tapped('r')) ars.reload();
     } else if (ars.current) ars.select(null);
+    // K: set off the sticky bombs (on foot or from a vehicle)
+    if (inp.tapped('k') && this.downT < 0 && ars.detonate()) this.toast('Boom');
+    if (!onFoot && inp.touchMode) inp.aimHeld = false;   // the phone AIM toggle drops when you get in a vehicle
     const armed = onFoot && !!ars.current;
-    const fireTap = inp.tapped('mouse0'), fireHeld = inp.fireHeld;
+    if (this.fireBlock && !inp.fireHeld) this.fireBlock = false;   // the click that picked from the wheel does not fire
+    const fireTap = inp.tapped('mouse0') && !this.fireBlock, fireHeld = inp.fireHeld && !this.fireBlock;
     if ((fireTap || inp.aimHeld) && !this.paused) this.lockMouse();
     // aim ray through the crosshair
     this.camera.updateMatrixWorld();
@@ -1305,7 +1545,7 @@ export class Game {
       const aimDir = this.camRay.direction.clone();
       // lowered: barrel down in front of the body (low ready); aimed: along the crosshair ray
       const fwd = new THREE.Vector3(Math.cos(pl.h), 0, Math.sin(pl.h));
-      const low = d.twoHand ? (ars.current === 'rpg' ? 0.3 : 0.55) : 0.95;
+      const low = d.twoHand ? (ars.current === 'rpg' ? 0.3 : ars.current === 'minigun' ? 0.12 : 0.55) : 0.95;
       const lowDir = fwd.clone().multiplyScalar(Math.cos(low)).add(new THREE.Vector3(0, -Math.sin(low), 0));
       const dir = lowDir.lerp(aimDir, this.aimK).normalize();
       const yaw = Math.atan2(dir.z, dir.x), pitch = -Math.asin(clamp(dir.y, -1, 1));
@@ -1339,15 +1579,17 @@ export class Game {
     } else ars.place(new THREE.Vector3(), 0, 0);
     const before = ars.shots;
     // hip fire still goes where the crosshair is, but wider; aimed fire is tight
-    ars.update(dt, armed && fireHeld && this.aimK > 0.6, armed && (fireTap || (this.aimK > 0.6 && inp.tapped('mouse0'))), inp.aimHeld, this.camRay);
+    const trig = armed && !this.wheelOn;
+    ars.update(dt, trig && fireHeld && this.aimK > 0.6, trig && (fireTap || (this.aimK > 0.6 && fireTap)), inp.aimHeld, this.camRay);
     if (ars.shots > before && ars.current) {
       // recoil: kick the view up, most of it comes back down by itself
-      const k = { pistol: 0.022, ak: 0.011, sniper: 0.06, rpg: 0.05, grenade: 0 }[ars.current] * (inp.aimHeld ? 0.7 : 1);
-      this.camPitch -= k; this.kickAcc += k * 0.75; this.camYaw += (Math.random() - 0.5) * k * 0.5;
-      this.effects.shake = Math.max(this.effects.shake, ars.current === 'rpg' ? 0.45 : ars.current === 'sniper' ? 0.22 : 0.06);
+      const k = { pistol: 0.022, uzi: 0.009, shotgun: 0.05, ak: 0.011, m416: 0.008, sniper: 0.028, minigun: 0.004, rpg: 0.05, grenade: 0, sticky: 0 }[ars.current] * (inp.aimHeld ? 0.7 : 1);
+      // the sniper's kick comes back almost at once, so the next shot is ready straight away
+      this.camPitch -= k; this.kickAcc += k * (ars.current === 'sniper' ? 0.95 : 0.75); this.camYaw += (Math.random() - 0.5) * k * 0.5;
+      this.effects.shake = Math.max(this.effects.shake, { rpg: 0.45, shotgun: 0.3, sniper: 0.12, minigun: 0.09 }[ars.current as string] ?? 0.06);
       this.ui.xhair.classList.add('fire'); this.xhairT = 0.12;
     }
-    if (this.kickAcc > 0) { const r = this.kickAcc * Math.min(1, dt * 7); this.camPitch += r; this.kickAcc -= r; }
+    if (this.kickAcc > 0) { const r = this.kickAcc * Math.min(1, dt * (ars.current === 'sniper' ? 14 : 7)); this.camPitch += r; this.kickAcc -= r; }
     this.xhairT -= dt; if (this.xhairT <= 0) this.ui.xhair.classList.remove('fire');
     ars.updateVehicles(dt);
     if (this.downT < 0 && this.t - this.lastHurtT > 5 && this.playerHp < 100) this.playerHp = Math.min(100, this.playerHp + dt * 6);
@@ -1358,7 +1600,7 @@ export class Game {
     dentWork(2);
     this.skids?.update(dt);
     // HUD
-    const scoped = armed && ars.current === 'sniper' && inp.aimHeld && this.camera.fov < 20;
+    const scoped = armed && ars.current === 'sniper' && inp.aimHeld && this.camera.fov < ars.scopeFov + 9;
     pl.human.group.visible = !pl.vehicle && !scoped;
     ars.gun.visible = armed && !scoped;
     this.ui.xhair.classList.toggle('show', armed && this.aiming && !scoped);
@@ -1431,10 +1673,9 @@ export class Game {
   private onKill(kind: 'ped' | 'cop' | 'vehicle', x: number, z: number) {
     for (const p of this.peds) if (Math.hypot(p.x - x, p.z - z) < 70) p.panic(x, z);
     this.police.chasers = this.police.chasers.filter((c) => !c.wrecked);
-    this.crimeCooldown = 0;
-    if (kind === 'ped') this.crime(2, 'Murder');
-    else if (kind === 'cop') this.crime(3, 'Attacked the police');
-    else this.crime(1, 'Vehicle destroyed');
+    if (kind === 'ped') this.crime(2, 'Murder', true);
+    else if (kind === 'cop') this.crime(3, 'Killed a police officer', true);
+    else this.crime(2, 'Vehicle destroyed');
   }
 
   /* ---- incoming fire: which way is it coming from ---- */
@@ -1499,11 +1740,16 @@ export class Game {
     }
   }
 
-  crime(stars: number, why: string) {
-    if (this.crimeCooldown > 0) return;
-    this.crimeCooldown = 2;
+  /** A crime sets the wanted level to at least `min` stars. Only killing raises it further, one step per crime
+   *  (at most one step every 6 s), so a long burst of shooting stays at 1 star instead of racing to 5. */
+  private escalateT = 0;
+  crime(min: number, why: string, escalate = false) {
     const before = this.police.stars;
-    this.police.addStar(stars);
+    let want = Math.max(before, min);
+    if (escalate && before >= min && this.t > this.escalateT) want = before + 1;
+    if (want <= before) return;
+    if (escalate) this.escalateT = this.t + 6;
+    this.police.addStar(Math.min(5, want) - before);
     if (this.police.stars > before) { this.banner(why.toUpperCase(), 1.4, true); this.sound.beep(660, 0.2); }
   }
 
@@ -1540,14 +1786,14 @@ export class Game {
         a.vx -= jx * ia; a.vz -= jz * ia; b.vx += jx * ib; b.vz += jz * ib;
         a.w -= (rax * jz - raz * jx) * ia / a.inertia * 0.6;
         b.w += (rbx * jz - rbz * jx) * ib / b.inertia * 0.6;
-        for (const v of [a, b]) v.speed = v.vx * v.dirX + v.vz * v.dirZ;
+        for (const v of [a, b]) { v.speed = v.vx * v.dirX + v.vz * v.dirZ; if (-vn > 4) v.assistOff = Math.max(v.assistOff, Math.min(0.8, -vn * 0.05)); }
         // very hard hits lift the lighter car and can roll it over
         if (-vn > 13) { const lt = ia >= ib ? a : b; if (!kin(lt)) lt.launch(0, 1.2 + (-vn - 13) * 0.16, 0, (-vn - 13) * 0.22); }
         const mine = a.driver === 'player' ? a : b.driver === 'player' ? b : null;
         if (-vn > 2.5) {
           this.crashFx(mine ?? a, -vn, px, pz);
           const other = mine === a ? b : a;
-          if (mine && other.type === 'police' && -vn > 5) this.crime(1, 'Rammed a police car');
+          if (mine && other.type === 'police' && -vn > 5) this.crime(2, 'Rammed a police car');
           this.crashDamage(other, -vn);   // both cars count the hit
           if (-vn > 5) other.dent(px, other.y + 0.6, pz, (-vn - 5) * 0.012);
         }
@@ -1597,7 +1843,7 @@ export class Game {
       if (p.down === 0) {
         // gun pointed at them
         const ars = this.arsenal;
-        if (this.aiming && ars?.current && ars.current !== 'grenade' && d < 35 && p.reactCool <= 0) {
+        if (this.aiming && ars?.current && ars.current !== 'grenade' && ars.current !== 'sticky' && d < 35 && p.reactCool <= 0) {
           const o = this.camRay.origin, dv = this.camRay.direction;
           const t = (p.x - o.x) * dv.x + (p.z - o.z) * dv.z;
           if (t > 0 && Math.hypot(o.x + dv.x * t - p.x, o.z + dv.z * t - p.z) < 0.9) p.aimedAt(pl.x, pl.z);
@@ -1634,6 +1880,7 @@ export class Game {
           break;
         }
       }
+      if (p.down > 0 && p.down < 3) this.keepOutOfCars(p);
       if (!v || p.down > 0 || v.y > p.y + 1.4) continue;
       // player's vehicle vs pedestrian
       const sp = Math.abs(v.speed);
@@ -1686,8 +1933,14 @@ export class Game {
     for (let i = 0; i < 2 && this.peds.length < want; i++) this.addPed(70, 200);
   }
 
-  private respawn() {
+  /** game time until which weapons can't be drawn (taken after dying or an arrest) */
+  private weaponLockUntil = 0;
+  private respawn(why: 'hospital' | 'busted') {
     const pl = this.player;
+    // consequence: the wanted level is wiped, but you lose your weapons for two minutes
+    this.weaponLockUntil = this.t + 120;
+    this.arsenal.select(null);
+    this.banner(why === 'hospital' ? 'DISCHARGED FROM HOSPITAL' : 'RELEASED FROM CUSTODY', 3.2, true, 'Weapons taken · back in 2 minutes');
     if (pl.vehicle) { pl.vehicle.setDriver(null); pl.vehicle = null; }
     this.police.clear();
     for (const v of [...this.traffic.vehicles]) if (v.type === 'police' && !v.ai) this.traffic.remove(v);
@@ -1703,6 +1956,29 @@ export class Game {
      (yaw/pitch from the mouse) around it, a boom that shortens against walls, auto-follow behind
      the direction of travel when the player leaves the mouse alone, speed-based distance + FOV. */
   private camPivot = new THREE.Vector3();
+  /** a knocked-down / thrown person is pushed out of any car body they end up inside, and carried along by it */
+  private keepOutOfCars(p: Ped) {
+    for (const o of this.traffic.vehicles) {
+      if (o.dead || o.type === 'heli' || Math.abs(o.x - p.x) > 7 || Math.abs(o.z - p.z) > 7) continue;
+      const top = o.y + ((o.group.children[0]?.userData.height as number | undefined) ?? 1.6);
+      if (p.y > top || p.y + 1.2 < o.y) continue;
+      const c = Math.cos(o.h), s = Math.sin(o.h), dx = p.x - o.x, dz = p.z - o.z;
+      const lx = dx * c + dz * s, lz = -dx * s + dz * c, ex = o.halfL + 0.3, ez = o.halfW + 0.3;
+      if (Math.abs(lx) >= ex || Math.abs(lz) >= ez) continue;
+      // out through the nearest face; the person's speed along that face's normal is at least the car's
+      const px = ex - Math.abs(lx), pz = ez - Math.abs(lz);
+      const nx = px < pz ? Math.sign(lx) || 1 : 0, nz = px < pz ? 0 : Math.sign(lz) || 1;
+      const wx = nx * c - nz * s, wz = nx * s + nz * c;   // normal in world space
+      if (px < pz) { p.x += wx * px; p.z += wz * px; } else { p.x += wx * pz; p.z += wz * pz; }
+      const vn = p.vx * wx + p.vz * wz, cn = o.vx * wx + o.vz * wz;
+      if (vn < cn + 0.5) { const add = cn + 0.5 - vn; p.vx += wx * add; p.vz += wz * add; }
+    }
+  }
+
+  private aimCam = AIM_CAM.pistol;
+  private camVehs: Vehicle[] = [];
+  private camLift = 0; private hoodCam = false;
+  private fallV = 0;
   private camDist = 4;
   introT = -1;
   private introFrom: THREE.Vector3 | null = null;
@@ -1718,12 +1994,14 @@ export class Game {
     const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
     const armed = !v && this.aiming && this.downT < 0;
     const zoom = armed && this.input.aimHeld;
-    const mult = [1, 1.45, 0.7][this.camMode];
+    // C cycles 3 clearly different views: 0 normal chase, 1 far + high, 2 close (cockpit cam in a car)
+    const far = this.camMode === 1, close = this.camMode === 2;
+    const mult = far ? 1.6 : close ? 0.72 : 1;
     // over-the-shoulder aim eases in (~0.2 s) and out a bit slower, never snaps
     this.aimBlend += ((armed ? 1 : 0) - this.aimBlend) * damp(armed ? 11 : 6);
     const A = v ? 0 : this.aimBlend;
     // sprinting: the camera drops back and the view widens a little (sense of speed)
-    const runT = !v && !armed && pl.speed > 4.0 ? clamp((pl.speed - 4.0) / 1.6, 0, 1) : 0;
+    const runT = !v && !armed && pl.speed > 5.0 ? clamp((pl.speed - 5.0) / 2.0, 0, 1) : 0;
     this.runBlend += (runT - this.runBlend) * damp(runT > this.runBlend ? 1.8 : 3);
     const R = this.runBlend;
     let dist: number, pivotH: number, shoulder = 0, restPitch: number;
@@ -1738,8 +2016,8 @@ export class Game {
       this.revBlend += ((backing ? 1 : 0) - this.revBlend) * damp(backing ? 1.6 : 2.6);
       const Rv = this.revBlend;
       dist = v.spec.camDist * 0.82 * mult * (1 + Math.min(0.3, sp * 0.009)) * (1 + clamp(this.camAcc * 0.011, -0.09, 0.08)) * (1 + 0.16 * Rv);
-      pivotH = v.spec.camHeight * 0.52 * (1 + 0.12 * Rv);
-      restPitch = 0.17 + 0.15 * Rv;
+      pivotH = v.spec.camHeight * 0.52 * (1 + 0.12 * Rv) * (far ? 1.45 : 1);
+      restPitch = 0.17 + 0.15 * Rv + (far ? 0.1 : 0);
       if (this.camIdle > 0.9) {
         // follow the direction the car is actually moving (shows the drift), or its nose when slow;
         // in a corner the view leads a little into the turn (where you are going, not where you were)
@@ -1752,12 +2030,24 @@ export class Game {
         this.camYaw += angleDiff(this.camYaw, want) * damp(rate);
         this.camPitch += (restPitch - this.camPitch) * damp(2.5);
       }
+    } else if (this.chute) {
+      // skydiving / under the canopy: pulled well back and up so the canopy and the ground below are both in view
+      const open = this.chute.phase === 'open' ? this.chute.k : 0;
+      dist = 6 + 3.5 * open; pivotH = 1.2 + 2.2 * open; restPitch = 0.32 - 0.08 * open;
+      if (this.camIdle > 0.6) {
+        this.camYaw += angleDiff(this.camYaw, pl.h) * damp(1.6);
+        this.camPitch += (restPitch - this.camPitch) * damp(2);
+      }
     } else {
-      // aiming: the character stands off to the left third, the crosshair has the right of the screen to itself
-      dist = lerp(3.3 * mult + 0.6 * R, zoom ? 2.4 : 2.8, A);
-      pivotH = lerp(1.55, 1.68, A);
-      shoulder = lerp(0.32, 0.86, A);
-      restPitch = lerp(0.13 - 0.03 * R, 0.05, A);
+      // aiming: the character stands off to the left third, the crosshair has the right of the screen to itself;
+      // per weapon (AIM_CAM): close over the shoulder for handguns, a bit further back for rifles / heavy weapons
+      const ac = AIM_CAM[this.arsenal?.current ?? 'pistol'] ?? AIM_CAM.pistol;
+      if (armed) this.aimCam = ac;
+      const ak = this.aimCam;
+      dist = lerp(3.3 * mult + 0.6 * R, zoom ? ak.zoom : ak.dist, A);
+      pivotH = lerp(far ? 1.95 : close ? 1.5 : 1.55, ak.h, A);
+      shoulder = lerp(close ? 0.45 : 0.32, ak.side, A);
+      restPitch = lerp((far ? 0.25 : 0.13) - 0.03 * R, ak.pitch, A);
       if (!armed && this.camIdle > 1.1 && pl.speed > 1.5) {   // swing in behind the player while they keep moving
         this.camYaw += angleDiff(this.camYaw, pl.h) * damp(pl.speed > 5 ? 2.2 : 1.2);
         this.camPitch += (restPitch - this.camPitch) * damp(1.5);
@@ -1783,9 +2073,24 @@ export class Game {
     const cp = Math.cos(this.camPitch), sn = Math.sin(this.camPitch);
     const bx = -cy0 * cp, by = sn, bz = -sy0 * cp;
     let free = dist;
-    for (let d = 0.6; d <= dist; d += 0.45) {
+    // vehicles near the boom (not your own): the camera must not end up inside a car / bus body
+    const vs = this.camVehs; vs.length = 0;
+    for (const o of this.traffic.vehicles) {
+      if (o.dead || o.type === 'heli' && o.airborne) continue;
+      if (Math.abs(o.x - this.camPivot.x) < dist + 7 && Math.abs(o.z - this.camPivot.z) < dist + 7) vs.push(o);
+    }
+    const carTop = (o: Vehicle) => o.y + ((o.group.children[0]?.userData.height as number | undefined) ?? (o.type === 'bus' ? 3.2 : o.type === 'truck' ? 3 : 1.6));
+    for (let d = 0.6; d <= dist; d += 0.3) {
       const x = this.camPivot.x + bx * d, y = this.camPivot.y + by * d, z = this.camPivot.z + bz * d;
       if (y < 40 && this.world.wallAt(x, z)) { free = Math.max(0.7, d - 0.4); break; }
+      let inCar = false;
+      if (!v) for (const o of vs) {
+        const top = carTop(o) + 0.25;
+        if (y > top || y < o.y - 0.3) continue;
+        const c = Math.cos(o.h), sn2 = Math.sin(o.h), lx = (x - o.x) * c + (z - o.z) * sn2, lz = -(x - o.x) * sn2 + (z - o.z) * c;
+        if (Math.abs(lx) < o.halfL + 0.3 && Math.abs(lz) < o.halfW + 0.3) { inCar = true; break; }
+      }
+      if (inCar) { free = Math.max(0.7, d - 0.35); break; }
     }
     this.camDist += (free - this.camDist) * (free < this.camDist ? damp(25) : damp(2.5));
     if (!this.camInit) this.camDist = free;
@@ -1798,13 +2103,36 @@ export class Game {
       const b = Math.sin(this.bobPhase * 2), sw = Math.sin(this.bobPhase);
       cam.y += b * this.bobAmp; cam.x += rx * sw * this.bobAmp * 0.6; cam.z += rz * sw * this.bobAmp * 0.6;
     }
+    // never inside a car body (your own when backed against a wall, or one you reversed into): rise over its roof.
+    // The lift is smoothed so a car passing the camera doesn't make the view jump.
+    // (in a vehicle only: on foot the boom just shortens; lifting a short boom made a top-down view)
+    let lift = 0;
+    if (v) for (const o of vs) {
+      if (o.type === 'heli' || o === v && v.type === 'heli') continue;
+      const c = Math.cos(o.h), sn2 = Math.sin(o.h), lx = (cam.x - o.x) * c + (cam.z - o.z) * sn2, lz = -(cam.x - o.x) * sn2 + (cam.z - o.z) * c;
+      const ox = Math.max(0, Math.abs(lx) - o.halfL), oz = Math.max(0, Math.abs(lz) - o.halfW), out = Math.hypot(ox, oz);
+      if (out < 1.2) lift = Math.max(lift, carTop(o) + 0.35 + (1.2 - out) * 0.5 - cam.y);
+    }
+    if (lift > this.camLift) this.camLift = lift > this.camLift + 1.5 ? lift : this.camLift + (lift - this.camLift) * damp(30);
+    else this.camLift += (lift - this.camLift) * damp(3);
+    if (this.camLift > 0.01) cam.y += Math.max(0, Math.min(this.camLift, lift + 0.6));
+    // cockpit cam (C, 3rd view): just above the front of the roof, looking down the road (V still looks back)
+    this.hoodCam = !!v && close && v.type !== 'heli' && this.introT < 0;
+    if (this.hoodCam && v) {
+      const top = carTop(v);
+      cam.set(v.x + v.dirX * v.halfL * 0.08, top + 0.12, v.z + v.dirZ * v.halfL * 0.08);
+    }
     const ground = this.world.heightAt(cam.x, cam.z, pl.y) + 0.35;
     if (cam.y < ground) cam.y = ground;
     // indoors: keep the camera under the ceiling of the room it is in (and of the room the player is in)
-    const ceil = Math.min(this.world.ceilingAt(cam.x, cam.z), this.world.ceilingAt(this.camPivot.x, this.camPivot.z));
+    // (only when the player is under that ceiling: not when standing on the roof or flying over it)
+    const pyNow = v ? v.y : pl.y;
+    const c1 = this.world.ceilingAt(cam.x, cam.z), c2 = this.world.ceilingAt(this.camPivot.x, this.camPivot.z);
+    const ceil = Math.min(c1 > pyNow + 1 ? c1 : Infinity, c2 > pyNow + 1 ? c2 : Infinity);
     if (cam.y > ceil - 0.45) cam.y = Math.max(ground, ceil - 0.45);
     this.camInit = true;
     this.camTarget.copy(this.camPivot);
+    if (this.hoodCam) this.camTarget.set(cam.x + cy0 * 20, cam.y - 20 * Math.tan(Math.max(0.02, this.camPitch * 0.35)), cam.z + sy0 * 20);
     // cinematic opening shot: from the menu's aerial view, swoop down behind the player
     if (this.introT >= 0) {
       this.introT += dt;
@@ -1834,7 +2162,7 @@ export class Game {
       this.camera.rotateZ((Math.random() - 0.5) * sh * 0.15);
     }
     const d = this.arsenal?.def;
-    const fov = zoom && d ? d.zoomFov : v ? 60 + Math.min(9, Math.max(0, spd - 12) * 0.18) : lerp(57 + 5 * R, 52, A);
+    const fov = zoom && d ? (this.arsenal.current === 'sniper' ? this.arsenal.scopeFov : d.zoomFov) : v ? 60 + Math.min(9, Math.max(0, spd - 12) * 0.18) : lerp(57 + 5 * R, 52, A);
     if (Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov += (fov - this.camera.fov) * damp(zoom ? 12 : 4); this.camera.updateProjectionMatrix(); }
     // shadow box follows the player, snapped to shadow-map texels so shadows don't shimmer
     const texel = (2 * SHADOW_R) / this.sun.shadow.mapSize.x;
@@ -1885,12 +2213,22 @@ export class Game {
     el.classList.toggle('show', !!text);
   }
 
+  /** small message under the top bar for settings (sound, camera, day / night): not a big banner over the road */
+  private toastUntil = 0;
+  toast(text: string, secs = 1.4) {
+    const el = $('toast');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.add('show');
+    this.toastUntil = this.t + secs;
+  }
+
   banner(text: string, secs: number, small = false, sub = '') {
     const el = $('banner');
     if (!el) return;
     el.textContent = text;
     if (sub) { const s2 = document.createElement('small'); s2.textContent = sub; el.appendChild(s2); }
-    el.style.fontSize = small ? '28px' : '';
+    el.classList.toggle('small', small);
     el.classList.add('show');
     this.bannerUntil = this.t + secs;
   }
@@ -1902,6 +2240,14 @@ export class Game {
       el.style.cssText = 'position:fixed;right:150px;bottom:6px;font:10px monospace;opacity:.6;color:#fff;background:rgba(0,0,0,.45);padding:3px 7px;border-radius:4px;z-index:5;pointer-events:none';
       document.body.appendChild(el); this.fpsEl = el;
     }
+    // FPS / graphics card: hidden unless asked for (F3, or ?fps in the address); always shown as a warning when the
+    // browser has hardware acceleration off (the one case the player needs to act on)
+    if (this.input.tapped('f3')) this.showFps = !this.showFps;
+    // phone button pad: on-foot / driving / flying sets (see globals.css)
+    document.body.classList.toggle('driving', !!v);
+    document.body.classList.toggle('flying', v?.type === 'heli');
+    if (this.input.touchMode) document.querySelector('[data-k=aim]')?.classList.toggle('on', this.input.aimHeld);
+    this.fpsEl.style.display = this.showFps || this.softwareGpu ? '' : 'none';
     if (Math.floor(this.t * 2) !== Math.floor((this.t - dt) * 2)) {
       const gpuShort = this.gpu.replace(/^ANGLE \(|\)$/g, '').split(',').slice(0, 2).join(',').slice(0, 48);
       this.fpsEl.textContent = `FPS ${Math.round(this.fps)} · ${gpuShort}${this.softwareGpu ? ' · HARDWARE ACCELERATION OFF' : ''}`;
@@ -1909,6 +2255,7 @@ export class Game {
     }
     this.hudT -= dt;
     if (this.bannerUntil && this.t > this.bannerUntil) { $('banner')?.classList.remove('show'); this.bannerUntil = 0; }
+    if (this.toastUntil && this.t > this.toastUntil) { $('toast')?.classList.remove('show'); this.toastUntil = 0; }
     const sp = $('speed');
     if (sp) sp.textContent = String(Math.round((v ? Math.abs(v.speed) : pl.speed) * 3.6));
     if (this.hudT <= 0) {

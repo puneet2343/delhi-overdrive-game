@@ -611,8 +611,9 @@ export class Vehicle {
       beta = angleDiff(this.h, phi);
       const sg = Math.sign(beta);
       const u = -clamp(steer, -1, 1) * sg;                    // + into the slide, - opposite lock
-      // ~24 degrees hands-off, up to ~41 steering in, near 0 on opposite lock; off the throttle it straightens up
-      const bT = sg * clamp(0.42 + 0.3 * u, 0, 0.72) * (throttle > 0.3 ? 1 : 0.35) * (brake > 0.3 ? 0.3 : 1);
+      // steering into the slide holds up to ~34 degrees; hands off or opposite lock straightens the car up
+      // (keyboard players let go of the keys and expect the car to come straight)
+      const bT = sg * clamp(0.6 * u, 0, 0.6) * (throttle > 0.3 ? 1 : 0.35) * (brake > 0.3 ? 0.3 : 1);
       if (Math.abs(beta) < 0.07) { this.driftT = 0; this.w *= 0.3; break; }   // straight again: back to normal grip, no swing back
       // the tyres drag the path round towards the nose
       const pathRate = -1.55 * grip * Math.sin(beta) * Math.min(1, sp / 8);
@@ -640,7 +641,7 @@ export class Vehicle {
     this.wheelspin = throttle > 0.5;
     this.braking = brake > 0; this.reversing = false;
     // stays in drift while there is an angle and the throttle is in (or it is still sliding wide)
-    if (this.driftT > 0 && Math.abs(beta) > 0.15 && throttle > 0.3 && brake < 0.3) this.driftT = Math.max(this.driftT, 0.4);
+    if (this.driftT > 0 && Math.abs(beta) > 0.15 && throttle > 0.3 && brake < 0.3 && -steer * Math.sign(beta) > 0.3) this.driftT = Math.max(this.driftT, 0.4);
     this.driftT = Math.max(0, this.driftT - dt);
     return true;
   }
@@ -660,6 +661,8 @@ export class Vehicle {
   kerbKick = 0;
   /** seconds of drift mode left (stability control off) */
   driftT = 0;
+  /** seconds left with the driving assist off (just after a crash, so the hit can spin the car) */
+  assistOff = 0;
   get mass() { return this.spec.mass; }
   /** Moment of inertia factor for spin from off-centre hits. */
   get inertia() { const s = this.spec; return (s.halfLen * s.halfLen) / 3 + 0.4; }
@@ -696,9 +699,14 @@ export class Vehicle {
     const mu = s.mu * surf.mu * (1 - 0.14 * nFlat);
     // drift mode: a pull on the handbrake (or a big power slide) switches the stability control off for a while,
     // so the slide can be held with throttle and opposite lock
-    if (handbrake && Math.hypot(this.vx, this.vz) > 4) this.driftT = 1.8;
+    if (handbrake && Math.hypot(this.vx, this.vz) > 4) this.driftT = 0.9;
     else this.driftT = Math.max(0, this.driftT - dt);
-    const escK = this.driver === 'player' ? (this.driftT > 0 ? 0.08 : 0.75) : 1;
+    const escK = this.driver === 'player' ? (this.driftT > 0 ? 0.08 : 1) : 1;
+    // driving assist (player + police): the tyres hold a clean line like a well-sorted road car. Full throttle
+    // mid-corner no longer spins a rear-drive car or ploughs a 4x4 straight on; slides come from the handbrake.
+    // Off for a moment after a crash so hits still spin the car.
+    const assist = (this.driver === 'player' || this.driver === 'police') && !handbrake && this.driftT <= 0 && !this.flipped && this.assistOff <= 0;
+    this.assistOff = Math.max(0, this.assistOff - dt);
     let fx = Math.cos(this.h), fz = Math.sin(this.h);
     let vF = this.vx * fx + this.vz * fz, vL = this.vx * -fz + this.vz * fx;
     let sp = Math.abs(vF);
@@ -743,6 +751,11 @@ export class Vehicle {
       const df = this.drv === 'f' ? 1 : this.drv === 'a' ? Nf / (Nf + Nr) : 0, dr = 1 - df;
       const bf = this.type === 'bike' ? 0.78 : 0.65;   // brake balance (a bike is mostly front brake)
       let Fxf = Fd * df - sg * Fb * bf, Fxr = Fd * dr - sg * Fb * (1 - bf);
+      if (assist) {
+        // traction control + ABS: drive / brake force never takes the grip the tyres need for the turn
+        const tcK = 0.95 - 0.45 * Math.min(1, Math.abs(steer));
+        Fxf = clamp(Fxf, -capF * tcK, capF * tcK); Fxr = clamp(Fxr, -capR * tcK, capR * tcK);
+      }
       // more torque than grip: wheelspin (traction control just trims the power), and a spinning tyre loses side grip
       for (const ax of [0, 1]) {
         const F = ax ? Fxr : Fxf, cap = ax ? capR : capF;
@@ -760,7 +773,7 @@ export class Vehicle {
       let Fnr = -capR * pac(alR, 11.5) * Math.sqrt(Math.max(0.05, 1 - (Fxr / capR) ** 2));
       if (handbrake && sp > 0.5) {
         // rear wheels locked: they just slide, friction straight against their motion
-        const m = Math.hypot(vF, vLr) || 1, kin = mu * Nr * 0.72;
+        const m = Math.hypot(vF, vLr) || 1, kin = mu * Nr * 0.5;
         Fxr = -vF / m * kin; Fnr = -vLr / m * kin;
         if (Math.abs(Fxr) * h > sp) Fxr = -vF / h;
       }
@@ -778,6 +791,12 @@ export class Vehicle {
       if (this.align) yawAcc += this.align * 6 * Math.min(1, sp / 10) * sg;            // bent steering pulls
       this.vx += (ax * fx - ay * fz) * h; this.vz += (ax * fz + ay * fx) * h;
       this.w += yawAcc * h;
+      // handbrake turn (player): steering with the handbrake pulled swings the tail round quickly, ~90 degrees
+      // from town speeds, like a stunt driver's J-turn into a side street
+      if (handbrake && this.driver === 'player' && sp > 3 && steer !== 0 && this.type !== 'bike') {
+        const wT = clamp(steer, -1, 1) * 2.7 * Math.min(1, sp / 10) * sg;
+        this.w += (wT - this.w) * Math.min(1, h * 4.5);
+      }
       // stability control: no more yaw than the grip can hold (the handbrake turns it off)
       if (!handbrake && sp > 3) {
         const esc = s.esc * escK;
@@ -786,15 +805,27 @@ export class Vehicle {
         // ...and it catches a slide: turns the nose back towards where the car is going
         const beta = Math.atan2(vL, Math.max(sp, 1));
         if (Math.abs(beta) > 0.12 && vF > 0) this.w += (beta - Math.sign(beta) * 0.12) * esc * 0.8 * h;
-        // holding a slide on the throttle keeps drift mode on
-        if (this.driver === 'player' && Math.abs(beta) > 0.25 && throttle > 0.7) this.driftT = Math.max(this.driftT, 0.5);
+      }
+      if (assist && sp > 0.5) {
+        // yaw follows the steering (a clean arc), limited by what the tyres can hold at this speed
+        const wK = (vF * Math.tan(del)) / L, wMax = (mu * g * 1.02) / Math.max(sp, 1.5);
+        this.w += (clamp(wK, -wMax, wMax) - this.w) * Math.min(1, h * 7);
+        this.w = clamp(this.w, -wMax * 1.06, wMax * 1.06);   // never more cornering than the tyres can give
+        // and the sideways slide is damped towards that arc (less on grass and dirt)
+        const cx = Math.cos(this.h), cz = Math.sin(this.h);
+        const f2 = this.vx * cx + this.vz * cz, l2 = -this.vx * cz + this.vz * cx;
+        const lT = this.w * b, nl = l2 + (lT - l2) * Math.min(1, h * 10 * surf.mu);
+        this.vx = cx * f2 - cz * nl; this.vz = cz * f2 + cx * nl;
+        // a hard turn costs speed (tyres scrubbing at the limit)
+        const lat = Math.abs(this.w * f2), sc = Math.min(sp, lat * 0.12 * h);
+        this.vx -= cx * sc * Math.sign(f2); this.vz -= cz * sc * Math.sign(f2);
       }
       // grass and dirt are bumpy: the car wanders a little at speed
       if (surf.bump > 0 && sp > 4) this.w += Math.sin(this.x * 1.7 + this.z * 2.3 + k) * surf.bump * Math.min(1, sp / 20) * h;
       this.h += this.w * h;
       this.x += this.vx * h; this.z += this.vz * h;
       this.accLong += (ax - this.accLong) * Math.min(1, h * 9);
-      axSum += ax; aySum += ay;
+      axSum += ax; aySum += assist ? this.w * vF : ay;
       slide = Math.max(slide, Math.abs(alR), Math.abs(alF) * 0.5);
     }
     // walking pace: plain rolling geometry (no tyre maths at a standstill)
@@ -838,37 +869,46 @@ export class Vehicle {
     let impact = 0;
     // solid box against the world, checked along the path moved this frame (fast cars can't jump through a pole)
     if (this.type !== 'bike' && this.y < 2.5) {
-      const ex = this.x, ez = this.z;
-      const mx = Number.isFinite(this.x0) ? ex - this.x0 : 0, mz = Number.isFinite(this.z0) ? ez - this.z0 : 0;
-      const steps = Math.min(8, Math.max(1, Math.ceil(Math.hypot(mx, mz) / 0.35)));
+      // pass 1: the frame's move in small steps; on a hit, pass 2 carries on with what is left of the move using
+      // the velocity after the hit, so a car glancing off a wall slides along it instead of stopping dead (pinned)
+      let sx0 = Number.isFinite(this.x0) ? this.x0 : this.x, sz0 = Number.isFinite(this.z0) ? this.z0 : this.z;
+      let mx = this.x - sx0, mz = this.z - sz0;
       const fx = Math.cos(this.h), fz = Math.sin(this.h);
-      for (let k = 1; k <= steps; k++) {
-        this.x = ex - mx + (mx * k) / steps; this.z = ez - mz + (mz * k) / steps;
-        let hitHere = false;
-        for (let it = 0; it < 3; it++) {
-          const cs = world.boxContacts(this.x, this.z, fx, fz, this.halfL, this.halfW, this.y);
-          if (!cs.length) break;
-          hitHere = true;
-          for (const c of cs) {
-            this.x += c.nx * c.pen; this.z += c.nz * c.pen;
-            const ox = c.px - this.x, oz = c.pz - this.z;
-            const cvx = this.vx - this.w * oz, cvz = this.vz + this.w * ox;
-            const vn = cvx * c.nx + cvz * c.nz;
-            if (vn >= 0) continue;
-            impact = Math.max(impact, -vn);
-            const e = -vn > 8 ? 0.12 : 0.25;
-            // impulse at the contact point (a corner hit spins the car)
-            const rn = ox * c.nz - oz * c.nx, kInv = 1 + (rn * rn) / this.inertia;
-            const j = (-(1 + e) * vn) / kInv;
-            this.vx += c.nx * j; this.vz += c.nz * j;
-            this.w += (rn * j) / this.inertia * 0.7;
-            // scraping along it costs speed
-            const tx = -c.nz, tz = c.nx, vt = this.vx * tx + this.vz * tz;
-            this.vx -= tx * vt * Math.min(0.35, 0.05 + -vn * 0.03); this.vz -= tz * vt * Math.min(0.35, 0.05 + -vn * 0.03);
+      for (let pass = 0; pass < 2; pass++) {
+        const steps = Math.min(10, Math.max(1, Math.ceil(Math.hypot(mx, mz) / 0.25)));
+        let hitAt = 0;
+        for (let k = 1; k <= steps; k++) {
+          this.x = sx0 + (mx * k) / steps; this.z = sz0 + (mz * k) / steps;
+          let hitHere = false;
+          for (let it = 0; it < 3; it++) {
+            const cs = world.boxContacts(this.x, this.z, fx, fz, this.halfL, this.halfW, this.y, this.vx, this.vz);
+            if (!cs.length) break;
+            hitHere = true;
+            for (const c of cs) {
+              this.x += c.nx * c.pen; this.z += c.nz * c.pen;
+              const ox = c.px - this.x, oz = c.pz - this.z;
+              const cvx = this.vx - this.w * oz, cvz = this.vz + this.w * ox;
+              const vn = cvx * c.nx + cvz * c.nz;
+              if (vn >= 0) continue;
+              impact = Math.max(impact, -vn);
+              const e = -vn > 8 ? 0.12 : 0.2;
+              // impulse at the contact point (a corner hit spins the car)
+              const rn = ox * c.nz - oz * c.nx, kInv = 1 + (rn * rn) / this.inertia;
+              const j = (-(1 + e) * vn) / kInv;
+              this.vx += c.nx * j; this.vz += c.nz * j;
+              this.w += (rn * j) / this.inertia * 0.7;
+              // scraping: friction in proportion to how hard it hit (a light touch slides on, a smash drags)
+              const tx = -c.nz, tz = c.nx, vt = this.vx * tx + this.vz * tz;
+              const dvt = Math.sign(vt) * Math.min(Math.abs(vt), 0.3 * j);
+              this.vx -= tx * dvt; this.vz -= tz * dvt;
+            }
           }
+          if (hitHere) { hitAt = k; break; }
         }
-        if (hitHere) break;   // stopped against it: the rest of this frame's move is cancelled
-        if (k === steps) { this.x = ex; this.z = ez; }
+        if (!hitAt || hitAt === steps) break;
+        // the rest of this frame's move, along the wall
+        const rem = ((steps - hitAt) / steps) * dt;
+        sx0 = this.x; sz0 = this.z; mx = this.vx * rem; mz = this.vz * rem;
       }
       this.x0 = NaN; this.z0 = NaN;
     }
@@ -899,6 +939,7 @@ export class Vehicle {
       this.w += ((ox + r.nx * c.r) * jz - (oz + r.nz * c.r) * jx) / this.inertia * 0.5;
     }
     if (impact > 0) this.speed = this.vx * this.dirX + this.vz * this.dirZ;
+    if (impact > 4) this.assistOff = Math.max(this.assistOff, Math.min(0.8, impact * 0.05));   // a real hit can spin the car
     return Math.max(impact, this.vertical(world, dt));
   }
 
@@ -1338,6 +1379,9 @@ export class Vehicle {
     for (const d of this.doors) {
       if (d.gone) continue;
       if (d.latched) { if (d.ang !== 0) { d.ang = 0; this.poseDoor(d); } continue; }
+      // nobody holds a door open on the move: once the car rolls faster than a walk, it is pulled shut
+      // (a sprung, damaged door still flaps about)
+      if (d.open && !d.loose && Math.abs(vF) > 3) d.open = false;
       const maxA = d.kind === 'scissor' ? 1.2 : 1.12;
       const hinge = d.kind === 'coach' ? -1 : 1;
       for (let n = Math.ceil(dt / 0.01), i = 0; i < n; i++) {
@@ -1451,7 +1495,7 @@ export class Vehicle {
   fly(dt: number, f: number, r: number, up: boolean, down: boolean, world: World, engineOn: boolean): number {
     const g = 9.8;
     const want = engineOn && !this.wrecked && this.burnT < 0 ? 1 : 0;
-    this.rpm += (want - this.rpm) * Math.min(1, dt * (want ? 0.28 : 0.1));
+    this.rpm += (want - this.rpm) * Math.min(1, dt * (want ? 0.75 : 0.1));   // ~3 s from cold to lift-off power
     const ground = this.groundUnder(world);
     const onGround = this.y <= ground + 0.03 && this.vy <= 0.05;
     let col = up ? 1 : down ? -1 : clamp(-this.vy * 0.45, -0.6, 0.6);
@@ -1462,7 +1506,7 @@ export class Vehicle {
     const fx = Math.cos(this.h), fz = Math.sin(this.h);
     let vF = this.vx * fx + this.vz * fz, vL = -this.vx * fz + this.vz * fx;
     const air = !onGround;
-    this.att.p += ((air ? -f * 0.38 : 0) - this.att.p) * Math.min(1, dt * 1.8);
+    this.att.p += ((air ? -f * 0.46 : 0) - this.att.p) * Math.min(1, dt * 2.2);
     this.att.r += ((air ? r * 0.42 * Math.min(1, Math.abs(vF) / 12) : 0) - this.att.r) * Math.min(1, dt * 2.2);
     if (air || this.rpm > 0.85) this.w += (r * (0.95 - 0.4 * Math.min(1, Math.abs(vF) / 40)) * (air ? 1 : 0.6) - this.w) * Math.min(1, dt * 2.5);
     else this.w *= Math.max(0, 1 - dt * 6);

@@ -214,6 +214,7 @@ export class World {
     this.buildGround();
     this.buildRoads();
     this.buildBuildings();
+    this.buildEdge();
     this.buildGraph();
     this.buildTrees(opts.trees);
     const signs = buildSigns(this);
@@ -427,6 +428,102 @@ export class World {
     }
     this.flushTiles();
   }
+
+  /**
+   * The edge of the playable map: a green site-hoarding fence (solid) 60 m past the last road, and beyond it rows of
+   * plain city blocks so the city carries on to the horizon instead of an empty grass plain. One mesh each.
+   */
+  private buildEdge() {
+    const b = this.bounds, M = 60;
+    const E = { x0: b.minx - M, x1: b.maxx + M, z0: b.minz - M, z1: b.maxz + M };
+    const corners: P2[] = [[E.x0, E.z0], [E.x1, E.z0], [E.x1, E.z1], [E.x0, E.z1]];
+    const fence = new Builder();
+    const H = 2.6;
+    for (let i = 0; i < 4; i++) {
+      const a = corners[i], c = corners[(i + 1) % 4];
+      const L = Math.hypot(c[0] - a[0], c[1] - a[1]), ux = (c[0] - a[0]) / L, uz = (c[1] - a[1]) / L, ang = Math.atan2(-uz, ux);
+      const n = Math.ceil(L / 3);
+      for (let k = 0; k < n; k++) {
+        const m = (k + 0.5) * (L / n), x = a[0] + ux * m, z = a[1] + uz * m;
+        fence.box(L / n - 0.06, H - 0.3, 0.06, k % 2 ? 0x2f6b3a : 0x2a6335, x, 0.15 + (H - 0.3) / 2, z, ang);   // green sheet panels
+        fence.box(L / n, 0.22, 0.08, 0xf2f2ee, x, H - 0.05, z, ang);                                         // white top rail
+        fence.box(0.12, H + 0.1, 0.12, 0x5b5f63, a[0] + ux * k * (L / n), (H + 0.1) / 2, a[1] + uz * k * (L / n));   // posts
+      }
+      // solid: a thin slab along the side, with the fence's height
+      const nx = -uz, nz = ux, t = 0.3;
+      const pts: P2[] = [[a[0] - nx * t, a[1] - nz * t], [c[0] - nx * t, c[1] - nz * t], [c[0] + nx * t, c[1] + nz * t], [a[0] + nx * t, a[1] + nz * t]];
+      const xs = pts.map((p) => p[0]), zs = pts.map((p) => p[1]);
+      this.addSolid({ kind: 'poly', pts, minx: Math.min(...xs), maxx: Math.max(...xs), minz: Math.min(...zs), maxz: Math.max(...zs), top: H });
+    }
+    const fm = fence.mesh(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.2 }));
+    fm.receiveShadow = true;
+    this.group.add(fm);
+
+    // the city beyond: blocks in rows outside the fence (facade texture with window rows, roof in plain grey)
+    const cv = document.createElement('canvas'); cv.width = 128; cv.height = 128;
+    const g = cv.getContext('2d')!;
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, 128, 128);
+    for (let f = 0; f < 4; f++) for (let w = 0; w < 4; w++) {
+      g.fillStyle = (f * 7 + w * 3) % 5 === 0 ? '#9fb3c4' : '#5d6f80';
+      g.fillRect(w * 32 + 8, f * 32 + 9, 16, 15);
+      g.fillStyle = '#d8d4cc'; g.fillRect(w * 32 + 6, f * 32 + 24, 20, 2);   // sills
+    }
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, 128, 3);
+    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.anisotropy = 4;
+    const pos: number[] = [], nor: number[] = [], uv: number[] = [], col: number[] = [], idx: number[] = [];
+    const cc = new THREE.Color();
+    const quad = (p: number[][], n: number[], uvs: number[][], c: THREE.Color) => {
+      const o = pos.length / 3;
+      for (let i = 0; i < 4; i++) { pos.push(...p[i]); nor.push(...n); uv.push(...uvs[i]); col.push(c.r, c.g, c.b); }
+      idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
+    };
+    const palette = [0xe9e5dc, 0xf1eee7, 0xd6d1c6, 0xe2dccd, 0xc9c3b4, 0xd9cdb8, 0xe8d9c0, 0xc2c6ca];
+    const rnd = mulberry32(911);
+    const block = (cx: number, cz: number, w: number, d: number, h: number, ang: number) => {
+      const ux = Math.cos(ang), uz = Math.sin(ang), vx = -uz, vz = ux;
+      const P = (a: number, bb: number, y: number) => [cx + ux * a + vx * bb, y, cz + uz * a + vz * bb];
+      cc.setHex(palette[Math.floor(rnd() * palette.length)]);
+      const sides: [number, number, number, number, number][] = [[-w / 2, -d / 2, w / 2, -d / 2, w], [w / 2, -d / 2, w / 2, d / 2, d], [w / 2, d / 2, -w / 2, d / 2, w], [-w / 2, d / 2, -w / 2, -d / 2, d]];
+      for (const [a0, b0, a1, b1, len] of sides) {
+        const ex = (a1 - a0), eb = (b1 - b0), el = Math.hypot(ex, eb);
+        // outward normal in world space
+        const lnx = eb / el, lnb = -ex / el, nx = ux * lnx + vx * lnb, nz = uz * lnx + vz * lnb;
+        quad([P(a0, b0, 0), P(a0, b0, h), P(a1, b1, h), P(a1, b1, 0)], [nx, 0, nz], [[0, 0], [0, h / 14], [len / 12, h / 14], [len / 12, 0]], cc);   // wound to face outwards
+      }
+      const r = cc.clone().multiplyScalar(0.72);
+      quad([P(-w / 2, -d / 2, h), P(-w / 2, d / 2, h), P(w / 2, d / 2, h), P(w / 2, -d / 2, h)], [0, 1, 0], [[0.5, 0.99], [0.5, 0.99], [0.5, 0.99], [0.5, 0.99]], r);
+    };
+    let count = 0;
+    for (let i = 0; i < 4; i++) {
+      const a = corners[i], c = corners[(i + 1) % 4];
+      const L = Math.hypot(c[0] - a[0], c[1] - a[1]), ux = (c[0] - a[0]) / L, uz = (c[1] - a[1]) / L;
+      // the outward side: corners run round the rectangle, outward is to the right of the edge direction here
+      let nx = uz, nz = -ux;
+      const mx = (a[0] + c[0]) / 2 + nx, mz = (a[1] + c[1]) / 2 + nz;
+      if (mx > E.x0 && mx < E.x1 && mz > E.z0 && mz < E.z1) { nx = -nx; nz = -nz; }
+      const ang = Math.atan2(uz, ux);
+      for (const [off, step, hMin, hMax] of [[28, 34, 10, 26], [72, 40, 14, 34], [130, 46, 18, 46], [220, 60, 22, 60], [360, 80, 30, 80]] as const) {
+        for (let m = -off; m < L + off; m += step * (0.8 + rnd() * 0.4)) {
+          const w = step * (0.55 + rnd() * 0.3), d = 14 + rnd() * 12, h = hMin + rnd() * (hMax - hMin);
+          const o = off + rnd() * 10;
+          block(a[0] + ux * m + nx * o, a[1] + uz * m + nz * o, w, d, h, ang);
+          count++;
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeBoundingSphere();
+    const city = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, vertexColors: true, roughness: 0.9 }));
+    city.receiveShadow = false; city.castShadow = false;
+    this.group.add(city);
+    this.edgeBlocks = count;
+  }
+  edgeBlocks = 0;
 
   private buildBuildings() {
     // Buildings are grouped into 300 m tiles so off-screen tiles are culled (and skipped in the
@@ -802,10 +899,10 @@ export class World {
     }
     return false;
   }
-  /** Inside a building footprint (camera collision). */
-  wallAt(x: number, z: number): boolean {
+  /** Inside a building footprint (camera collision). With a height, low walls / fences under it don't count. */
+  wallAt(x: number, z: number, y = 0): boolean {
     for (const s of this.solids.query(x, z, 1, this._solids)) {
-      if (s.kind === 'poly' && x > s.minx && x < s.maxx && z > s.minz && z < s.maxz && pointInPoly(x, z, s.pts)) return true;
+      if (s.kind === 'poly' && x > s.minx && x < s.maxx && z > s.minz && z < s.maxz && y < topOf(s) + 0.3 && pointInPoly(x, z, s.pts)) return true;
     }
     return false;
   }
@@ -859,7 +956,9 @@ export class World {
    * touches, the deepest contact: push direction for the box (nx, nz), depth, and the contact point. Unlike a chain of
    * circles this has real corners, so poles, trees and walls can't slip into the car's corners.
    */
-  boxContacts(cx: number, cz: number, fx: number, fz: number, hl: number, hw: number, y = 0): { nx: number; nz: number; pen: number; px: number; pz: number }[] {
+  boxContacts(cx: number, cz: number, fx: number, fz: number, hl: number, hw: number, y = 0, mvx = 0, mvz = 0): { nx: number; nz: number; pen: number; px: number; pz: number }[] {
+    // moving: a push that would shove the car on through a thin wall (fence, parapet) is the wrong way out
+    const mv = Math.hypot(mvx, mvz), ux = mv > 0.5 ? mvx / mv : 0, uz = mv > 0.5 ? mvz / mv : 0;
     const out: { nx: number; nz: number; pen: number; px: number; pz: number }[] = [];
     if (y > 2.5) return out;   // up on a flyover deck
     const sx = -fz, sz = fx;   // the car's right-hand side axis
@@ -891,12 +990,15 @@ export class World {
         for (const p of pts) {
           const w = toW(p.a, p.b), x = cx + w.x, z = cz + w.z;
           if (x < s.minx || x > s.maxx || z < s.minz || z > s.maxz || !pointInPoly(x, z, s.pts)) continue;
-          let bx = 0, bz = 0, bd = Infinity;
+          let bx = 0, bz = 0, bd = Infinity, bs = Infinity;
           for (let i = 0; i < s.pts.length; i++) {
             const A = s.pts[i], B = s.pts[(i + 1) % s.pts.length];
             const q = closestOnSeg(x, z, A[0], A[1], B[0], B[1]);
             const d = Math.hypot(x - q.x, z - q.z);
-            if (d < bd) { bd = d; bx = q.x; bz = q.z; }
+            // score: distance, plus a penalty for pushing the car further the way it is going
+            const along = d > 1e-6 ? ((q.x - x) * ux + (q.z - z) * uz) / d : 0;
+            const sc = d + (along > 0.3 ? 1.5 : 0);
+            if (sc < bs) { bs = sc; bd = d; bx = q.x; bz = q.z; }
           }
           if (bd > 1e-6 && (!best || bd > best.pen)) best = { nx: (bx - x) / bd, nz: (bz - z) / bd, pen: bd, px: x, pz: z };
         }
@@ -922,6 +1024,12 @@ export class World {
       if (s.kind !== 'poly' || x < s.minx || x > s.maxx || z < s.minz || z > s.maxz || !pointInPoly(x, z, s.pts)) continue;
       const t = topOf(s);
       if (t <= y + 1.2 && t > best) best = t;
+    }
+    // the Parliament roofs (the walls alone are solid; this is the lid)
+    if (this.estate) for (const r of this.estate.roofs) {
+      if (r.y > y + 1.2 || r.y <= best || x < r.minx || x > r.maxx || z < r.minz || z > r.maxz || !pointInPoly(x, z, r.pts)) continue;
+      if (r.holes.some((h) => pointInPoly(x, z, h))) continue;
+      best = r.y;
     }
     return best;
   }
