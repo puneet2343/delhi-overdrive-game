@@ -26,16 +26,16 @@ interface Player { human: Human; x: number; z: number; y: number; h: number; veh
 
 const $ = (id: string) => document.getElementById(id);
 
-/** Golden-hour look: warm low sun, blue-ish sky fill so shadows stay readable (not dark, not an orange filter). */
-const SUNSET = { fog: 0xe2bf9a, hemiSky: 0x9db4dc, hemiGround: 0x7a5e44, hemi: 0.55, env: 0.8, bg: 1.0, sun: 0xffb36a, sunI: 3.3 };
+/** Afternoon look (Delhi, ~2:30 pm): high white sun, clear blue sky with a little haze at the horizon. */
+const DAYLIGHT = { fog: 0xcdd9e6, hemiSky: 0xbcd3f2, hemiGround: 0x76705e, hemi: 0.5, env: 0.85, bg: 1.0, sun: 0xfff3e0, sunI: 3.1 };
 
 export class Game {
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(62, 1, 0.5, 2600);
-  sun = new THREE.DirectionalLight(0xffb36a, 3.3);
-  /** where the sun is from the player: low in the west-south-west (Delhi, a winter evening), 13° up for the light */
-  private sunOff = (() => { const az = Math.atan2(0.41, -0.91), el = 13 * Math.PI / 180, D = 230; return new THREE.Vector3(Math.cos(el) * Math.cos(az) * D, Math.sin(el) * D, Math.cos(el) * Math.sin(az) * D); })();
+  sun = new THREE.DirectionalLight(0xfff3e0, 3.1);
+  /** where the sun is from the player: south-south-west, 38° up (Delhi, early afternoon) */
+  private sunOff = (() => { const az = Math.atan2(0.82, -0.57), el = 38 * Math.PI / 180, D = 230; return new THREE.Vector3(Math.cos(el) * Math.cos(az) * D, Math.sin(el) * D, Math.cos(el) * Math.sin(az) * D); })();
   private skyBg: THREE.Texture | null = null;
   private hemi: THREE.HemisphereLight | null = null;
   private headSpots: THREE.SpotLight[] = [];
@@ -242,11 +242,11 @@ export class Game {
   }
 
   private setupScene() {
-    // golden hour: a physically based sky (sun just above the horizon) rendered once into the background and the
-    // reflections (cars, glass, wet-looking roads pick up the warm horizon); no per-frame cost
-    this.buildSunsetSky();
-    this.scene.fog = new THREE.Fog(new THREE.Color(SUNSET.fog), 420, this.lowGpu ? 1700 : 2300);
-    const hemi = new THREE.HemisphereLight(SUNSET.hemiSky, SUNSET.hemiGround, SUNSET.hemi);
+    // afternoon: a physically based sky rendered once into the background and the reflections
+    // (cars and glass pick up the blue sky); no per-frame cost
+    this.buildDaySky();
+    this.scene.fog = new THREE.Fog(new THREE.Color(DAYLIGHT.fog), 420, this.lowGpu ? 1700 : 2300);
+    const hemi = new THREE.HemisphereLight(DAYLIGHT.hemiSky, DAYLIGHT.hemiGround, DAYLIGHT.hemi);
     this.hemi = hemi;
     this.scene.add(hemi);
     // the player's headlamps: two real spot lights (always in the scene so turning them on costs nothing)
@@ -1206,13 +1206,13 @@ export class Game {
       this.sun.intensity = 0.25; this.sun.color.setHex(0x9fb4ff);
       if (this.hemi) this.hemi.intensity = 0.12;
     } else {
-      sc.background = this.skyBg ?? new THREE.Color(SUNSET.fog);
-      sc.environmentIntensity = SUNSET.env;
-      (sc.fog as THREE.Fog).color.setHex(SUNSET.fog);
-      this.sun.intensity = SUNSET.sunI; this.sun.color.setHex(SUNSET.sun);
-      if (this.hemi) this.hemi.intensity = SUNSET.hemi;
+      sc.background = this.skyBg ?? new THREE.Color(DAYLIGHT.fog);
+      sc.environmentIntensity = DAYLIGHT.env;
+      (sc.fog as THREE.Fog).color.setHex(DAYLIGHT.fog);
+      this.sun.intensity = DAYLIGHT.sunI; this.sun.color.setHex(DAYLIGHT.sun);
+      if (this.hemi) this.hemi.intensity = DAYLIGHT.hemi;
     }
-    this.banner(on ? 'Night' : 'Evening', 1.2);
+    this.banner(on ? 'Night' : 'Day', 1.2);
   }
 
   /* ------------------------------------------------------------ weapons */
@@ -1843,11 +1843,11 @@ export class Game {
     this.sun.target.position.set(sx, 0, sz);
   }
 
-  private buildSunsetSky() {
+  private buildDaySky() {
     const sky = new Sky(); sky.scale.setScalar(1000);
     const u = sky.material.uniforms;
-    u.turbidity.value = 8.5; u.rayleigh.value = 2.4; u.mieCoefficient.value = 0.007; u.mieDirectionalG.value = 0.88;
-    const dir = this.sunOff.clone().setY(0).normalize(), el = 3 * Math.PI / 180;   // the visible sun sits lower than the light
+    u.turbidity.value = 4; u.rayleigh.value = 1.3; u.mieCoefficient.value = 0.004; u.mieDirectionalG.value = 0.8;
+    const dir = this.sunOff.clone().setY(0).normalize(), el = 38 * Math.PI / 180;   // same place as the light
     u.sunPosition.value.set(dir.x * Math.cos(el), Math.sin(el), dir.z * Math.cos(el));
     const sc = new THREE.Scene(); sc.add(sky);
     const rt = new THREE.WebGLCubeRenderTarget(512, { type: THREE.HalfFloatType });
@@ -1860,8 +1860,8 @@ export class Game {
     pm.dispose(); sky.geometry.dispose(); sky.material.dispose();
     this.skyBg = rt.texture;
     this.scene.background = rt.texture;
-    this.scene.backgroundIntensity = SUNSET.bg;
-    this.scene.environmentIntensity = SUNSET.env;
+    this.scene.backgroundIntensity = DAYLIGHT.bg;
+    this.scene.environmentIntensity = DAYLIGHT.env;
   }
 
   private updateAudio() {

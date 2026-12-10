@@ -18,7 +18,7 @@ export async function loadAssets(base: string, renderer: THREE.WebGLRenderer, mo
     t.anisotropy = aniso;
     tex[n] = t;
   });
-  // (the daytime sky photo is no longer loaded: the evening sky is generated in the game, see Game.buildSunsetSky)
+  // (the daytime sky photo is no longer loaded: the sky is generated in the game, see Game.buildDaySky)
   await Promise.all(jobs);
 }
 
