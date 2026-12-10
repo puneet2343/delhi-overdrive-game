@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import { Builder, clamp, pick, angleDiff } from './util';
 import type { World, GRef } from './world';
-import { vehicleModel, seatedHuman, SeatKind } from './models';
+import { vehicleModel, vehicleLod, vehicleMid, seatedHuman, SeatKind } from './models';
 
-export type VType = 'auto' | 'erick' | 'car' | 'bike' | 'bus' | 'truck' | 'police' | 'sport';
+export type VType = 'auto' | 'erick' | 'car' | 'bike' | 'bus' | 'truck' | 'police' | 'sport' | 'heli';
+
+/** Suspension: natural frequency (Hz), damping ratio, body pitch / roll per m/s^2 of acceleration (rad), wheel travel (m). */
+export interface Susp { f: number; z: number; pitch: number; roll: number; travel: number }
 
 export interface Spec {
   name: string; maxSpeed: number; accel: number; brake: number; steer: number; wheelbase: number;
@@ -13,6 +16,7 @@ export interface Spec {
   mu: number; front: number; cgh: number; drv: 'f' | 'r' | 'a'; esc: number;
   /** how much damage it takes before it catches fire */
   hp: number;
+  susp?: Susp;
 }
 /* Real-world-ish numbers: accel = launch acceleration (m/s^2), brake = full braking (m/s^2, never more
    than the tyres can give), maxSpeed in m/s (x3.6 = km/h). */
@@ -25,7 +29,56 @@ export const SPECS: Record<VType, Spec> = {
   truck:  { name: 'Goods Truck', maxSpeed: 25, accel: 1.6, brake: 5.5, steer: 0.55, wheelbase: 4.2, radius: 1.3, halfLen: 3.6, mass: 4, camDist: 12, camHeight: 4.8, mu: 0.8, front: 0.45, cgh: 0.3, drv: 'r', esc: 6, hp: 600 },
   sport:  { name: 'Supercar', maxSpeed: 84, accel: 9, brake: 10.8, steer: 0.52, wheelbase: 2.7, radius: 1.0, halfLen: 2.2, mass: 1.6, camDist: 7.2, camHeight: 2.5, mu: 1.15, front: 0.43, cgh: 0.16, drv: 'r', esc: 2, hp: 360 },
   police: { name: 'Police Car', maxSpeed: 50, accel: 5.5, brake: 9.2, steer: 0.56, wheelbase: 2.5, radius: 1.0, halfLen: 2.0, mass: 1.6, camDist: 7.5, camHeight: 2.9, mu: 1.0, front: 0.55, cgh: 0.26, drv: 'a', esc: 5, hp: 400 },
+  heli:   { name: 'Helicopter', maxSpeed: 72, accel: 4, brake: 4, steer: 0.5, wheelbase: 3, radius: 1.35, halfLen: 4.6, mass: 2.9, camDist: 19, camHeight: 6.5, mu: 0.6, front: 0.5, cgh: 0.3, drv: 'a', esc: 0, hp: 520 },
 };
+
+/* Each luxury model drives like the real car: kerb weight (tonnes, used for crashes), 0-100 km/h time -> launch
+   acceleration, top speed (m/s), driven wheels, wheelbase and size, grip, centre of gravity, and how its suspension
+   rides (a Rolls-Royce floats, a Lamborghini is stiff). */
+const MODEL_SPECS: Record<string, Partial<Spec>> = {
+  rangerover: { name: 'Range Rover', maxSpeed: 62, accel: 5.9, brake: 8.8, steer: 0.56, wheelbase: 2.88, radius: 1.0, halfLen: 2.42, mass: 2.5, camDist: 8.2, camHeight: 3.2, mu: 0.92, front: 0.52, cgh: 0.3, drv: 'a', esc: 5, hp: 560, susp: { f: 1.05, z: 0.3, pitch: 0.0052, roll: 0.0110, travel: 0.12 } },
+  rolls: { name: 'Rolls-Royce Ghost', maxSpeed: 69, accel: 6.4, brake: 9.2, steer: 0.54, wheelbase: 3.3, radius: 1.0, halfLen: 2.68, mass: 2.45, camDist: 8.6, camHeight: 3.0, mu: 0.95, front: 0.5, cgh: 0.23, drv: 'r', esc: 6, hp: 600, susp: { f: 0.9, z: 0.27, pitch: 0.0043, roll: 0.0081, travel: 0.11 } },
+  gclass: { name: 'Mercedes G-Class', maxSpeed: 61, accel: 7.0, brake: 8.6, steer: 0.57, wheelbase: 2.89, radius: 1.0, halfLen: 2.38, mass: 2.55, camDist: 8.2, camHeight: 3.3, mu: 0.9, front: 0.53, cgh: 0.35, drv: 'a', esc: 5, hp: 640, susp: { f: 1.25, z: 0.3, pitch: 0.0049, roll: 0.0127, travel: 0.13 } },
+  sclass: { name: 'Mercedes S-Class', maxSpeed: 69, accel: 7.2, brake: 9.8, steer: 0.55, wheelbase: 3.16, radius: 1.0, halfLen: 2.53, mass: 2.25, camDist: 8.2, camHeight: 2.9, mu: 1.0, front: 0.52, cgh: 0.21, drv: 'r', esc: 5, hp: 500, susp: { f: 1.12, z: 0.33, pitch: 0.0036, roll: 0.0072, travel: 0.1 } },
+  bmw7: { name: 'BMW 7 Series', maxSpeed: 69, accel: 6.6, brake: 9.8, steer: 0.55, wheelbase: 3.07, radius: 0.98, halfLen: 2.5, mass: 2.05, camDist: 8.2, camHeight: 2.9, mu: 1.0, front: 0.51, cgh: 0.21, drv: 'r', esc: 4, hp: 480, susp: { f: 1.3, z: 0.36, pitch: 0.0035, roll: 0.0068, travel: 0.1 } },
+  urus: { name: 'Lamborghini Urus', maxSpeed: 86, accel: 9.0, brake: 11, steer: 0.54, wheelbase: 3.0, radius: 1.02, halfLen: 2.53, mass: 2.2, camDist: 8.2, camHeight: 3.0, mu: 1.12, front: 0.56, cgh: 0.24, drv: 'a', esc: 3, hp: 500, susp: { f: 1.6, z: 0.42, pitch: 0.0024, roll: 0.0051, travel: 0.09 } },
+  lambo: { name: 'Lamborghini Aventador Roadster', maxSpeed: 95, accel: 10.6, brake: 11.5, drv: 'a', mass: 1.6, susp: { f: 2.0, z: 0.45, pitch: 0.0017, roll: 0.0034, travel: 0.07 } },
+  bmw: { name: 'BMW M4', maxSpeed: 69, accel: 8.2, brake: 10.5, drv: 'r', mass: 1.55, mu: 1.08, susp: { f: 1.8, z: 0.42, pitch: 0.0021, roll: 0.0043, travel: 0.08 } },
+  merc: { name: 'Mercedes SL 65 AMG', maxSpeed: 88, accel: 8.6, brake: 10.8, drv: 'r', mass: 1.9, mu: 1.08, susp: { f: 1.7, z: 0.4, pitch: 0.0022, roll: 0.0047, travel: 0.08 } },
+};
+const DEFAULT_SUSP: Susp = { f: 1.4, z: 0.35, pitch: 0.0042, roll: 0.0085, travel: 0.1 };
+
+let uidCount = 0;
+/** Tyre grip, rolling drag and bumpiness on each surface. */
+const SURF = {
+  road: { mu: 1, roll: 1, drag: 0, bump: 0 },
+  path: { mu: 0.9, roll: 1.4, drag: 0.15, bump: 0.15 },
+  grass: { mu: 0.66, roll: 2.5, drag: 0.55, bump: 1.1 },
+};
+
+/* ---------------- lamps: soft additive glows (one sprite each, only drawn near the camera) ---------------- */
+let glowTex: THREE.Texture | null = null;
+function lampTex(): THREE.Texture {
+  if (glowTex) return glowTex;
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.18, 'rgba(255,255,255,0.95)');
+  gr.addColorStop(0.35, 'rgba(255,255,255,0.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  glowTex = new THREE.CanvasTexture(c); glowTex.colorSpace = THREE.SRGBColorSpace;
+  return glowTex;
+}
+const lampMats = new Map<number, THREE.SpriteMaterial>();
+function lampMat(color: number): THREE.SpriteMaterial {
+  let m = lampMats.get(color);
+  if (!m) { m = new THREE.SpriteMaterial({ map: lampTex(), color, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, toneMapped: false }); lampMats.set(color, m); }
+  return m;
+}
+interface Lamp { s: THREE.Sprite; kind: 'head' | 'tail' | 'rev' | 'ind'; side: number; front: boolean; broken: boolean; size: number }
+interface Door { p: THREE.Object3D; key: string; side: number; fd: number; kind: 'swing' | 'scissor' | 'coach'; ang: number; vel: number; open: boolean; latched: boolean; loose: boolean; gone: boolean }
+/** Loose parts (doors torn off) bouncing about the road. */
+interface Debris { o: THREE.Object3D; vx: number; vy: number; vz: number; wx: number; wy: number; wz: number; t: number; rest: boolean }
 
 const TYRE = 0x1d1c1b, GLASS = 0x2f4250, CHROME = 0xb9bcbf, SKIN = [0x8d5a3b, 0xa56b45, 0x7a4b2f, 0xc08860];
 
@@ -90,8 +143,9 @@ function model(type: VType, colour?: number): { body: THREE.Mesh; lights?: THREE
         b.box(3.72, 0.22, 1.67, 0x1d3f8f, 0, 0.82, 0);    // blue band
         b.box(3.72, 0.08, 1.67, 0xd0302a, 0, 0.98, 0);    // red pin-stripe
         b.box(0.5, 0.12, 1.2, 0x222222, -0.3, 1.8, 0);
-        const red = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.55), new THREE.MeshBasicMaterial({ color: 0xff2020 }));
-        const blue = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.55), new THREE.MeshBasicMaterial({ color: 0x2050ff }));
+        const red = beacon(beaconRed);
+        const blue = beacon(beaconBlue);
+        red.scale.set(1.14, 1.14, 1.1); blue.scale.set(1.14, 1.14, 1.1);
         red.position.set(-0.3, 1.92, 0.3); blue.position.set(-0.3, 1.92, -0.3);
         lights = [red, blue];
       }
@@ -157,6 +211,11 @@ function riderModel(type: VType): THREE.Mesh {
 
 /* ---- damage you can see: bullet holes, cracked / smashed glass, dents ---- */
 const holeGeo = new THREE.CircleGeometry(0.03, 10);
+// police beacons: one shape and two colours shared by every police car (a new shape per car = an upload stall on spawn)
+const beaconGeo = new THREE.BoxGeometry(0.35, 0.14, 0.5);
+const beaconRed = new THREE.MeshBasicMaterial({ color: 0xff2020 });
+const beaconBlue = new THREE.MeshBasicMaterial({ color: 0x2050ff });
+function beacon(mat: THREE.Material) { const m = new THREE.Mesh(beaconGeo, mat); m.userData.shared = true; return m; }
 /** blood sprayed on the glass / door inside when the driver is shot */
 const splatGeo = new THREE.PlaneGeometry(0.45, 0.45);
 let splatMat: THREE.MeshStandardMaterial | null = null;
@@ -177,6 +236,34 @@ function bloodMat(): THREE.MeshStandardMaterial {
   return splatMat;
 }
 const holeMat = new THREE.MeshStandardMaterial({ color: 0x0b0b0b, roughness: 0.9, metalness: 0.2, polygonOffset: true, polygonOffsetFactor: -4 });
+/** Bullet hole, blood and cracked glass samples, drawn once while the game loads (else the first shot stalls a frame). */
+export function vehicleFxSamples(): THREE.Object3D[] {
+  return [new THREE.Mesh(holeGeo, holeMat), new THREE.Mesh(splatGeo, bloodMat()), new THREE.Mesh(splatGeo, crackedGlass())];
+}
+/** Dents waiting to be pressed in: a crash only queues them, a few milliseconds' worth is done per frame. */
+interface DentJob { m: THREE.Mesh; lp: THREE.Vector3; ld: THREE.Vector3; R: number; dep: number; i: number }
+const dentJobs: DentJob[] = [];
+/** Work through queued dents for at most `ms` milliseconds (called once per frame). */
+export function dentWork(ms = 2) {
+  const end = performance.now() + ms;
+  while (dentJobs.length && performance.now() < end) {
+    const j = dentJobs[0];
+    const pos = j.m.geometry.attributes.position as THREE.BufferAttribute;
+    const stop = Math.min(pos.count, j.i + 4000);
+    let moved = false;
+    for (let i = j.i; i < stop; i++) {
+      const dx = pos.getX(i) - j.lp.x, dy = pos.getY(i) - j.lp.y, dz = pos.getZ(i) - j.lp.z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > j.R * j.R) continue;
+      const f = 1 - Math.sqrt(d2) / j.R, push = j.dep * f * f * (0.75 + Math.random() * 0.5);
+      pos.setXYZ(i, pos.getX(i) + j.ld.x * push, pos.getY(i) + j.ld.y * push - j.dep * 0.15 * f, pos.getZ(i) + j.ld.z * push);
+      moved = true;
+    }
+    j.i = stop;
+    if (moved) pos.needsUpdate = true;
+    if (stop >= pos.count) { dentJobs.shift(); j.m.geometry.computeBoundingSphere(); }
+  }
+}
 let crackTex: THREE.CanvasTexture | null = null;
 function crackedGlass(): THREE.MeshStandardMaterial {
   if (!crackTex) {
@@ -203,7 +290,7 @@ const isGlass = (m: THREE.Mesh) => { const mt = m.material as THREE.MeshStandard
 export interface AIState {
   ref: GRef; s: number; lane: number; target: number; pushX: number; pushZ: number; wait: number;
   /** the road chosen for after the coming junction (so the driver can slow down and swing into it) */
-  next?: GRef; nextLane?: number; turn?: number;
+  next?: GRef; nextLane?: number; turn?: number; turnSign?: number;
   /** the road just left, for the second half of the corner */
   prev?: GRef; prevLane?: number;
 }
@@ -234,8 +321,10 @@ export class Vehicle {
   wrecked = false;
   /** Burnt-out shell: blacken every material once. */
   wreck() {
-    this.wrecked = true; this.speed = 0; this.ai = null;
+    this.wrecked = true; this.speed = 0; this.ai = null; this.marked = true;
     if (this.lights) this.lights.forEach((l) => (l.visible = false));
+    this.lampList.forEach((l) => { l.broken = true; l.s.visible = false; });
+    for (const d of this.doors) if (!d.gone) { if (Math.random() < 0.35) this.detachDoor(d, 2); else { d.loose = true; d.latched = false; d.vel = 3; } }
     this.rider.visible = false;
     this.group.traverse((o) => {
       const m = o as THREE.Mesh;
@@ -250,6 +339,11 @@ export class Vehicle {
     });
   }
 
+  /** the model file this car uses (its own handling, name, lamps, doors) */
+  model = '';
+  /** never cleared away by the traffic (the helicopter on its pad) */
+  keep = false;
+  userData: Record<string, unknown> = {};
   constructor(public type: VType, colour?: number) {
     this.spec = SPECS[type];
     this.hp = this.spec.hp;
@@ -258,20 +352,49 @@ export class Vehicle {
     const m = real ? { body: real, lights: undefined as THREE.Mesh[] | undefined } : model(type, colour);
     if (real && type === 'police') {
       const h = real.userData.height as number;
-      const red = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.14, 0.5), new THREE.MeshBasicMaterial({ color: 0xff2020 }));
-      const blue = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.14, 0.5), new THREE.MeshBasicMaterial({ color: 0x2050ff }));
+      const red = beacon(beaconRed);
+      const blue = beacon(beaconBlue);
       red.position.set(-0.1, h - 0.1, 0.25); blue.position.set(-0.1, h - 0.1, -0.25); red.scale.setScalar(0.6); blue.scale.setScalar(0.6);
       m.lights = [red, blue];
     }
     this.realModel = !!real;
     this.drv = this.spec.drv;
     if (String(real?.userData.key ?? '').startsWith('lambo')) this.drv = 'a';
+    if (type === 'heli') { this.flyY = 0; this.rpm = 0; }
     if (real) {
       real.userData.shared = true;   // geometry shared with every car of this model
       const flip = Math.abs((real.children[0]?.rotation.y ?? 0)) > 1;   // model turned round in its holder
       real.traverse((o) => { if (o.userData.wheel && o.userData.r) this.wheels.push({ m: o, front: o.userData.front !== flip, r: o.userData.r, sign: flip ? -1 : 1 }); });
     }
     this.group.add(m.body);
+    if (real) {
+      this.model = String(real.userData.file ?? '');
+      const ms = MODEL_SPECS[this.model];
+      if (ms) { this.spec = { ...this.spec, ...ms }; this.hp = this.spec.hp; this.drv = this.spec.drv; }
+      // wheel corners in the car's frame (suspension), doors, lamps
+      this.group.updateMatrixWorld(true);
+      const p = new THREE.Vector3();
+      for (const w of this.wheels) {
+        w.m.getWorldPosition(p);
+        w.lx = p.x; w.lz = p.z; w.ci = (p.x > 0 ? 0 : 2) + (p.z > 0 ? 1 : 0); w.baseY = w.m.position.y;
+      }
+      real.traverse((o) => {
+        const u = o.userData;
+        if (u.door) this.doors.push({ p: o, key: u.door, side: u.side, fd: u.fd, kind: u.kind, ang: 0, vel: 0, open: false, latched: true, loose: false, gone: false });
+        if (u.part) this.rotors.push({ o, axis: u.axis, tail: u.part === 'tail' });
+      });
+      const lod = vehicleLod(real);
+      if (lod && type !== 'heli' && real.children[0]) {
+        this.full = real.children[0];
+        this.lod = lod.clone();
+        this.lod.visible = false; this.lod.userData.lod = true;
+        real.add(this.lod);
+        const mid = vehicleMid(real);
+        if (mid) { this.mid = mid.clone(); this.mid.visible = false; this.mid.userData.lod = true; real.add(this.mid); }
+      }
+      const lamps = real.userData.lamps as { head: number[][]; tail: number[][] } | undefined;
+      if (lamps) this.buildLamps(lamps);
+    }
     this.lights = m.lights;
     if (m.lights) m.lights.forEach((l) => this.group.add(l));
     this.rider = riderModel(type);
@@ -312,6 +435,8 @@ export class Vehicle {
   pitch = 0; roll = 0; wp = 0; wr = 0;
   private groundPitch = 0;
   landImpact = 0;
+  /** landing speed waiting to be taken by the springs */
+  landKick = 0;
   /* ---------------- tyres: front-left, front-right, rear-left, rear-right (right = local +z side) */
   flat = [false, false, false, false];
   get flatCount() { return this.flat.filter(Boolean).length; }
@@ -350,11 +475,84 @@ export class Vehicle {
   }
   pitchVis = 0; rollVis = 0; slip = 0;
   private pitchV = 0; private rollV = 0;
-  private accLong = 0; private accLat = 0;
+  accLong = 0; accLat = 0;
   /** driven wheels of this car (the Lamborghini is four-wheel drive, the BMW and Mercedes rear-drive) */
   drv: 'f' | 'r' | 'a' = 'f';
   /** wheels spinning / locked / sliding right now (for smoke, sound) */
   wheelspin = false;
+  /**
+   * Held drift (player's car, after a handbrake flick or a power slide): the car slides with its nose at an angle
+   * to where it is going. Steering into the slide widens the angle, opposite lock narrows it and drives out,
+   * throttle keeps the speed up, lifting or braking scrubs it off. The path bends towards the nose, so a drift
+   * carries the car round a corner. Returns false when the car is not drifting (normal tyre model runs).
+   */
+  private driftStep(dt: number, throttle: number, brake: number, steer: number, handbrake: boolean): boolean {
+    if (this.driver !== 'player' || this.type === 'bike' || this.type === 'heli' || handbrake || this.flipped || this.driftT <= 0) return false;
+    const s = this.spec, g = 9.8;
+    let sp = Math.hypot(this.vx, this.vz);
+    if (sp < 5) { this.driftT = 0; return false; }
+    let phi = Math.atan2(this.vz, this.vx);
+    let beta = angleDiff(this.h, phi);   // velocity direction minus heading
+    // just after a handbrake flick a small angle is enough to start; later a straightened car leaves the drift
+    if (Math.abs(beta) > 1.9) { this.driftT = 0; return false; }
+    if (Math.abs(beta) < 0.1) { if (this.driftT < 1.0) this.driftT = 0; return false; }   // a fresh flick: let the slide build
+    const surf = this.surface === 'grass' ? SURF.grass : this.surface === 'path' ? SURF.path : SURF.road;
+    const grip = s.mu * surf.mu;
+    const N = 4, h = dt / N;
+    for (let k = 0; k < N; k++) {
+      phi = Math.atan2(this.vz, this.vx);
+      beta = angleDiff(this.h, phi);
+      const sg = Math.sign(beta);
+      const u = -clamp(steer, -1, 1) * sg;                    // + into the slide, - opposite lock
+      // ~24 degrees hands-off, up to ~41 steering in, near 0 on opposite lock; off the throttle it straightens up
+      const bT = sg * clamp(0.42 + 0.3 * u, 0, 0.72) * (throttle > 0.3 ? 1 : 0.35) * (brake > 0.3 ? 0.3 : 1);
+      if (Math.abs(beta) < 0.07) { this.driftT = 0; this.w *= 0.3; break; }   // straight again: back to normal grip, no swing back
+      // the tyres drag the path round towards the nose
+      const pathRate = -1.55 * grip * Math.sin(beta) * Math.min(1, sp / 8);
+      // nose follows the wanted angle to the path
+      const hT = phi - bT;
+      const wWant = pathRate + angleDiff(this.h, hT) * 4.5;
+      this.w += (wWant - this.w) * Math.min(1, h * 9);
+      // speed: throttle pushes, a sideways tyre scrubs, brakes slow
+      const push = throttle * s.accel * 0.6 * Math.max(0, 1 - (sp / s.maxSpeed) ** 2);
+      const scrub = g * grip * 0.2 * Math.abs(Math.sin(beta)) + 0.00038 * sp * sp + (throttle === 0 ? 0.8 : 0) + brake * s.brake * 0.55 + surf.drag;
+      sp = Math.max(0, sp + (push - scrub) * h);
+      phi += pathRate * h;
+      this.vx = Math.cos(phi) * sp; this.vz = Math.sin(phi) * sp;
+      this.h += this.w * h;
+      this.x += this.vx * h; this.z += this.vz * h;
+      this.accLat += (sp * pathRate - this.accLat) * Math.min(1, h * 8);
+      this.accLong += (push - scrub - this.accLong) * Math.min(1, h * 9);
+    }
+    // wheels point down the road (opposite lock), held drift keeps the rear tyres smoking
+    const fx = Math.cos(this.h), fz = Math.sin(this.h);
+    const vF = this.vx * fx + this.vz * fz, vL = -this.vx * fz + this.vz * fx;
+    this.steerVis += (clamp(Math.atan2(vL, Math.max(vF, 1)), -s.steer, s.steer) - this.steerVis) * Math.min(1, dt * 8);
+    this.speed = vF;
+    this.slip += (1 - this.slip) * Math.min(1, dt * 6);
+    this.wheelspin = throttle > 0.5;
+    this.braking = brake > 0; this.reversing = false;
+    // stays in drift while there is an angle and the throttle is in (or it is still sliding wide)
+    if (this.driftT > 0 && Math.abs(beta) > 0.15 && throttle > 0.3 && brake < 0.3) this.driftT = Math.max(this.driftT, 0.4);
+    this.driftT = Math.max(0, this.driftT - dt);
+    return true;
+  }
+
+  /** unique id (tyre marks join up per tyre) */
+  readonly uid = ++uidCount;
+  /** Where each tyre touches the ground (world x, z), front or rear. */
+  wheelSpots(): { x: number; z: number; front: boolean }[] {
+    const c = Math.cos(this.h), sn = Math.sin(this.h);
+    const ws = this.wheels.filter((w) => w.lx !== undefined);
+    const list = ws.length >= 3 ? ws.map((w) => ({ lx: w.lx!, lz: w.lz! }))
+      : [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([f, sd]) => ({ lx: f * this.spec.halfLen * 0.68, lz: sd * 0.78 }));
+    return list.map((w) => ({ x: this.x + w.lx * c - w.lz * sn, z: this.z + w.lx * sn + w.lz * c, front: w.lx > 0 }));
+  }
+  /** road / path / grass under the car, and a jolt when it crosses a kerb */
+  surface: 'road' | 'path' | 'grass' = 'road';
+  kerbKick = 0;
+  /** seconds of drift mode left (stability control off) */
+  driftT = 0;
   get mass() { return this.spec.mass; }
   /** Moment of inertia factor for spin from off-centre hits. */
   get inertia() { const s = this.spec; return (s.halfLen * s.halfLen) / 3 + 0.4; }
@@ -376,9 +574,23 @@ export class Vehicle {
     }
     if (this.flipped) { throttle = 0; brake = 1; steer = 0; handbrake = true; }
     if (this.type === 'bike' && handbrake) { brake = Math.max(brake, 0.7); throttle = 0; handbrake = false; hold = true; }   // a bike's handbrake is just the back brake
+    if (this.driftStep(dt, throttle, brake, steer, handbrake)) return this.collideWorld(world, dt);
     const g = 9.8, nFlat = this.flatCount;
     const L = s.wheelbase, b = L * s.front, a = L - b;          // CG to front axle (a), to rear axle (b)
-    const mu = s.mu * (1 - 0.14 * nFlat);
+    // what the tyres are on: grass and dirt give much less grip and drag at the wheels; kerbs jolt the body
+    const moving = Math.hypot(this.vx, this.vz) > 0.3;
+    if (moving && (this.driver === 'player' || this.driver === null) && world.surfaceAt) {
+      const sf = world.surfaceAt(this.x, this.z, this.y);
+      if ((sf === 'road') !== (this.surface === 'road')) this.kerbKick = Math.min(1, Math.hypot(this.vx, this.vz) / 12);   // over the kerb
+      this.surface = sf;
+    } else if (!moving) this.surface = this.surface || 'road';
+    const surf = this.surface === 'grass' ? SURF.grass : this.surface === 'path' ? SURF.path : SURF.road;
+    const mu = s.mu * surf.mu * (1 - 0.14 * nFlat);
+    // drift mode: a pull on the handbrake (or a big power slide) switches the stability control off for a while,
+    // so the slide can be held with throttle and opposite lock
+    if (handbrake && Math.hypot(this.vx, this.vz) > 4) this.driftT = 1.8;
+    else this.driftT = Math.max(0, this.driftT - dt);
+    const escK = this.driver === 'player' ? (this.driftT > 0 ? 0.08 : 0.75) : 1;
     let fx = Math.cos(this.h), fz = Math.sin(this.h);
     let vF = this.vx * fx + this.vz * fz, vL = this.vx * -fz + this.vz * fx;
     let sp = Math.abs(vF);
@@ -391,7 +603,8 @@ export class Vehicle {
     this.steerVis += clamp(want - this.steerVis, -rate * dt, rate * dt);
     const del = this.steerVis, cd = Math.cos(del), sd = Math.sin(del);
     const pac = (al: number, B: number) => Math.sin(1.45 * Math.atan(B * al));
-    const tc = s.esc >= 3;   // ordinary cars have traction control: no wheelspin, just less push
+    // ordinary cars have traction control: no wheelspin, just less push (off in drift mode: the rear spins up)
+    const tc = s.esc >= 3 && !(this.driver === 'player' && this.driftT > 0);
     const iz = this.type === 'bus' || this.type === 'truck' ? 1.25 : 1;
     const vTop = s.maxSpeed * (1 - 0.14 * nFlat);
     const flatSide = nFlat ? (this.flat[1] ? 1 : 0) + (this.flat[3] ? 0.6 : 0) - (this.flat[0] ? 1 : 0) - (this.flat[2] ? 0.6 : 0) : 0;
@@ -410,7 +623,7 @@ export class Vehicle {
       let Fd = 0, Fb = 0;
       if (throttle > 0) {
         if (vF < -0.5) Fb += throttle * s.brake;
-        else Fd = throttle * s.accel * (1 - 0.15 * nFlat) * Math.max(0, 1 - (vF / vTop) ** 2) * (1 + 0.3 * Math.max(0, 1 - vF / 10));
+        else Fd = throttle * s.accel * (1 - 0.15 * nFlat) * (1 - 0.5 * this.engineDmg) * Math.max(0, 1 - (vF / vTop) ** 2) * (1 + 0.3 * Math.max(0, 1 - vF / 10));
       }
       if (brake > 0) {
         if (vF > 0.5) Fb += brake * s.brake;
@@ -443,23 +656,33 @@ export class Vehicle {
         Fxr = -vF / m * kin; Fnr = -vLr / m * kin;
         if (Math.abs(Fxr) * h > sp) Fxr = -vF / h;
       }
-      // rolling resistance, engine braking, air drag
-      let Fres = 0.16 + 0.00038 * vF * vF + (throttle === 0 && brake === 0 ? 0.5 : 0);
+      // rolling resistance (much more on grass), engine braking when you lift off, air drag
+      let Fres = 0.16 * surf.roll + surf.drag * Math.min(1, sp / 8) + 0.00038 * vF * vF + (throttle === 0 && brake === 0 ? 0.55 + 0.012 * sp : 0);
+      // tyres pushed sideways scrub speed off (a hard turn or a slide slows the car)
+      Fres += (Math.abs(Fnf) * Math.abs(Math.sin(alF)) + Math.abs(Fnr) * Math.abs(Math.sin(alR))) * 0.6;
       Fres = -sg * Math.min(Fres, sp / h);
-      const ax = Fxf * cd - Fnf * sd + Fxr + Fres;
+      // gravity along the road: slower up a flyover ramp, faster coming down
+      const Fgrade = this.airborne ? 0 : -g * Math.sin(this.groundPitch);
+      const ax = Fxf * cd - Fnf * sd + Fxr + Fres + Fgrade;
       const ay = Fxf * sd + Fnf * cd + Fnr;
       let yawAcc = (a * (Fxf * sd + Fnf * cd) - b * Fnr) / (a * b * iz);
       if (flatSide) yawAcc += (flatSide * 0.7 + Math.sin(this.x * 0.9 + this.z * 0.7) * 0.15 * nFlat) * Math.min(1, sp / 12) * sg;
+      if (this.align) yawAcc += this.align * 6 * Math.min(1, sp / 10) * sg;            // bent steering pulls
       this.vx += (ax * fx - ay * fz) * h; this.vz += (ax * fz + ay * fx) * h;
       this.w += yawAcc * h;
       // stability control: no more yaw than the grip can hold (the handbrake turns it off)
       if (!handbrake && sp > 3) {
+        const esc = s.esc * escK;
         const wLim = (mu * g * 1.12) / sp;
-        if (Math.abs(this.w) > wLim) this.w -= (this.w - Math.sign(this.w) * wLim) * Math.min(1, h * s.esc);
+        if (Math.abs(this.w) > wLim) this.w -= (this.w - Math.sign(this.w) * wLim) * Math.min(1, h * esc);
         // ...and it catches a slide: turns the nose back towards where the car is going
         const beta = Math.atan2(vL, Math.max(sp, 1));
-        if (Math.abs(beta) > 0.12 && vF > 0) this.w += (beta - Math.sign(beta) * 0.12) * s.esc * 0.8 * h;
+        if (Math.abs(beta) > 0.12 && vF > 0) this.w += (beta - Math.sign(beta) * 0.12) * esc * 0.8 * h;
+        // holding a slide on the throttle keeps drift mode on
+        if (this.driver === 'player' && Math.abs(beta) > 0.25 && throttle > 0.7) this.driftT = Math.max(this.driftT, 0.5);
       }
+      // grass and dirt are bumpy: the car wanders a little at speed
+      if (surf.bump > 0 && sp > 4) this.w += Math.sin(this.x * 1.7 + this.z * 2.3 + k) * surf.bump * Math.min(1, sp / 20) * h;
       this.h += this.w * h;
       this.x += this.vx * h; this.z += this.vz * h;
       this.accLong += (ax - this.accLong) * Math.min(1, h * 9);
@@ -480,6 +703,8 @@ export class Vehicle {
     }
     if (world.inWater(this.x, this.z) && this.y < 0.5) { this.vx *= 1 - 2.5 * dt; this.vz *= 1 - 2.5 * dt; }
     this.speed = vF;
+    this.braking = (brake > 0 && vF > 0.4) || (throttle > 0 && vF < -0.4) || (hold && brake > 0 && !!this.driver);
+    this.reversing = vF < -0.3 && brake > 0 && !hold;
     this.wheelspin = spin && sp > 1;
     const sliding = (slide > 0.2 && sp > 5) || (handbrake && sp > 4) || this.wheelspin ? 1 : 0;
     this.slip += clamp(sliding - this.slip, -dt * 4, dt * 6);
@@ -505,7 +730,11 @@ export class Vehicle {
     let impact = 0;
     for (const c of this.circles()) {
       const p = { x: c.x, z: c.z };
-      const r = world.resolveCircle(p, c.r, this.y);
+      let r = world.resolveCircle(p, c.r, this.y);
+      if (!r.hit && this.y > 0.6 && !this.airborne) {   // up on a flyover: the parapets hold the car on the deck
+        const bw = world.bridgeWall(c.x, c.z, this.y, c.r);
+        if (bw) { p.x = c.x + bw.nx * bw.pen; p.z = c.z + bw.nz * bw.pen; r = { hit: true, nx: bw.nx, nz: bw.nz }; }
+      }
       if (!r.hit) continue;
       this.x += p.x - c.x; this.z += p.z - c.z;
       // contact point velocity (includes spin)
@@ -562,6 +791,7 @@ export class Vehicle {
         if (Math.abs(rollN) > 1.35 && this.type !== 'bike') {   // came down on its side / roof
           this.flipped = true; this.roll = Math.sign(rollN) * Math.PI; this.pitch = 0; this.wr = this.wp = 0;
         } else { this.roll = rollN; this.wr *= -0.3; this.wp *= -0.3; }
+        this.landKick = Math.max(this.landKick, impact);
         if (impact > 4) { this.vy = impact * 0.22; this.vx *= 0.8; this.vz *= 0.8; }
         else { this.vy = 0; this.airborne = false; }
       }
@@ -597,7 +827,7 @@ export class Vehicle {
   private bodyMeshes(): THREE.Mesh[] {
     const out: THREE.Mesh[] = [];
     const walk = (o: THREE.Object3D) => {
-      if (o === this.seat || o.userData.wheel || o === this.rider || o.userData.decal) return;
+      if (o === this.seat || o.userData.wheel || o === this.rider || o.userData.decal || o.userData.lod) return;
       const m = o as THREE.Mesh;
       if (m.isMesh && !(m as THREE.SkinnedMesh).isSkinnedMesh && m.visible) out.push(m);
       for (const c of o.children) walk(c);
@@ -613,6 +843,7 @@ export class Vehicle {
     const h = hits[0];
     if (!h) return null;
     const m = h.object as THREE.Mesh;
+    this.marked = true;
     if (isGlass(m) || m.userData.cracked) {
       if (!m.userData.cracked) { m.userData.cracked = true; m.material = crackedGlass(); return 'glass'; }
       if (Math.random() < 0.5) { m.visible = false; return 'smash'; }   // falls out
@@ -647,11 +878,13 @@ export class Vehicle {
     sp.scale.setScalar(0.6 + Math.random() * 0.6);
   }
   /** Smash every window (explosions, rolling over). */
-  smashGlass() { for (const m of this.bodyMeshes()) if (isGlass(m) || m.userData.cracked) m.visible = false; }
+  smashGlass() { this.marked = true; for (const m of this.bodyMeshes()) if (isGlass(m) || m.userData.cracked) m.visible = false; }
   /** Crumple the body around a world point, pushed in by `depth` metres. */
   dent(wx: number, wy: number, wz: number, depth: number) {
-    depth = Math.min(0.2, depth);
+    depth = Math.min(0.24, depth);
     if (depth < 0.01 || !this.realModel) return;
+    this.marked = true;
+    this.zoneHit(wx, wz, depth);
     // a hit right at the centre means "somewhere on the bumper": use the end we were moving towards
     if (Math.hypot(wx - this.x, wz - this.z) < 0.6) {
       const sg = this.speed >= 0 ? 1 : -1, L = this.spec.halfLen * 0.95;
@@ -662,30 +895,30 @@ export class Vehicle {
     const sc = new THREE.Vector3(), lp = new THREE.Vector3(), ld = new THREE.Vector3(), inv = new THREE.Matrix4();
     for (const m of this.bodyMeshes()) {
       if (isGlass(m)) continue;
-      if (!m.userData.ownGeo) { m.geometry = m.geometry.clone(); m.userData.ownGeo = true; }   // this car only
       m.getWorldScale(sc);
-      const k = 1 / Math.max(1e-4, sc.x), R = 0.75 * k, dep = depth * k;
+      const k = 1 / Math.max(1e-4, sc.x), R = (0.6 + depth * 2.2) * k, dep = depth * k;
       inv.copy(m.matrixWorld).invert();
       lp.copy(P).applyMatrix4(inv);
-      ld.copy(inward).transformDirection(inv);
-      const pos = m.geometry.attributes.position as THREE.BufferAttribute;
-      let moved = false;
-      for (let i = 0; i < pos.count; i++) {
-        const dx = pos.getX(i) - lp.x, dy = pos.getY(i) - lp.y, dz = pos.getZ(i) - lp.z;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 > R * R) continue;
-        const f = 1 - Math.sqrt(d2) / R, push = dep * f * f * (0.75 + Math.random() * 0.5);
-        pos.setXYZ(i, pos.getX(i) + ld.x * push, pos.getY(i) + ld.y * push - dep * 0.15 * f, pos.getZ(i) + ld.z * push);
-        moved = true;
+      // parts the dent can't reach are left alone (copying every part of the car at once froze the game ~40 ms)
+      if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+      const bs = m.geometry.boundingSphere!;
+      if (bs.center.distanceTo(lp) > bs.radius + R) continue;
+      if (!m.userData.ownGeo) {
+        // this car only: a copy of just the positions; normals, UVs and the index stay shared with the model
+        const src = m.geometry, g = new THREE.BufferGeometry();
+        for (const n in src.attributes) g.setAttribute(n, n === 'position' ? src.attributes[n].clone() : src.attributes[n]);
+        g.setIndex(src.index); g.groups = src.groups; g.boundingSphere = src.boundingSphere!.clone();
+        m.geometry = g; m.userData.ownGeo = true;
       }
-      if (moved) { pos.needsUpdate = true; m.geometry.computeBoundingSphere(); }
+      ld.copy(inward).transformDirection(inv);
+      if (dentJobs.length < 400) dentJobs.push({ m, lp: lp.clone(), ld: ld.clone(), R, dep, i: 0 });
     }
+    dentWork(1.5);   // start straight away; the rest follows over the next frames
   }
 
   /** Name shown to the player (the model's own name for the supercars). */
   get name(): string {
-    const k = this.group.children[0]?.userData.key as string | undefined;
-    return ({ 'lambo:': 'Lamborghini Aventador Roadster', 'bmw:': 'BMW M4', 'merc:': 'Mercedes SL 65 AMG' } as Record<string, string>)[k ?? ''] ?? this.spec.name;
+    return (this.group.children[0]?.userData.name as string | undefined) ?? this.spec.name;
   }
   /** Camera position, set by the game each frame (drivers are only drawn near the camera). */
   static cam = { x: 0, z: 0 };
@@ -694,6 +927,21 @@ export class Vehicle {
   private seat: THREE.Object3D | null = null;
   private seatPlayer = false;
   private seatName: string | undefined;
+  /** Where the driver sits, in the car's own frame (x forward, z to the driver's side). */
+  driverSeat() { return this.seatSpot(); }
+  /** True for vehicles you climb into through a door (not bikes, autos). */
+  get hasDoors() { return this.doors.some((d) => !d.gone && d.key === this.driverDoorKey); }
+  /** World point outside the driver's door (where you stand to open it), and car-frame half width. */
+  driverDoorSpot(out = 0.55): { x: number; z: number } {
+    const sp = this.seatSpot();
+    const W = ((this.group.children[0]?.userData.width as number | undefined) ?? 1.9) / 2;
+    const side = this.type === 'bike' || this.type === 'auto' || this.type === 'erick' ? 1 : Math.sign(sp.z) || 1;
+    // stand in the opening, just behind the swinging door (hinge is at its front edge)
+    const hinge = this.driverDoorKey !== null ? this.driverHingeX : null;
+    const lx = hinge !== null ? hinge - 0.95 : sp.x - 0.2, lz = side * (Math.max(W, 0.5) + out);
+    const c = Math.cos(this.h), sn = Math.sin(this.h);
+    return { x: this.x + lx * c - lz * sn, z: this.z + lx * sn + lz * c };
+  }
   private seatSpot(): { kind: SeatKind; x: number; y: number; z: number } {
     const L = (this.group.children[0]?.userData.length as number | undefined) ?? this.spec.halfLen * 2;
     switch (this.type) {
@@ -702,13 +950,16 @@ export class Vehicle {
       case 'auto': case 'erick': return { kind: 'auto', x: 0.2, y: 0.74, z: 0 };
       case 'bike': return { kind: 'bike', x: -0.18, y: 0.8, z: 0 };
       case 'sport': return { kind: 'car', x: -0.1, y: 0.36, z: 0.36 };   // low seat
-      default: return { kind: 'car', x: L * 0.02, y: 0.5, z: 0.34 };   // right-hand drive, front seat
+      default: {   // right-hand drive, front seat; higher up in an SUV
+        const H = (this.group.children[0]?.userData.height as number | undefined) ?? 1.45;
+        return { kind: 'car', x: L * 0.02, y: 0.5 + Math.max(0, H - 1.45) * 0.6, z: 0.36 };
+      }
     }
   }
   /** A real person at the wheel while someone drives it (created lazily, only near the camera). */
   private updateSeat() {
     const want = this.realModel && !this.wrecked && !this.flipped && (this.driver === 'ai' || this.driver === 'police' || this.driver === 'player' || this.occDead);
-    const near = Math.hypot(this.x - Vehicle.cam.x, this.z - Vehicle.cam.z) < 90;
+    const near = Math.hypot(this.x - Vehicle.cam.x, this.z - Vehicle.cam.z) < 45;
     if (!want || !near) { if (this.seat) this.seat.visible = false; return; }
     const isP = this.driver === 'player';
     if (!this.seat || this.seatPlayer !== isP || (isP && this.seatName !== Vehicle.playerModel)) {
@@ -729,25 +980,298 @@ export class Vehicle {
       this.seat.position.set(sp.x + hy * Math.sin(th), hy * (1 - Math.cos(th)), sp.z);
     }
   }
-  private wheels: { m: THREE.Object3D; front: boolean; r: number; sign: number; ci?: number; baseY?: number }[] = [];
-  private wheelRot = 0; private lastSync = -1;
-  sync(t: number) {
-    const sdt = this.lastSync < 0 ? 0 : Math.min(0.1, Math.max(0, t - this.lastSync));
-    this.lastSync = t;
-    this.updateSeat();
-    if (this.wheels.length) {
-      // wheels roll with the forward speed (locked when the handbrake slides the car) and the front ones steer
-      const vF = this.vx * Math.cos(this.h) + this.vz * Math.sin(this.h);
-      const r = this.wheels[0].r;
-      this.wheelRot -= (vF / r) * sdt;
-      for (const w of this.wheels) {
-        w.m.rotation.z = this.wheelRot * w.sign;
-        w.m.rotation.y = w.front ? -this.steerVis * 0.9 : 0;
+  /* ================= lamps ================= */
+  private lampList: Lamp[] = [];
+  /** 0 off, 1 dipped, 2 main beam */
+  headMode = 0;
+  braking = false; reversing = false;
+  /** -1 left, 1 right, 2 hazard warning, 0 off */
+  indicator = 0;
+  /** night: every driver has the lamps on */
+  static night = false;
+  private buildLamps(L: { head: number[][]; tail: number[][] }) {
+    // the lamp finder returns many hits per lens: merge them into at most two glows per side at each end
+    // (every glow is its own draw call and its own matrix to update)
+    const merge = (pts: number[][]) => {
+      const out: number[][] = [];
+      for (const side of [-1, 1]) {
+        const ps = pts.filter((p) => (Math.sign(p[2]) || 1) === side).sort((a, b) => Math.abs(b[2]) - Math.abs(a[2]));
+        const groups: number[][][] = [];
+        for (const p of ps) { const g = groups.find((q) => Math.hypot(q[0][1] - p[1], q[0][2] - p[2]) < 0.32); if (g) g.push(p); else groups.push([p]); }
+        for (const g of groups.slice(0, 2)) out.push([0, 1, 2].map((i) => g.reduce((a, q) => a + q[i], 0) / g.length));
+      }
+      return out;
+    };
+    L = { head: merge(L.head), tail: merge(L.tail) };
+    const add = (kind: Lamp['kind'], p: number[], color: number, front: boolean, dz = 0, dy = 0) => {
+      const sp = new THREE.Sprite(lampMat(color));
+      sp.position.set(p[0] + (front ? 0.04 : -0.04), p[1] + dy, p[2] + dz);
+      sp.visible = false; sp.userData.decal = true; sp.renderOrder = 2;
+      sp.matrixAutoUpdate = false; sp.updateMatrix();   // fixed on the body: only rebuilt when its size changes
+      this.group.add(sp);
+      this.lampList.push({ s: sp, kind, side: Math.sign(p[2]) || 1, front, broken: false, size: 0 });
+    };
+    for (const p of L.head) { add('head', p, 0xfff4dc, true); add('ind', p, 0xff9a1a, true, Math.sign(p[2]) * 0.17, -0.05); }
+    for (const p of L.tail) { add('tail', p, 0xff1e14, false); add('rev', p, 0xffffff, false, -Math.sign(p[2]) * 0.2, -0.06); add('ind', p, 0xff9a1a, false, Math.sign(p[2]) * 0.13, 0.02); }
+  }
+  private updateLamps(t: number) {
+    if (!this.lampList.length) return;
+    const near = !this.wrecked && Math.hypot(this.x - Vehicle.cam.x, this.z - Vehicle.cam.z) < 140;
+    const blink = Math.floor(t * 2.8) % 2 === 0;
+    const head = this.driver || this.headMode ? Math.max(this.headMode, Vehicle.night && this.driver ? 1 : 0) : 0;
+    for (const L of this.lampList) {
+      let size = 0;
+      if (near && !L.broken) {
+        // smaller by day (a lit lens), bigger halos at night
+        const k = Vehicle.night ? 1.5 : 1;
+        if (L.kind === 'head') size = (head === 2 ? 0.95 : head === 1 ? 0.62 : 0) * k;
+        else if (L.kind === 'tail') size = (this.braking ? 0.62 : head ? 0.34 : 0) * k;
+        else if (L.kind === 'rev') size = this.reversing ? 0.42 * k : 0;
+        else size = blink && (this.indicator === 2 || (this.indicator !== 0 && this.indicator === L.side)) ? 0.45 * k : 0;
+      }
+      if (size !== L.size) { L.size = size; L.s.visible = size > 0; if (size) { L.s.scale.setScalar(size); L.s.updateMatrix(); } }
+    }
+  }
+  /** Smash the lamps at one end (and one side) of the car. */
+  breakLamps(front: boolean, side: number) {
+    let n = 0;
+    for (const L of this.lampList) if (L.front === front && !L.broken && (side === 0 || L.side === side)) { L.broken = true; n++; L.s.visible = false; L.size = 0; }
+    return n;
+  }
+  get headlightsWork() { return this.lampList.filter((l) => l.kind === 'head' && !l.broken).length; }
+
+  /* ================= doors ================= */
+  doors: Door[] = [];
+  rotors: { o: THREE.Object3D; axis: 'x' | 'y' | 'z'; tail: boolean }[] = [];
+  /** 'driver' = front right (right-hand drive), 'all', or a door key (FL FR RL RR) */
+  /** The real driver's door: the front door on the seat side (models loaded turned round have their labels swapped). */
+  private driverKey: string | null | undefined;
+  private get driverDoorKey(): string | null {
+    if (this.driverKey !== undefined) return this.driverKey;
+    if (!this.doors.length) return (this.driverKey = null);
+    this.group.updateMatrixWorld(true);
+    const sz = this.seatSpot().z, v = new THREE.Vector3();
+    let best: Door | null = null, bx = -Infinity;
+    for (const d of this.doors) {
+      this.group.worldToLocal(d.p.getWorldPosition(v));
+      if (Math.sign(v.z) === Math.sign(sz || 1) && v.x > bx) { bx = v.x; best = d; }
+    }
+    if (best) this.driverHingeX = bx;
+    return (this.driverKey = (best ?? this.doors[0]).key);
+  }
+  private driverHingeX: number | null = null;
+  setDoor(which: string, open: boolean) {
+    const dk = which === 'driver' ? this.driverDoorKey : null;
+    for (const d of this.doors) {
+      if (d.gone || !(which === 'all' || d.key === which || (which === 'driver' && d.key === dk))) continue;
+      d.open = open;
+      if (open) { d.latched = false; if (d.vel < 0.5) d.vel = 1.2; }
+    }
+  }
+  toggleDoor(which: string) {
+    const dk = which === 'driver' ? this.driverDoorKey : null;
+    const d = this.doors.find((q) => !q.gone && (which === 'all' || q.key === which || (which === 'driver' && q.key === dk)));
+    if (d) this.setDoor(which, !d.open);
+  }
+  get anyDoorOpen() { return this.doors.some((d) => !d.gone && d.ang > 0.05); }
+  private updateDoors(dt: number) {
+    if (!this.doors.length || dt <= 0) return;
+    const vF = this.vx * Math.cos(this.h) + this.vz * Math.sin(this.h);
+    for (const d of this.doors) {
+      if (d.gone) continue;
+      if (d.latched) { if (d.ang !== 0) { d.ang = 0; this.poseDoor(d); } continue; }
+      const maxA = d.kind === 'scissor' ? 1.2 : 1.12;
+      const hinge = d.kind === 'coach' ? -1 : 1;
+      for (let n = Math.ceil(dt / 0.01), i = 0; i < n; i++) {
+        const h = dt / n;
+        let tq = 0;
+        if (!d.loose) tq += 26 * ((d.open ? maxA * 0.94 : -0.15) - d.ang);       // a hand / the check strap holds it
+        tq -= 5 * d.vel;
+        if (d.kind === 'scissor') { if (d.loose) tq -= 7 * Math.cos(d.ang); }    // struts hold it up unless broken
+        else {
+          tq -= hinge * this.accLong * 0.9 * Math.cos(d.ang);                     // brake: it swings open, accelerate: it slams
+          tq -= hinge * 0.0045 * vF * Math.abs(vF) * Math.sin(d.ang + 0.08);      // the wind pushes it shut (a coach door: open)
+        }
+        d.vel += tq * h; d.ang += d.vel * h;
+        if (d.ang > maxA) { d.ang = maxA; d.vel = -Math.abs(d.vel) * 0.3; }
+        if (d.ang <= 0) {
+          if (d.loose) { d.ang = 0; d.vel = Math.abs(d.vel) * 0.35; }
+          else { d.ang = 0; d.vel = 0; d.latched = true; d.open = false; break; }
+        }
+      }
+      // the wind tears an open door off at speed
+      if (d.ang > 0.5 && Math.abs(vF) > 24 && Math.random() < dt * 2) { this.detachDoor(d); continue; }
+      this.poseDoor(d);
+    }
+  }
+  private poseDoor(d: Door) {
+    if (d.kind === 'scissor') { d.p.rotation.set(0, d.side * d.fd * d.ang * 0.12, -d.fd * d.ang); return; }
+    d.p.rotation.y = (d.kind === 'coach' ? -1 : 1) * d.side * d.fd * d.ang;
+  }
+  /** A door comes off and bounces down the road. */
+  detachDoor(d: Door, kick = 1) {
+    if (d.gone) return;
+    d.gone = true;
+    const scene = this.group.parent;
+    if (!scene) { d.p.visible = false; return; }
+    this.group.updateMatrixWorld(true);
+    const o = d.p;
+    const m = o.matrixWorld.clone();
+    o.parent?.remove(o);
+    m.decompose(o.position, o.quaternion, o.scale);
+    scene.add(o);
+    const c = Math.cos(this.h), sn = Math.sin(this.h), sx = -sn * d.side, sz = c * d.side;   // outward on the door's side
+    Vehicle.debris.push({ o, vx: this.vx + sx * 3 * kick, vy: 1.5 + Math.random() * 2 * kick, vz: this.vz + sz * 3 * kick,
+      wx: (Math.random() - 0.5) * 6, wy: (Math.random() - 0.5) * 4, wz: (Math.random() - 0.5) * 6, t: 0, rest: false });
+    if (Vehicle.debris.length > 24) { const old = Vehicle.debris.shift()!; old.o.parent?.remove(old.o); }
+  }
+  static debris: Debris[] = [];
+  static updateDebris(dt: number, world: World) {
+    const q = new THREE.Quaternion(), e = new THREE.Euler(), up = new THREE.Vector3(), flat = new THREE.Quaternion();
+    for (const d of Vehicle.debris) {
+      d.t += dt;
+      if (d.rest) continue;
+      d.vy -= 9.8 * dt;
+      d.o.position.x += d.vx * dt; d.o.position.y += d.vy * dt; d.o.position.z += d.vz * dt;
+      e.set(d.wx * dt, d.wy * dt, d.wz * dt); q.setFromEuler(e); d.o.quaternion.multiply(q);
+      const gy = world.heightAt(d.o.position.x, d.o.position.z, d.o.position.y) + 0.06;
+      if (d.o.position.y < gy) {
+        d.o.position.y = gy;
+        d.vy = Math.abs(d.vy) * 0.3; d.vx *= 0.6; d.vz *= 0.6; d.wx *= 0.5; d.wy *= 0.5; d.wz *= 0.5;
+        // settle flat on the road (panel face down)
+        up.set(0, 0, 1).applyQuaternion(d.o.quaternion);
+        flat.setFromUnitVectors(up, new THREE.Vector3(0, up.y >= 0 ? 1 : -1, 0)).multiply(d.o.quaternion);
+        d.o.quaternion.slerp(flat, 0.35);
+        if (Math.hypot(d.vx, d.vz) < 0.4 && d.vy < 0.8) { d.rest = true; d.o.quaternion.copy(flat); }
       }
     }
-    if (this.occDead && !this.realModel && !this.wrecked) { this.rider.visible = true; this.rider.rotation.z = -0.5; }
-    this.group.position.set(this.x, this.y, this.z);
-    this.group.rotation.y = -this.h;
+  }
+
+  /* ================= damage you can feel ================= */
+  /** crush per side (0..1+): front smashes the lamps and then the engine, sides spring and tear the doors */
+  zone = { front: 0, rear: 0, left: 0, right: 0 };
+  /** bent steering after a front-corner hit (pulls to one side) */
+  align = 0;
+  /** engine damage 0..1: less power, steam then smoke from the bonnet */
+  get engineDmg() { return this.type === 'heli' ? Math.max(0, 1 - this.hp / this.maxHp - 0.4) : clamp((this.zone.front - 0.55) / 0.6, 0, 1); }
+  private zoneHit(wx: number, wz: number, depth: number) {
+    const dx = wx - this.x, dz = wz - this.z, c = Math.cos(this.h), sn = Math.sin(this.h);
+    const along = dx * c + dz * sn, lat = -dx * sn + dz * c;
+    const k = depth * 4.5;
+    const side = Math.sign(lat) || 1;
+    if (Math.abs(along) / this.spec.halfLen > Math.abs(lat) / 1.0 * 0.85) {
+      if (along > 0) {
+        this.zone.front += k;
+        if (this.zone.front > 0.3) this.breakLamps(true, Math.abs(lat) > 0.3 ? side : 0);
+        if (Math.abs(lat) > 0.35) this.align += side * k * 0.05;
+      } else {
+        this.zone.rear += k;
+        if (this.zone.rear > 0.3) this.breakLamps(false, Math.abs(lat) > 0.3 ? side : 0);
+      }
+    } else {
+      const key = side > 0 ? 'right' : 'left';
+      this.zone[key] += k;
+      const doors = this.doors.filter((d) => !d.gone && d.side === side);
+      // the hit door: nearest along the car
+      doors.sort((a, b) => Math.abs((a.key[0] === 'F' ? 0.6 : -0.6) - along) - Math.abs((b.key[0] === 'F' ? 0.6 : -0.6) - along));
+      const d = doors[0];
+      if (d) {
+        if (d.ang > 0.3 && k > 0.15) this.detachDoor(d, 1.4);                    // hit while open: ripped off
+        else if (this.zone[key] > 1.1 && Math.random() < 0.5) this.detachDoor(d);
+        else if (this.zone[key] > 0.5) { d.loose = true; d.latched = false; d.vel = 2; }   // sprung: swings about
+      }
+    }
+    this.align = clamp(this.align, -0.12, 0.12);
+  }
+
+  /* ================= helicopter ================= */
+  flyY = 0; rpm = 0;
+  att = { p: 0, r: 0 };
+  private rotorDisc: THREE.Mesh | null = null;
+  /** Flight: collective (up / down), cyclic (W/S nose down/up, banks into turns), pedals (A/D yaw). The rotor needs a few
+   *  seconds to spool up; with no input it levels out and holds its height. Returns an impact speed on hard contact. */
+  fly(dt: number, f: number, r: number, up: boolean, down: boolean, world: World, engineOn: boolean): number {
+    const g = 9.8;
+    const want = engineOn && !this.wrecked && this.burnT < 0 ? 1 : 0;
+    this.rpm += (want - this.rpm) * Math.min(1, dt * (want ? 0.28 : 0.1));
+    const ground = this.groundUnder(world);
+    const onGround = this.y <= ground + 0.03 && this.vy <= 0.05;
+    let col = up ? 1 : down ? -1 : clamp(-this.vy * 0.45, -0.6, 0.6);
+    if (!want) col = -0.3;
+    if (onGround && !up) col = Math.min(col, -0.2);                                  // sits on its skids
+    const lift = this.rpm > 0.25 ? this.rpm * this.rpm : 0;
+    const T = g * lift * (1 + 0.38 * col) * (1 - 0.35 * this.engineDmg);
+    const fx = Math.cos(this.h), fz = Math.sin(this.h);
+    let vF = this.vx * fx + this.vz * fz, vL = -this.vx * fz + this.vz * fx;
+    const air = !onGround;
+    this.att.p += ((air ? -f * 0.38 : 0) - this.att.p) * Math.min(1, dt * 1.8);
+    this.att.r += ((air ? r * 0.42 * Math.min(1, Math.abs(vF) / 12) : 0) - this.att.r) * Math.min(1, dt * 2.2);
+    if (air || this.rpm > 0.85) this.w += (r * (0.95 - 0.4 * Math.min(1, Math.abs(vF) / 40)) * (air ? 1 : 0.6) - this.w) * Math.min(1, dt * 2.5);
+    else this.w *= Math.max(0, 1 - dt * 6);
+    this.h += this.w * dt;
+    const aUp = T * Math.cos(this.att.p) * Math.cos(this.att.r) - g;
+    const aF = T * Math.sin(-this.att.p);
+    vF += (aF - 0.02 * vF - 0.0005 * vF * Math.abs(vF)) * dt;
+    vL += (-0.9 * vL) * dt;                                                          // sideslip dies away: the nose leads
+    this.vy += (aUp - 0.3 * this.vy) * dt;
+    if (onGround) { const k = Math.max(0, 1 - dt * 3.5); vF *= k; vL *= k; if (this.vy < 0) this.vy = 0; }
+    const nfx = Math.cos(this.h), nfz = Math.sin(this.h);
+    this.vx = nfx * vF - nfz * vL; this.vz = nfz * vF + nfx * vL;
+    this.x += this.vx * dt; this.z += this.vz * dt; this.y += this.vy * dt;
+    let impact = 0;
+    const gr = this.groundUnder(world);
+    if (this.y <= gr) {
+      const tilt = Math.max(Math.abs(this.att.p), Math.abs(this.att.r));
+      if (this.vy < -0.5) impact = -this.vy * (tilt > 0.5 ? 2 : 1);
+      this.y = gr; if (this.vy < 0) this.vy = 0;
+    }
+    this.airborne = this.y > gr + 0.05;
+    // fuselage against buildings and trees at its height; the rotor disc too
+    const hit = this.heliCollide(world);
+    this.speed = vF;
+    this.slip = 0;
+    return Math.max(impact > 4 ? impact * 1.5 : 0, hit);
+  }
+  private groundUnder(world: World) { return Math.max(world.heightAt(this.x, this.z, this.y), world.roofAt(this.x, this.z, this.y)); }
+  private heliCollide(world: World): number {
+    let impact = 0;
+    for (const c of this.circles()) {
+      const p = { x: c.x, z: c.z };
+      const r = world.resolveCircleAt(p, c.r, this.y + 0.3);
+      if (!r.hit) continue;
+      this.x += p.x - c.x; this.z += p.z - c.z;
+      const vn = this.vx * r.nx + this.vz * r.nz;
+      if (vn < 0) { impact = Math.max(impact, -vn); this.vx -= r.nx * vn * 1.3; this.vz -= r.nz * vn * 1.3; }
+    }
+    // rotor strike: blades meet a wall or a tree
+    if (this.rpm > 0.3 && world.solidAtTop(this.x, this.z, 4.6, this.y + 3.1)) {
+      impact = Math.max(impact, 10 + Math.random() * 6);
+      this.w += (Math.random() - 0.5) * 3; this.att.r += (Math.random() - 0.5) * 0.6;
+      this.vx *= 0.5; this.vz *= 0.5;
+    }
+    return impact;
+  }
+  private syncHeli(sdt: number) {
+    this.group.rotation.x = this.att.r + this.roll;
+    this.group.rotation.z = this.att.p + this.pitch;
+    this.group.position.y = this.y;
+    for (const r of this.rotors) r.o.rotation[r.axis] += this.rpm * (r.tail ? 90 : 36) * sdt;
+    // a faint blurred disc where the blades spin
+    const main = this.rotors.find((q) => !q.tail);
+    if (main && !this.rotorDisc) {
+      const bb = new THREE.Box3().setFromObject(main.o, true);
+      const R = Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z) / 2;
+      this.rotorDisc = new THREE.Mesh(new THREE.CircleGeometry(R, 40), new THREE.MeshBasicMaterial({ color: 0x1b1d20, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+      this.rotorDisc.rotation.x = -Math.PI / 2;
+      this.rotorDisc.userData.decal = true;
+      main.o.parent?.add(this.rotorDisc);
+      this.rotorDisc.position.copy(main.o.position);
+    }
+    if (this.rotorDisc) (this.rotorDisc.material as THREE.MeshBasicMaterial).opacity = 0.16 * Math.max(0, this.rpm - 0.3);
+  }
+
+  /** Old spring model (bikes and simple box vehicles): body pitch/roll from the forces, lifted so no wheel sinks. */
+  private syncSimple(sdt: number) {
     const heavy = this.type === 'bus' || this.type === 'truck';
     // body on its springs: squats under power, dives under braking, rolls out of turns, with a little overshoot
     const kP = heavy ? 0.006 : 0.010, kR = heavy ? 0.009 : 0.013;
@@ -778,6 +1302,127 @@ export class Vehicle {
       lift = (this.spec.wheelbase / 2) * Math.abs(Math.sin(pz)) + track * Math.abs(Math.sin(rx));
     }
     this.group.position.y = this.y + lift + bodyH * 0.5 * (1 - Math.cos(this.roll)) * (this.airborne ? 0.4 : 1) + Math.abs(Math.sin(this.roll)) * 0.9 * (this.airborne ? 0 : 1);
+  }
+
+  /* ---------------- suspension ----------------
+     Each corner has a spring and damper. The body (heave, pitch, roll) is a damped spring system driven by the
+     road under each wheel and by the car's own acceleration (squat, dive, body roll); the wheels stay on the road
+     and move up and down in the arches within their travel, hanging down in the air and bottoming out on landings. */
+  private sus = { z: 0, vz: 0, p: 0, vp: 0, r: 0, vr: 0 };
+  private wheelOff = [0, 0, 0, 0];
+  /** the world, for the road height under each wheel (set by the game) */
+  static world: World | null = null;
+  private suspension(sdt: number) {
+    const S = this.spec.susp ?? DEFAULT_SUSP, sus = this.sus, W = Vehicle.world;
+    const c = Math.cos(this.h), sn = Math.sin(this.h), fl = this.flat;
+    const g = [0, 0, 0, 0], gb = [0, 0, 0, 0];
+    let track = 1.6, base = this.spec.wheelbase;
+    const sp = Math.hypot(this.vx, this.vz);
+    if (W && !this.airborne) {
+      const tanP = Math.tan(this.groundPitch);
+      for (const w of this.wheels) {
+        const i = w.ci!, lx = w.lx!, lz = w.lz!;
+        const wx = this.x + lx * c - lz * sn, wz = this.z + lx * sn + lz * c;
+        // the road under this wheel, relative to the plane the car sits on, plus fine road texture at speed
+        const amp = this.surface === 'grass' ? 0.04 : this.surface === 'path' ? 0.012 : 0.006;   // lawn and dirt shake the body
+        const rough = amp * Math.min(1, sp / 15) * (Math.sin(wx * 1.9 + wz * 0.7) * Math.sin(wz * 2.3 - wx * 0.4));
+        g[i] = W.heightAt(wx, wz, this.y) - (this.y + lx * tanP) + rough;
+        gb[i] = g[i] - (fl[i] ? 0.09 : 0);   // a flat tyre lets that corner of the body down
+      }
+      const ws = this.wheels; track = Math.max(1.2, Math.abs(ws[0].lz! - (ws.find((q) => Math.sign(q.lz!) !== Math.sign(ws[0].lz!))?.lz ?? -ws[0].lz!)));
+      const xf = ws.filter((q) => q.lx! > 0), xr = ws.filter((q) => q.lx! <= 0);
+      if (xf.length && xr.length) base = xf[0].lx! - xr[0].lx!;
+    }
+    const om = 2 * Math.PI * S.f, k = om * om, cdamp = 2 * S.z * om;
+    const zT = (gb[0] + gb[1] + gb[2] + gb[3]) / 4;
+    const pT = ((gb[0] + gb[1]) - (gb[2] + gb[3])) / (2 * base) + clamp(this.accLong * S.pitch, -0.06, 0.045);
+    const rT = -((gb[1] + gb[3]) - (gb[0] + gb[2])) / (2 * track) + clamp(-this.accLat * S.roll, -0.085, 0.085);
+    if (this.kerbKick > 0 && !this.airborne) { sus.vz += this.kerbKick * 0.9; sus.vr += (Math.random() - 0.5) * this.kerbKick * 1.2; this.kerbKick = 0; }   // over a kerb
+    if (this.landKick > 0.5 && !this.airborne) { sus.vz -= Math.min(6, this.landKick) * 0.55; this.landKick = 0; }   // springs take the landing
+    for (let n = Math.ceil(sdt / 0.008), i = 0; i < n; i++) {
+      const h = sdt / n;
+      if (this.airborne) {   // wheels hang down, the body floats on the springs' rebound
+        sus.vz += (-k * sus.z - cdamp * sus.vz) * h; sus.z += sus.vz * h;
+      } else {
+        sus.vz += (k * (zT - sus.z) - cdamp * sus.vz) * h; sus.z += sus.vz * h;
+        sus.vp += (k * (pT - sus.p) - cdamp * sus.vp) * h; sus.p += sus.vp * h;
+        sus.vr += (k * 1.1 * (rT - sus.r) - cdamp * 1.05 * sus.vr) * h; sus.r += sus.vr * h;
+      }
+    }
+    // wheels: on the road, within their travel; past the bump stop the body is pushed up
+    let push = 0;
+    for (const w of this.wheels) {
+      const i = w.ci!, lx = w.lx!, lz = w.lz!;
+      const bodyAt = sus.z + lx * Math.sin(sus.p) - lz * Math.sin(sus.r);
+      let off = this.airborne ? -S.travel : g[i] - bodyAt;
+      if (off > S.travel * 0.8) { push = Math.max(push, off - S.travel * 0.8); off = S.travel * 0.8; }
+      off = Math.max(-S.travel, off);
+      this.wheelOff[i] += (off - this.wheelOff[i]) * Math.min(1, sdt * (this.airborne ? 6 : 40));
+      w.m.position.y = w.baseY! + this.wheelOff[i];
+    }
+    if (push > 0) { sus.z += push; if (sus.vz < 0) sus.vz *= 0.3; }
+    this.pitchVis = sus.p; this.rollVis = sus.r;
+    this.group.rotation.x = sus.r + this.roll;
+    this.group.rotation.z = sus.p + this.pitch + this.groundPitch;
+    const bodyH = 1.5;
+    this.group.position.y = this.y + sus.z + bodyH * 0.5 * (1 - Math.cos(this.roll)) * (this.airborne ? 0.4 : 1) + Math.abs(Math.sin(this.roll)) * 0.9 * (this.airborne ? 0 : 1);
+  }
+
+  private wheels: { m: THREE.Object3D; front: boolean; r: number; sign: number; ci?: number; baseY?: number; lx?: number; lz?: number }[] = [];
+  private wheelRot = 0; private lastSync = -1;
+  /** full-detail model and its far-away stand-in */
+  private full?: THREE.Object3D; private lod?: THREE.Group; private mid?: THREE.Group;
+  /** shot, dented, smashed: the simpler stand-ins don't show it, so it keeps full detail to LOD_NEAR */
+  marked = false;
+  /** distances for detail: full model within LOD_FULL, quarter-detail model to LOD_NEAR,
+   *  simple model to LOD_FAR, nothing beyond */
+  static LOD_FULL = 20; static LOD_NEAR = 60; static LOD_FAR = 170;
+  private detail(): boolean {
+    const d = Math.hypot(this.x - Vehicle.cam.x, this.z - Vehicle.cam.z);
+    const show = this.type === 'heli' || d < Vehicle.LOD_FAR;
+    this.group.visible = show;
+    if (!show) return false;
+    if (this.full && this.lod) {
+      // the camera is always within ~10 m of the player's car; open doors and damage need the real model
+      const busy = this.marked || this.driver === 'player' || this.doors.some((q) => q.ang !== 0 || q.gone);
+      const level = d < Vehicle.LOD_FULL || (busy && d < Vehicle.LOD_NEAR) || (!this.mid && d < Vehicle.LOD_NEAR) ? 0 : d < Vehicle.LOD_NEAR ? 1 : 2;
+      if (level !== this.level) {
+        this.level = level;
+        this.full.visible = level === 0;
+        if (this.mid) this.mid.visible = level === 1;
+        this.lod.visible = level === 2;
+      }
+    }
+    return true;
+  }
+  private level = -1;
+  sync(t: number) {
+    const sdt = this.lastSync < 0 ? 0 : Math.min(0.1, Math.max(0, t - this.lastSync));
+    this.lastSync = t;
+    if (!this.detail()) {   // out of sight: keep the body where it is, skip the visual work
+      this.group.position.set(this.x, this.y, this.z);
+      this.group.rotation.y = -this.h;
+      return;
+    }
+    this.updateSeat();
+    if (this.wheels.length) {
+      // wheels roll with the forward speed (locked when the handbrake slides the car) and the front ones steer
+      const vF = this.vx * Math.cos(this.h) + this.vz * Math.sin(this.h);
+      const r = this.wheels[0].r;
+      this.wheelRot -= (vF / r) * sdt;
+      for (const w of this.wheels) {
+        w.m.rotation.z = this.wheelRot * w.sign;
+        w.m.rotation.y = w.front ? -this.steerVis * 0.9 : 0;
+      }
+    }
+    if (this.occDead && !this.realModel && !this.wrecked) { this.rider.visible = true; this.rider.rotation.z = -0.5; }
+    this.group.position.set(this.x, this.y, this.z);
+    this.group.rotation.y = -this.h;
+    if (this.type === 'heli') { this.syncHeli(sdt); }
+    else if (this.type === 'bike' || !this.wheels.length || this.wheels.some((w) => w.lx === undefined)) this.syncSimple(sdt);
+    else this.suspension(sdt);
+    this.updateDoors(sdt);
+    this.updateLamps(t);
     if (this.lights) {
       const on = Math.floor(t * 6) % 2 === 0;
       const active = this.driver === 'police';

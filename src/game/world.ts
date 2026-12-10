@@ -6,15 +6,18 @@ import {
 } from './util';
 import { buildLandmarks, Zone } from './landmarks';
 import { buildSigns, Atlas } from './signs';
+import { Estate, EstateData, Ceiling } from './parliament';
 
 export interface RoadData { p: P2[]; w: number; k: string; n: string; o: 0 | 1; b: 0 | 1; d: 0 | 1; l?: number }
 export interface MetroData { p: P2[]; l: number; n: string }
 export interface BuildingData { p: P2[]; h: number; n: string }
-export interface MapData { credit: string; origin: [number, number]; roads: RoadData[]; buildings: BuildingData[]; water: P2[][]; parks: P2[][]; metro?: MetroData[] }
+export interface MapData { credit: string; origin: [number, number]; roads: RoadData[]; buildings: BuildingData[]; water: P2[][]; parks: P2[][]; metro?: MetroData[]; compact?: boolean }
 
 export type Solid =
-  | { kind: 'poly'; pts: P2[]; minx: number; minz: number; maxx: number; maxz: number }
-  | { kind: 'circle'; x: number; z: number; r: number };
+  | { kind: 'poly'; pts: P2[]; minx: number; minz: number; maxx: number; maxz: number; top?: number }
+  | { kind: 'circle'; x: number; z: number; r: number; top?: number };
+/** How tall a solid is (for things in the air): its own height, or a guess (walls ~22 m, trees / posts ~9 m). */
+const topOf = (s: Solid) => s.top ?? (s.kind === 'poly' ? 22 : 9);
 
 interface RoadSeg { ax: number; az: number; bx: number; bz: number; hw: number; road: RoadData }
 
@@ -185,13 +188,28 @@ export class World {
     for (const c of this.culled) c.obj.visible = Math.hypot(c.x - cx, c.z - cz) < c.r * this.cullScale;
   }
 
-  constructor(public map: MapData, scene: THREE.Scene, opts: { trees: number }) {
+  /** The Parliament estate (new + old Parliament, grounds), when its data is loaded. */
+  estate: Estate | null = null;
+  ceilings: Ceiling[] = [];
+
+  constructor(public map: MapData, scene: THREE.Scene, opts: { trees: number; estate?: EstateData | null }) {
     scene.add(this.group);
     this.computeBounds();
-    const lm = buildLandmarks();
-    this.zones = lm.zones;
-    this.group.add(lm.group);
-    lm.solids.forEach((s) => this.addSolid(s));
+    if (!map.compact) {   // the compact map has only CP, Parliament and the flyover: no India Gate etc.
+      const lm = buildLandmarks();
+      this.zones = lm.zones;
+      this.group.add(lm.group);
+      lm.solids.forEach((s) => this.addSolid(s));
+    }
+    if (opts.estate) {
+      const est = this.estate = new Estate(opts.estate, map.roads);
+      this.group.add(est.group, est.interior);
+      est.solids.forEach((s) => this.addSolid(s));
+      this.zones.push(...est.zones);
+      this.ceilings = est.ceilings;
+      const z = est.zones[0];
+      if (z) this.addCulled(est.interior, z.x, z.z, 260);
+    }
 
     this.buildGround();
     this.buildRoads();
@@ -441,6 +459,7 @@ export class World {
       for (const p of pts) { cx += p[0]; cz += p[1]; }
       cx /= pts.length; cz /= pts.length;
       if (this.zones.some((z) => Math.hypot(cx - z.x, cz - z.z) < z.r)) continue;
+      if (this.estate?.noBuild.some((p) => pointInPoly(cx, cz, p))) continue;
       const T = tileAt(cx, cz);
       const r = hash2(cx, cz);
       let h = b.h;
@@ -521,7 +540,7 @@ export class World {
         }
       }
       fillPoly(T.roofs, pts, h);
-      this.addSolid({ kind: 'poly', pts, ...bbox(pts) });
+      this.addSolid({ kind: 'poly', pts, ...bbox(pts), top: h + 0.4 });
     }
     const wallMat = triMat({ tex: 'plaster', scale: 0.22, vertexColors: true, roughness: 0.9, boost: 1.5 });
     // glass reflects the sky (scene environment map)
@@ -609,6 +628,7 @@ export class World {
       if (this.onRoad(x, z, 1.8)) return;
       if (this.solidAt(x, z, 1.5)) return;
       if (this.zones.some((zz) => Math.hypot(x - zz.x, z - zz.z) < zz.r * 0.8)) return;
+      if (this.estate?.noTrees.some((p) => pointInPoly(x, z, p))) return;
       spots.push([x, z]);
     };
     // avenue trees along roads (Lutyens Delhi is famous for them)
@@ -635,6 +655,7 @@ export class World {
         if (pointInPoly(x, z, p)) tryAdd(x, z);
       }
     }
+    if (this.estate) for (const t of this.estate.treeSpots) spots.push([t[0], t[1]]);   // planted by the estate itself
     const trunkGeo = new THREE.CylinderGeometry(0.17, 0.3, 3.6, 6);
     trunkGeo.translate(0, 1.8, 0);
     const crownGeo = crownGeometry();
@@ -668,7 +689,7 @@ export class World {
         ref.solid = solid;
       });
       trunks.computeBoundingSphere(); crowns.computeBoundingSphere();
-      crowns.castShadow = true;
+      crowns.castShadow = false;   // far stylised trees: the realistic near trees throw the shadows
       this.group.add(trunks, crowns);
       const c = crowns.boundingSphere!.center;
       this.culled.push({ obj: trunks, x: c.x, z: c.z, r: 700 }, { obj: crowns, x: c.x, z: c.z, r: 1000 });
@@ -712,9 +733,11 @@ export class World {
       pts.forEach((p, i) => (i ? g.lineTo(tx(p[0]), tz(p[1])) : g.moveTo(tx(p[0]), tz(p[1]))));
       g.closePath(); g.fillStyle = fill; g.fill();
     };
+    if (this.estate) poly(this.estate.fenceLine, '#47703f');
     this.map.parks.forEach((p) => poly(p, '#41693f'));
     this.map.water.forEach((p) => poly(p, '#2f6f9a'));
     this.map.buildings.forEach((b) => poly(b.p, '#566064'));
+    if (this.estate) this.estate.outlines.forEach((p) => poly(p, '#8a7a66'));
     g.lineCap = 'round'; g.lineJoin = 'round';
     for (const pass of [0, 1]) for (const r of this.map.roads) {
       g.beginPath();
@@ -746,6 +769,7 @@ export class World {
     }
     return best;
   }
+  roadNear(x: number, z: number, r: number): boolean { return this.onRoad(x, z, r); }
   onRoad(x: number, z: number, margin = 0): boolean {
     for (const seg of this.roadGrid.query(x, z, 30, this._segs)) {
       const c = closestOnSeg(x, z, seg.ax, seg.az, seg.bx, seg.bz);
@@ -785,6 +809,11 @@ export class World {
     }
     return false;
   }
+  /** Height of the ceiling over (x, z) inside a building, or Infinity in the open. */
+  ceilingAt(x: number, z: number): number {
+    for (const c of this.ceilings) if (x > c.minx && x < c.maxx && z > c.minz && z < c.maxz && pointInPoly(x, z, c.pts)) return c.y;
+    return Infinity;
+  }
   inWater(x: number, z: number): boolean {
     for (const w of this.waterPolys) if (x > w.minx && x < w.maxx && z > w.minz && z < w.maxz && pointInPoly(x, z, w.pts)) return true;
     return false;
@@ -823,6 +852,99 @@ export class World {
       }
     }
     return { hit, nx, nz };
+  }
+
+  /** A roof under (x, z) that something at height y can stand on (helicopter landing), or -Infinity. */
+  roofAt(x: number, z: number, y: number): number {
+    let best = -Infinity;
+    for (const s of this.solids.query(x, z, 0.5, this._solids)) {
+      if (s.kind !== 'poly' || x < s.minx || x > s.maxx || z < s.minz || z > s.maxz || !pointInPoly(x, z, s.pts)) continue;
+      const t = topOf(s);
+      if (t <= y + 1.2 && t > best) best = t;
+    }
+    return best;
+  }
+  /** Like resolveCircle, for something in the air at height y: only solids taller than y block it. */
+  resolveCircleAt(p: { x: number; z: number }, r: number, y: number): { hit: boolean; nx: number; nz: number } {
+    let hit = false, nx = 0, nz = 0;
+    for (const s of this.solids.query(p.x, p.z, r + 2, this._solids)) {
+      if (topOf(s) <= y) continue;
+      if (s.kind === 'circle') {
+        const dx = p.x - s.x, dz = p.z - s.z, d = Math.hypot(dx, dz), min = s.r + r;
+        if (d < min && d > 1e-6) { p.x = s.x + (dx / d) * min; p.z = s.z + (dz / d) * min; hit = true; nx = dx / d; nz = dz / d; }
+        continue;
+      }
+      if (p.x < s.minx - r || p.x > s.maxx + r || p.z < s.minz - r || p.z > s.maxz + r) continue;
+      const inside = pointInPoly(p.x, p.z, s.pts);
+      let bx = 0, bz = 0, bd = Infinity;
+      for (let i = 0; i < s.pts.length; i++) {
+        const a = s.pts[i], b = s.pts[(i + 1) % s.pts.length];
+        const c = closestOnSeg(p.x, p.z, a[0], a[1], b[0], b[1]);
+        const d = Math.hypot(p.x - c.x, p.z - c.z);
+        if (d < bd) { bd = d; bx = c.x; bz = c.z; }
+      }
+      if (!inside && bd >= r) continue;
+      let dx = p.x - bx, dz = p.z - bz;
+      const d = Math.hypot(dx, dz) || 1e-6;
+      dx /= d; dz /= d;
+      if (inside) { dx = -dx; dz = -dz; }
+      p.x = bx + dx * r; p.z = bz + dz * r;
+      hit = true; nx = dx; nz = dz;
+    }
+    return { hit, nx, nz };
+  }
+  /** Any solid taller than y within r of (x, z)? */
+  solidAtTop(x: number, z: number, r: number, y: number): boolean {
+    for (const s of this.solids.query(x, z, r + 1, this._solids)) {
+      if (topOf(s) <= y) continue;
+      if (s.kind === 'circle') { if (Math.hypot(x - s.x, z - s.z) < s.r + r) return true; continue; }
+      if (x < s.minx - r || x > s.maxx + r || z < s.minz - r || z > s.maxz + r) continue;
+      if (pointInPoly(x, z, s.pts)) return true;
+      for (let i = 0; i < s.pts.length; i++) {
+        const a = s.pts[i], b = s.pts[(i + 1) % s.pts.length];
+        const c = closestOnSeg(x, z, a[0], a[1], b[0], b[1]);
+        if (Math.hypot(x - c.x, z - c.z) < r) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Flyover side walls: something of radius r on a deck at height y is kept inside the parapets.
+   * Returns the inward push (normal points back onto the deck) or null when it is clear / not on a deck.
+   */
+  bridgeWall(x: number, z: number, y: number, r: number): { nx: number; nz: number; pen: number } | null {
+    if (y < 0.6) return null;   // ground level: the ramp foot runs into the road, no wall there
+    let bestOver = Infinity, cx = 0, cz = 0;
+    for (const b of this.bridges) {
+      if (x < b.minx - 3 || x > b.maxx + 3 || z < b.minz - 3 || z > b.maxz + 3) continue;
+      for (let i = 1; i < b.pts.length; i++) {
+        const a = b.pts[i - 1], c = b.pts[i];
+        const cc = closestOnSeg(x, z, a[0], a[1], c[0], c[1]);
+        const d = Math.hypot(x - cc.x, z - cc.z);
+        if (d > b.hw + 3) continue;
+        const deck = this.bridgeProfile(b, b.cum[i - 1] + cc.t * (b.cum[i] - b.cum[i - 1])) + 0.12;
+        if (Math.abs(deck - y) > 1.2 || deck < 0.6) continue;   // a different level (road above / below)
+        const over = d - (b.hw - 0.15 - r);   // how far past the inner face of the parapet
+        if (over < bestOver) { bestOver = over; cx = cc.x; cz = cc.z; }
+      }
+    }
+    if (bestOver === Infinity || bestOver <= 0) return null;
+    const dx = cx - x, dz = cz - z, d = Math.hypot(dx, dz) || 1;
+    return { nx: dx / d, nz: dz / d, pen: bestOver };
+  }
+
+  /** What the tyres are on: road / flyover deck, paved footpath, or grass and dirt. */
+  surfaceAt(x: number, z: number, y: number): 'road' | 'path' | 'grass' {
+    if (y > 0.6) return 'road';   // flyover deck
+    let best = Infinity;
+    for (const seg of this.roadGrid.query(x, z, 12, this._segs)) {
+      const c = closestOnSeg(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+      const d = Math.hypot(x - c.x, z - c.z) - seg.hw;
+      if (d < 0 && seg.road.d) return 'road';
+      if (d < best) best = d;   // pedestrian streets count as paving
+    }
+    return best < 3.2 ? 'path' : 'grass';
   }
 
   /** Ground height: 0, or the flyover deck when the mover was already up there / climbing a ramp. */

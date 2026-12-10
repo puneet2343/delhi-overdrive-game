@@ -160,35 +160,6 @@ function jaipurColumn(): Builder {
   return b;
 }
 
-function oldParliament(): Builder {
-  const b = new Builder();
-  b.cyl(90, 91, 4, RED, 0, 2, 0, 48);
-  b.cyl(80, 80, 18, BUFF, 0, 13, 0, 48);
-  const n = 72;
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2;
-    b.cyl(0.9, 1, 14, CREAM, Math.cos(a) * 86.5, 11, Math.sin(a) * 86.5, 6);
-  }
-  b.cyl(89, 89, 2.4, STONE, 0, 19.2, 0, 48);
-  b.cyl(30, 34, 5, BUFF, 0, 22, 0, 24);
-  b.sphere(26, 0xc9b591, 0, 24, 0, 20, 6, true, 0.3);
-  return b;
-}
-
-function newParliament(): Builder {
-  const b = new Builder();
-  b.add(new THREE.CylinderGeometry(66, 68, 6, 3), RED, 0, 3, 0);
-  b.add(new THREE.CylinderGeometry(63, 63, 14, 3), BUFF, 0, 13, 0);
-  b.add(new THREE.CylinderGeometry(65, 65, 1.4, 3), STONE, 0, 20.6, 0);
-  b.cyl(14, 16, 6, STONE, 0, 24, 0, 16);
-  b.sphere(13, CREAM, 0, 26.5, 0, 16, 6, true, 0.45);
-  for (let i = 0; i < 3; i++) {                     // three entrance porticos
-    const a = (i / 3) * Math.PI * 2 + Math.PI / 3;
-    b.box(10, 16, 24, STONE, Math.sin(a) * 34, 8, Math.cos(a) * 34, a);
-  }
-  return b;
-}
-
 export function buildLandmarks() {
   const group = new THREE.Group();
   const solids: Solid[] = [];
@@ -227,19 +198,6 @@ export function buildLandmarks() {
   group.add(place(jaipurColumn(), jc.x, jc.z, ry));
   solids.push(rect(jc.x, jc.z, 3, 3, ry));
   zones.push({ x: jc.x, z: jc.z, r: 10, name: 'Jaipur Column' }, { x: -2711, z: -152, r: 8, name: 'Jaipur Column' });
-
-  group.add(place(oldParliament(), -2092, -507, 0));
-  solids.push({ kind: 'circle', x: -2092, z: -507, r: 90 });
-  zones.push({ x: -2092, z: -507, r: 95, name: 'Samvidhan Sadan' });
-
-  group.add(place(newParliament(), -1960, -420, 0));
-  const tri: P2[] = [0, 1, 2].map((i) => {
-    const a = (i / 3) * Math.PI * 2;
-    return [-1960 + Math.sin(a) * 66, -420 + Math.cos(a) * 66] as P2;
-  });
-  const xs = tri.map((p) => p[0]), zs = tri.map((p) => p[1]);
-  solids.push({ kind: 'poly', pts: tri, minx: Math.min(...xs), maxx: Math.max(...xs), minz: Math.min(...zs), maxz: Math.max(...zs) });
-  zones.push({ x: -1960, z: -420, r: 70, name: 'Sansad Bhavan' });
 
   return { group, solids, zones };
 }

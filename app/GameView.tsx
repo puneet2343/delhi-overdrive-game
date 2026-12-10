@@ -12,6 +12,8 @@ export default function GameView() {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    // keep the game's files on this computer after the first visit (public/sw.js): later starts skip the download
+    if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('/sw.js').catch(() => undefined);
     let disposed = false;
     (async () => {
       try {
@@ -66,7 +68,7 @@ export default function GameView() {
           <div className="hero">
             <div className="kicker">NEW DELHI · OPEN WORLD</div>
             <h1>DELHI<br /><span>OVERDRIVE</span></h1>
-            <p className="tag">Connaught Place · India Gate · Kartavya Path</p>
+            <p className="tag">Sansad Bhavan · Connaught Place · Shivaji Flyover</p>
             {error ? <div id="loading">{error}</div> : !ready ? (
               <div id="loading"><div className="lbar"><i /></div>{status}</div>
             ) : (

@@ -1,19 +1,24 @@
 import * as THREE from 'three';
 import { loadAssets, sky as skyTex } from './materials';
-import { loadVehicleModels, loadHumanModels, forceVariant, findArms, armIK, ArmRig, resetRig, orientHand, curlFingers, aimTorso } from './models';
+import { loadVehicleModels, loadHumanModels, forceVariant, vehicleSamples, humanNames, humanModel, findArms, armIK, ArmRig, resetRig, orientHand, curlFingers, aimTorso } from './models';
 import { Effects } from './fx';
+import { SkidMarks } from './skids';
 import { Arsenal, loadGuns, npcGun, WEAPONS, WeaponId } from './weapons';
 import { StreetProps } from './props';
 import { loadTree, NearTrees } from './trees';
 import { buildPlaceBoard, GiantFlag } from './signs';
-import { World, MapData } from './world';
+import { World, MapData, RoadData } from './world';
+import type { EstateData } from './parliament';
 import { axisPoint, AXIS_ANGLE } from './landmarks';
-import { Vehicle, VType } from './vehicles';
+import { Vehicle, VType, vehicleFxSamples, dentWork } from './vehicles';
 import { Human, Ped } from './people';
 import { Traffic, Police } from './traffic';
 import { Input } from './input';
 import { Sound } from './audio';
 import { angleDiff, clamp, cumulative, sampleAt } from './util';
+
+/** half-size of the box round the player that gets sun shadows, metres */
+const SHADOW_R = 48;
 
 interface Player { human: Human; x: number; z: number; y: number; h: number; vehicle: Vehicle | null; speed: number }
 
@@ -24,6 +29,16 @@ export class Game {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(62, 1, 0.5, 2600);
   sun = new THREE.DirectionalLight(0xfff7ec, 3.0);
+  private hemi: THREE.HemisphereLight | null = null;
+  private headSpots: THREE.SpotLight[] = [];
+  private night = false;
+  /** doors to shut a moment after getting in / out */
+  private doorTimers: { v: Vehicle; t: number }[] = [];
+  /** Getting in / out of a vehicle (walk to the door, open it, pull the driver out, climb in, shut it; or the reverse). */
+  boarding: { v: Vehicle; phase: 'walk' | 'open' | 'pull' | 'in' | 'out'; t: number; via: { x: number; z: number }[]; fx: number; fz: number; fy: number; fh: number } | null = null;
+  /** E pressed while moving: brake to a stop, then get out */
+  private exitWanted = false;
+  heli: Vehicle | null = null;
   world!: World;
   traffic!: Traffic;
   police!: Police;
@@ -35,7 +50,7 @@ export class Game {
   private camInit = false;
   private pixelRatio = 1;
   private maxPixelRatio = 1;
-  private fpsWin = { t: 0, frames: 0 };
+  private fpsWin: { t: number; frames: number; good?: number } = { t: 0, frames: 0 };
   mobile: boolean;
   running = false;
   paused = false;
@@ -51,6 +66,7 @@ export class Game {
   private mm: CanvasRenderingContext2D | null = null;
   fps = 0;
   effects!: Effects;
+  skids!: SkidMarks;
   props!: StreetProps;
   flag!: GiantFlag;
   arsenal!: Arsenal;
@@ -110,28 +126,33 @@ export class Game {
   async init(onProgress: (msg: string) => void) {
     onProgress('Loading the map of New Delhi…');
     const base = (process.env.NEXT_PUBLIC_BASE_PATH || '');
-    const map: MapData = await (await fetch(`${base}/map.json`)).json();
+    const [map, estate] = await Promise.all([
+      fetch(`${base}/map.json`).then((r) => r.json() as Promise<MapData>),
+      fetch(`${base}/estate.json`).then((r) => (r.ok ? r.json() as Promise<EstateData> : null)).catch(() => null),
+    ]);
     onProgress('Loading textures and sky…');
     await loadAssets(base, this.renderer, this.mobile);
     onProgress('Loading vehicles…');
     await Promise.all([loadVehicleModels(base), loadHumanModels(base), loadGuns(base), loadTree(base)]);
-    onProgress('Building Kartavya Path…');
+    onProgress('Building Parliament and Connaught Place…');
     await new Promise((r) => setTimeout(r, 30));
     this.setupScene();
-    this.world = new World(map, this.scene, { trees: this.lowGpu ? 9000 : 15000 });
+    this.world = new World(map, this.scene, { trees: this.lowGpu ? 9000 : 15000, estate });
     this.world.cullScale = this.lowGpu ? 0.9 : 1.2;
+    Vehicle.world = this.world;
     this.camera.far = this.lowGpu ? 1600 : 2100; this.camera.updateProjectionMatrix();
     this.traffic = new Traffic(this.world, this.scene, this.mobile ? 28 : 44);
     this.police = new Police(this.world, this.traffic);
     this.setupPlayer();
     this.effects = new Effects(this.scene);
+    this.skids = new SkidMarks(this.scene);
     this.props = new StreetProps(this.world, this.start0.x, this.start0.z, this.mobile ? 900 : this.lowGpu ? 1600 : 2600);
     this.scene.add(this.props.group);
-    this.nearTrees = new NearTrees(this.world.treeGrid, this.world.treeCell, this.mobile ? 60 : this.lowGpu ? 120 : 220);
+    this.nearTrees = new NearTrees(this.world.treeGrid, this.world.treeCell, this.mobile ? 50 : this.lowGpu ? 90 : 200, this.lowGpu ? 120 : 170, SHADOW_R + 10);
     this.scene.add(this.nearTrees.group);
     this.flag = new GiantFlag(this.world, -952, -2210);   // Central Park, Connaught Place
     // keep the view from the start to the flag clear (no tree right in front of it)
-    this.world.clearTrees(this.start0.x, this.start0.z, -952, -2210, 9);
+    this.world.clearTrees(this.start0.x, this.start0.z, this.focus.x, this.focus.z, 9);
     this.world.clearTrees(-952, -2210, -952, -2210, 16);
     this.scene.add(this.flag.group);
     this.arsenal = new Arsenal(this.scene, {
@@ -148,11 +169,62 @@ export class Game {
     const wantedPeds = this.pedTarget;
     for (let i = 0; i < 600 && this.peds.length < wantedPeds; i++) this.addPed(6, i < 300 ? 70 : 160);
     this.mm = (($('minimap') as HTMLCanvasElement | null)?.getContext('2d')) ?? null;
-    this.renderer.compile(this.scene, this.camera);
+    // prepare every shader now, while the loading text shows (no freeze later when a new car model first drives by)
+    onProgress('Preparing graphics…');
+    const warm = new THREE.Group();
+    vehicleSamples().forEach((o, i) => { o.position.set(this.player.x + (i % 6) * 7, 0, this.player.z + Math.floor(i / 6) * 7); warm.add(o); });
+    vehicleFxSamples().forEach((o, i) => { o.position.set(this.player.x + 2 + i, 1, this.player.z - 3); warm.add(o); });
+    humanNames().forEach((n, i) => { const h = humanModel(false, n); if (h) { h.root.position.set(this.player.x - 4 - (i % 8), 0, this.player.z + Math.floor(i / 8) * 2); warm.add(h.root); } });
+    this.scene.add(warm);
+    // hidden things (bullet tracers, blood, lamp glows, far / near car versions, seated drivers) are skipped by the
+    // shader preparation: show them all for the warm-up only, or each one stalls the game the first time it appears
+    const hidden: THREE.Object3D[] = [];
+    this.scene.traverse((o) => { if (!o.visible) { o.visible = true; hidden.push(o); } });
+    // real see-through glass ("transmission") makes three.js draw the whole scene a second time every frame:
+    // swap it for ordinary tinted glass (looks the same at game distance, about twice the frame rate on laptop chips)
+    const fixed = new Set<THREE.Material>();
+    this.scene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      for (const mat of (Array.isArray(m.material) ? m.material : [m.material]) as THREE.MeshPhysicalMaterial[]) {
+        if (fixed.has(mat) || !mat.isMeshPhysicalMaterial || !(mat.transmission > 0)) continue;
+        fixed.add(mat);
+        const t = mat.transmission;
+        mat.transmission = 0; mat.thickness = 0;
+        mat.transparent = true; mat.depthWrite = false;
+        mat.opacity = Math.min(mat.opacity, 1 - 0.65 * t);
+        mat.roughness = Math.min(mat.roughness, 0.1); mat.metalness = Math.max(mat.metalness, 0.2);
+        mat.needsUpdate = true;
+      }
+    });
+    try { await this.renderer.compileAsync(this.scene, this.camera); } catch { this.renderer.compile(this.scene, this.camera); }
+    // send every texture to the graphics chip now too (else the first close look at a new car stalls a frame)
+    const texs = new Set<THREE.Texture>();
+    this.scene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.material) return;
+      for (const mat of (Array.isArray(m.material) ? m.material : [m.material]) as unknown as Record<string, unknown>[])
+        for (const k in mat) { const t = mat[k] as THREE.Texture | null; if (t && (t as THREE.Texture).isTexture) texs.add(t); }
+    });
+    for (const t of texs) this.renderer.initTexture(t);
+    // and every car shape: draw the sample cars once (the loading screen covers the canvas). Shapes only reach the
+    // graphics chip the first time they are drawn, which otherwise happens mid-drive (a freeze per new car model)
+    {
+      const culled: THREE.Object3D[] = [];
+      const unCull = (o: THREE.Object3D) => { if (o.frustumCulled) { o.frustumCulled = false; culled.push(o); } };
+      warm.traverse(unCull);
+      for (const h of hidden) h.traverse(unCull);
+      this.renderer.render(this.scene, this.camera);
+      for (const o of culled) o.frustumCulled = true;
+    }
+    for (const o of hidden) o.visible = false;
+    this.scene.remove(warm);
     this.updateCamera(0);
     this.renderFrame(0);
     onProgress('Ready');
-    (window as unknown as { __game: Game }).__game = this;
+    (window as unknown as { __game: Game; __THREE: typeof THREE }).__game = this;
+    (window as unknown as { __THREE: typeof THREE }).__THREE = THREE;
+    (window as unknown as { __dbg: unknown }).__dbg = { Vehicle, forceVariant };
   }
 
   private setupScene() {
@@ -166,20 +238,55 @@ export class Game {
       this.scene.environmentIntensity = 1.0;
     } else this.scene.background = haze;
     const hemi = new THREE.HemisphereLight(0xd6e8ff, 0x5c5f55, 0.45);
+    this.hemi = hemi;
     this.scene.add(hemi);
+    // the player's headlamps: two real spot lights (always in the scene so turning them on costs nothing)
+    for (let i = 0; i < 2; i++) {
+      const L = new THREE.SpotLight(0xfff1d8, 0, 90, 0.42, 0.55, 1.6);
+      L.castShadow = false;
+      this.scene.add(L, L.target);
+      this.headSpots.push(L);
+    }
     this.sun.position.set(140, 160, 80);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(this.lowGpu ? 1024 : 2048, this.lowGpu ? 1024 : 2048);
     const sc = this.sun.shadow.camera;
-    sc.left = -80; sc.right = 80; sc.top = 80; sc.bottom = -80; sc.near = 10; sc.far = 500;
+    // shadows only in a box round the player (things farther away are drawn without them: much less work)
+    sc.left = -SHADOW_R; sc.right = SHADOW_R; sc.top = SHADOW_R; sc.bottom = -SHADOW_R; sc.near = 60; sc.far = 340;
     this.sun.shadow.bias = -0.0006;
     this.sun.shadow.normalBias = 0.03;
     this.scene.add(this.sun, this.sun.target);
   }
 
-  /** Start: Connaught Place, on the Inner Circle pavement, beside a parked car and an auto. */
+  /** Where the first view looks: the new Parliament when it is loaded, else Central Park in CP. */
+  private get focus() { const z = this.world.estate?.zones[0]; return z ? { x: z.x, z: z.z } : { x: -952, z: -2210 }; }
+  /** Start: on the pavement of Raisina Road right outside the new Parliament (or CP's Inner Circle without it),
+   *  beside a parked car and an auto. */
   private start0 = { x: 0, z: 0, h: 0 };
   private findStart() {
+    const f = this.focus;
+    if (this.world.estate) {
+      // the Raisina Road point nearest the Parliament, kerb on the Parliament side
+      let best: { r: RoadData; s: number; d: number } | null = null;
+      for (const r of this.world.map.roads) {
+        if (r.n !== 'Raisina Road' || !r.d || r.p.length < 2) continue;
+        const cum = cumulative(r.p);
+        for (let s = 10; s < cum[cum.length - 1] - 10; s += 4) {
+          const p = sampleAt(r.p, cum, s), d = Math.hypot(p.x - f.x, p.z - f.z);
+          if (!best || d < best.d) best = { r, s, d };
+        }
+      }
+      if (best) {
+        const road = best.r, cum = cumulative(road.p), s0 = best.s, sm = sampleAt(road.p, cum, s0);
+        const off = road.w / 2 + 2.2;
+        // left kerb is (dz, -dx); use the side facing the Parliament
+        const side = (sm.dz * (f.x - sm.x) - sm.dx * (f.z - sm.z)) >= 0 ? 1 : -1;
+        const p = road.p.map((q) => [q[0], q[1]] as [number, number]);
+        const pp = side > 0 ? p : p.slice().reverse(), cc = cumulative(pp), ss = side > 0 ? s0 : cc[cc.length - 1] - s0;
+        const sm2 = sampleAt(pp, cc, ss);
+        return { x: sm2.x + sm2.dz * off, z: sm2.z - sm2.dx * off, h: Math.atan2(sm2.dz, sm2.dx), road: { p: pp, w: road.w, cum: cc, s0: ss } };
+      }
+    }
     const road = this.world.map.roads.find((r) => r.n === 'Inner Circle' && r.p.length > 10)
       ?? this.world.map.roads.find((r) => r.n === 'Connaught Circus');
     if (!road) { const st = axisPoint(-300 + 8, -7); return { x: st.x, z: st.z, h: AXIS_ANGLE, road: null as null | { p: [number, number][]; w: number } }; }
@@ -202,8 +309,16 @@ export class Game {
     const park = (along: number, type: VType) => {
       let x: number, z: number, h: number;
       if (r) {
-        const sm = sampleAt(r.p, r.cum, r.s0 + along), off = r.w / 2 - 1.3;
-        x = sm.x + sm.dz * off; z = sm.z - sm.dx * off; h = Math.atan2(sm.dz, sm.dx);
+        // at the kerb, but never into the fence / piers / walls: slide towards the middle of the road until the
+        // whole car (5 points along it, 1.1 m wide) is clear
+        const sm = sampleAt(r.p, r.cum, r.s0 + along);
+        h = Math.atan2(sm.dz, sm.dx);
+        const cx = Math.cos(h), cz = Math.sin(h);
+        const clear = (px: number, pz: number) => [-2.5, -1.25, 0, 1.25, 2.5].every((t) => !this.world.solidAt(px + cx * t, pz + cz * t, 1.15));
+        let off = r.w / 2 - 1.3;
+        x = sm.x + sm.dz * off; z = sm.z - sm.dx * off;
+        while (off > 1.6 && !clear(x, z)) { off -= 0.25; x = sm.x + sm.dz * off; z = sm.z - sm.dx * off; }
+        if (!clear(x, z)) return;   // no room here at all: leave this space empty
       } else { const p = axisPoint(-300 + along, -4.5); x = p.x; z = p.z; h = AXIS_ANGLE; }
       const v = new Vehicle(type);
       v.x = x; v.z = z; v.h = h;
@@ -217,17 +332,63 @@ export class Game {
       let bx = sm.x - sm.dz * off, bz = sm.z + sm.dx * off;
       if (this.world.solidAt(bx, bz, 2)) { sm = sampleAt(r.p, r.cum, r.s0 + 22); off = r.w / 2 + 3; bx = sm.x + sm.dz * off; bz = sm.z - sm.dx * off; }
       const fx = st.x - bx, fz = st.z - bz, l = Math.hypot(fx, fz) || 1;
-      this.scene.add(buildPlaceBoard(this.world, { x: bx, z: bz, fx: fx / l, fz: fz / l }));
-      // first view: the board and the giant flag over Central Park both in frame, looking up a little
-      const toBoard = Math.atan2(-fz, -fx), toFlag = Math.atan2(-2210 - st.z, -952 - st.x);
+      const atParl = !!this.world.estate;
+      this.scene.add(buildPlaceBoard(this.world, { x: bx, z: bz, fx: fx / l, fz: fz / l },
+        atParl ? ['SANSAD BHAVAN', 'संसद भवन', 'Parliament House · New Delhi'] : undefined));
+      // first view: the board and the landmark (Parliament / CP's giant flag) both in frame, looking up a little
+      const f = this.focus;
+      const toBoard = Math.atan2(-fz, -fx), toFlag = Math.atan2(f.z - st.z, f.x - st.x);
       this.camYaw = toBoard + angleDiff(toBoard, toFlag) * 0.55;
       this.camPitch = 0.02;
       this.player.h = this.camYaw;
     }
-    forceVariant(0); park(4, 'sport');   // open-roof Lamborghini right next to the player
-    park(-4.5, 'auto');
-    park(14, 'bike');
-    park(-14, 'car');
+    // a row along the kerb, 9.5 m apart; the Lamborghini at the front so it can drive straight off
+    forceVariant(0); park(5, 'sport');    // open-roof Lamborghini right next to the player
+    forceVariant(1); park(-4.5, 'car');   // Rolls-Royce
+    forceVariant(0); park(-14, 'car');    // Range Rover
+    forceVariant(2); park(-23.5, 'car');  // G-Class
+    this.placeHeli(st.x, st.z);
+  }
+
+  /** A helicopter on its own pad on the Parliament lawn, near the start. */
+  private placeHeli(px: number, pz: number) {
+    const est = this.world.estate;
+    const fence = est?.fenceLine;
+    const inside = (x: number, z: number) => {
+      if (!fence) return true;
+      let c = false;
+      for (let i = 0, j = fence.length - 1; i < fence.length; j = i++) {
+        const a = fence[i], b = fence[j];
+        if ((a[1] > z) !== (b[1] > z) && x < ((b[0] - a[0]) * (z - a[1])) / (b[1] - a[1]) + a[0]) c = !c;
+      }
+      return c;
+    };
+    let best: { x: number; z: number; d: number } | null = null;
+    for (let r = 20; r < 320 && !best; r += 8) {
+      for (let a = 0; a < Math.PI * 2; a += 0.12) {
+        const x = px + Math.cos(a) * r, z = pz + Math.sin(a) * r;
+        if (!inside(x, z) || this.world.solidAt(x, z, 11) || this.world.roadNear(x, z, 9)) continue;
+        if (!best || r < best.d) best = { x, z, d: r };
+      }
+    }
+    if (!best) return;
+    // the pad: concrete disc, white ring, yellow H
+    const cv = document.createElement('canvas'); cv.width = cv.height = 512;
+    const g = cv.getContext('2d')!;
+    g.fillStyle = '#8c8c86'; g.beginPath(); g.arc(256, 256, 254, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#f2f2ee'; g.lineWidth = 16; g.beginPath(); g.arc(256, 256, 214, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = '#f5c518'; g.fillRect(170, 140, 44, 232); g.fillRect(298, 140, 44, 232); g.fillRect(170, 234, 172, 44);
+    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+    const pad = new THREE.Mesh(new THREE.CircleGeometry(11, 48), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    pad.rotation.x = -Math.PI / 2; pad.position.set(best.x, 0.1, best.z); pad.receiveShadow = true;
+    this.scene.add(pad);
+    const v = new Vehicle('heli');
+    v.x = best.x; v.z = best.z; v.y = 0.1; v.h = Math.atan2(pz - best.z, px - best.x) + Math.PI / 2;
+    v.keep = true;
+    this.traffic.vehicles.push(v);
+    this.scene.add(v.group);
+    v.sync(0);
+    this.heli = v;
   }
 
   private addPed(minD: number, maxD: number) {
@@ -238,11 +399,11 @@ export class Game {
     p.sync();
   }
 
-  /* Menu background: the live city (traffic, people) seen from a slow aerial orbit around Connaught Place. */
+  /* Menu background: the live city (traffic, people) seen from a slow aerial orbit around the Parliament. */
   private menu = false;
   private menuT = 0;
   private menuCam() {
-    const C = { x: -952, z: -2210 };
+    const C = this.focus;
     const a = 0.9 + this.menuT * 0.045, R = 235 + Math.sin(this.menuT * 0.11) * 45;
     this.camera.position.set(C.x + Math.cos(a) * R, 62 + Math.sin(this.menuT * 0.13) * 22, C.z + Math.sin(a) * R);
     this.camera.lookAt(C.x + Math.cos(a + 0.5) * 40, 6, C.z + Math.sin(a + 0.5) * 40);
@@ -263,7 +424,7 @@ export class Game {
       this.updatePeds(dt);
       for (const v of this.traffic.vehicles) v.sync(this.t);
       this.menuCam();
-      Vehicle.cam.x = this.camera.position.x; Vehicle.cam.z = this.camera.position.z;
+      Vehicle.cam.x = this.camera.position.x; Vehicle.cam.z = this.camera.position.z; Human.cam.x = Vehicle.cam.x; Human.cam.z = Vehicle.cam.z;
       this.flag?.update(this.t);
       this.nearTrees?.update(dt, this.camera.position.x, this.camera.position.z);
       this.world.update(this.camera.position.x, this.camera.position.z);
@@ -279,13 +440,17 @@ export class Game {
       this.menu = false;
       cancelAnimationFrame(this.raf);
       this.introFrom = this.camera.position.clone();
-      this.introLook = new THREE.Vector3(-952, 6, -2210);
+      this.introLook = new THREE.Vector3(this.focus.x, 6, this.focus.z);
     }
     document.body.classList.remove('menu');
     this.watchLock();
     this.lockMouse();
     this.sound.start();
-    if (this.introT < 0) { this.introT = 0; this.banner('Connaught Place', 5, false, 'कनॉट प्लेस · New Delhi'); }
+    if (this.introT < 0) {
+      this.introT = 0;
+      if (this.world.estate) this.banner('Sansad Bhavan', 5, false, 'संसद भवन · New Delhi');
+      else this.banner('Connaught Place', 5, false, 'कनॉट प्लेस · New Delhi');
+    }
     this.running = true;
     this.last = performance.now();
     const loop = (now: number) => {
@@ -347,7 +512,8 @@ export class Game {
     } else if (this.bustedT >= 0) {
       this.bustedT += dt;
       if (this.bustedT > 2.6) this.respawn();
-    } else if (pl.vehicle) this.updateDriving(dt);
+    } else if (this.boarding) this.updateBoarding(dt);
+    else if (pl.vehicle) this.updateDriving(dt);
     else this.updateOnFoot(dt);
 
     const obstacles: { x: number; z: number }[] = [{ x: pl.x, z: pl.z }];
@@ -362,7 +528,13 @@ export class Game {
       if (v.rageT <= 0 || v.wrecked) { v.rageT = 0; v.setDriver(null); this.ejectDriver(v, Math.random() < 0.6); }
     }
     // parked / abandoned vehicles coast to a stop; one whose driver was shot rolls on, drifting off line
-    for (const v of this.traffic.vehicles) if (!v.driver && !v.dead && (Math.hypot(v.vx, v.vz) > 0.05 || Math.abs(v.w) > 0.02 || v.airborne || v.roll || v.pitch)) {
+    for (const v of this.traffic.vehicles) if (v.type === 'heli' && !v.driver && !v.dead && (v.airborne || v.rpm > 0.01 || Math.hypot(v.vx, v.vz) > 0.05)) {
+      const im = v.fly(dt, 0, 0, false, false, this.world, false);   // nobody at the controls: it winds down / falls
+      if (im > 4) this.crashFx(v, im);
+    }
+    Vehicle.updateDebris(dt, this.world);
+    this.vehicleExtras(dt);
+    for (const v of this.traffic.vehicles) if (!v.driver && !v.dead && v.type !== 'heli' && (Math.hypot(v.vx, v.vz) > 0.05 || Math.abs(v.w) > 0.02 || v.airborne || v.roll || v.pitch)) {
       const im = v.occDead ? v.drive(dt, 0, 0, v.deadSteer, false, this.world, true) : v.drive(dt, 0, 1, 0, false, this.world, true);
       if (im > 6) this.crashFx(v, im);
       this.vehicleVsProps(v);
@@ -386,7 +558,7 @@ export class Game {
     if (pl.vehicle) pl.human.group.visible = false;
 
     this.updateCamera(dt);
-    Vehicle.cam.x = this.camera.position.x; Vehicle.cam.z = this.camera.position.z;
+    Vehicle.cam.x = this.camera.position.x; Vehicle.cam.z = this.camera.position.z; Human.cam.x = Vehicle.cam.x; Human.cam.z = Vehicle.cam.z;
     this.world.update(this.camera.position.x, this.camera.position.z);
     this.updateAudio();
     this.hud(dt);
@@ -468,24 +640,45 @@ export class Game {
       if (d < wd) { wd = d; who = p; }
     }
     this.hint(near ? `${inp.touchMode ? 'ENTER' : 'E'} — get in the ${near.name}` : who && !inp.touchMode ? `T — play as ${who.name} (${who.roleLabel})` : '');
-    if (inp.hit('enter') && near) this.enterVehicle(near);
+    if (inp.hit('enter') && near) this.startBoarding(near);
     else if (who && inp.tapped('t')) this.switchTo(who);
   }
 
   private updateDriving(dt: number) {
     const pl = this.player, v = pl.vehicle!, inp = this.input;
     const { f, r } = inp.axes();
+    // lamps and doors from the driver's seat
+    if (inp.tapped('l')) { v.headMode = (v.headMode + 1) % 3; this.sound.beep(1500, 0.03); }
+    if (inp.tapped('z')) v.indicator = v.indicator === -1 ? 0 : -1;
+    if (inp.tapped('x')) v.indicator = v.indicator === 1 ? 0 : 1;
+    if (inp.tapped('b')) v.indicator = v.indicator === 2 ? 0 : 2;
+    if (inp.tapped('o')) v.toggleDoor('driver');
+    if (inp.tapped('i')) v.toggleDoor('all');
+    if (inp.tapped('n')) this.setNight(!this.night);
+    if (v.type === 'heli') {
+      // SPACE = climb, SHIFT = descend, W/S = nose down/up, A/D = turn
+      const im = v.fly(dt, f, r, inp.brake, inp.run, this.world, true);
+      if (im > 4) this.crashFx(v, im);
+      pl.x = v.x; pl.z = v.z; pl.y = v.y; pl.h = v.h; pl.speed = Math.hypot(v.vx, v.vz);
+      const alt = v.y - Math.max(0, this.world.heightAt(v.x, v.z, v.y));
+      this.hint(v.rpm < 0.9 ? 'Rotor spinning up…' : !v.airborne && Math.abs(v.speed) < 2 && this.t % 6 < 2.5 ? `${inp.touchMode ? 'ENTER' : 'E'} — get out · SPACE — take off` : v.airborne ? `ALT ${Math.round(alt)} m` : '');
+      if (inp.hit('enter') && !v.airborne && Math.hypot(v.vx, v.vz) < 2) this.startExit();
+      return;
+    }
+    // indicators cancel themselves after the turn
+    if ((v.indicator === -1 || v.indicator === 1) && Math.abs(v.steerVis) > 0.25) v.userData.indTurned = true;
+    else if (v.userData.indTurned && Math.abs(v.steerVis) < 0.05) { v.indicator = 0; v.userData.indTurned = false; }
+    // E while moving: stop first, then step out (at speed you'd fall out, so the car brakes for you)
+    if (inp.hit('enter')) this.exitWanted = true;
+    if (this.exitWanted && (f > 0.5 || f < -0.5) && Math.abs(v.speed) > 2) this.exitWanted = false;   // changed your mind
+    const stopping = this.exitWanted && Math.abs(v.speed) > 0.6;
     // W = gas, S = brake then reverse, Space = handbrake (drift)
-    const impact = v.drive(dt, Math.max(0, f), Math.max(0, -f), r, inp.brake, this.world);
+    const impact = stopping ? v.drive(dt, 0, 1, r, false, this.world, true) : v.drive(dt, Math.max(0, f), Math.max(0, -f), r, inp.brake, this.world);
     if (impact > 3) this.crashFx(v, impact);
     this.vehicleVsProps(v);
     pl.x = v.x; pl.z = v.z; pl.y = v.y; pl.h = v.h; pl.speed = Math.abs(v.speed);
-    // tyre smoke while drifting / burnouts
-    if (v.slip > 0.4 && Math.random() < dt * 30) {
-      for (const sd of [-1, 1]) this.effects?.tyreSmoke(v.x - Math.cos(v.h) * v.spec.halfLen * 0.7 - Math.sin(v.h) * 0.8 * sd, v.y + 0.2, v.z - Math.sin(v.h) * v.spec.halfLen * 0.7 + Math.cos(v.h) * 0.8 * sd, v.vx, v.vz);
-    }
     this.hint(Math.abs(v.speed) < 4 && this.t % 6 < 2.5 ? `${inp.touchMode ? 'ENTER' : 'E'} — get out` : '');
-    if (inp.hit('enter') && Math.abs(v.speed) < 5) this.exitVehicle();
+    if (this.exitWanted && Math.abs(v.speed) <= 0.6) { this.exitWanted = false; this.startExit(); }
   }
 
   /** Lamp posts: snap when hit fast, block when bumped slowly. */
@@ -688,8 +881,9 @@ export class Game {
     return best;
   }
 
-  enterVehicle(v: Vehicle) {
+  enterVehicle(v: Vehicle, walkedIn = false) {
     this.pvx = 0; this.pvz = 0;
+    this.exitWanted = false;
     const pl = this.player;
     if (v.occDead) {   // drag the body out onto the road
       const p = new Ped(), sx = -Math.sin(v.h) * 1.7, sz = Math.cos(v.h) * 1.7;
@@ -717,7 +911,150 @@ export class Game {
     this.police.chasers = this.police.chasers.filter((c) => c !== v);
     v.setDriver('player');
     pl.vehicle = v;
+    // open the door, sit, shut it (after walking in, the door is already open: pull it shut)
+    if (!walkedIn) v.setDoor('driver', true);
+    this.doorTimers.push({ v, t: this.t + (walkedIn ? 0.25 : 0.9) });
+    if (v.type !== 'heli') v.headMode = Math.max(v.headMode, this.night ? 1 : 0);
     this.hint('');
+  }
+
+  /** Walk round to the driver's door (round the front or back if you are on the far side), then get in. */
+  startBoarding(v: Vehicle) {
+    const pl = this.player;
+    this.pvx = 0; this.pvz = 0;
+    if (v.type === 'heli' || Math.hypot(v.vx, v.vz) > 4) { this.enterVehicle(v); return; }   // no walk-up for these
+    if (v.ai) { v.ai = null; v.vx = 0; v.vz = 0; v.speed = 0; v.w = 0; }   // the driver stops for you (or is about to be jacked)
+    const door = v.driverDoorSpot();
+    const via: { x: number; z: number }[] = [];
+    // on the far side: go round the nearer end of the car first
+    const c = Math.cos(v.h), sn = Math.sin(v.h);
+    const lx = (pl.x - v.x) * c + (pl.z - v.z) * sn, lz = -(pl.x - v.x) * sn + (pl.z - v.z) * c;
+    const dz = -(door.x - v.x) * sn + (door.z - v.z) * c;
+    if (Math.sign(lz) !== Math.sign(dz) || Math.abs(lz) < Math.abs(dz) * 0.6) {
+      const ex = Math.sign(lx || 1) * (v.spec.halfLen + 0.9), ez = Math.sign(dz) * Math.abs(dz);
+      if (Math.abs(lz) < Math.abs(dz) * 0.6 && Math.sign(lz) === Math.sign(dz)) { /* beside the door already */ }
+      else via.push({ x: v.x + ex * c - ez * sn, z: v.z + ex * sn + ez * c });
+    }
+    via.push(door);
+    this.boarding = { v, phase: 'walk', t: 0, via, fx: pl.x, fz: pl.z, fy: pl.y, fh: pl.h };
+    this.hint('');
+  }
+
+  /** Step out: the door swings open, you climb out beside the car, the door shuts behind you. */
+  startExit() {
+    const pl = this.player, v = pl.vehicle!;
+    if (v.type === 'heli' || !v.hasDoors) { this.exitVehicle(); return; }
+    v.setDoor('driver', true);
+    // you appear in the door opening (half way from the seat to the door), stooped, and stand up outside
+    const sp = v.driverSeat(), c = Math.cos(v.h), sn = Math.sin(v.h), d = v.driverDoorSpot(0.45);
+    const sx = v.x + sp.x * c - sp.z * sn, sz = v.z + sp.x * sn + sp.z * c;
+    this.boarding = { v, phase: 'out', t: 0, via: [d], fx: (sx + d.x) / 2, fz: (sz + d.z) / 2, fy: v.y - 0.4, fh: v.h };
+  }
+
+  private updateBoarding(dt: number) {
+    const b = this.boarding!, pl = this.player, v = b.v, inp = this.input;
+    b.t += dt;
+    if (v.dead || v.wrecked || (b.phase !== 'out' && Math.hypot(v.vx, v.vz) > 6)) {   // it blew up / drove off
+      this.boarding = null;
+      if (pl.vehicle === v) this.exitVehicle();
+      return;
+    }
+    const faceCar = Math.atan2(v.z - pl.z, v.x - pl.x);
+    const ease = (t: number) => t * t * (3 - 2 * t);
+    if (b.phase === 'walk') {
+      // move keys cancel the walk-up
+      const { f, r } = inp.axes();
+      if (Math.hypot(f, r) > 0.5 && b.t > 0.2) { this.boarding = null; return; }
+      const tgt = b.via[0];
+      const dx = tgt.x - pl.x, dz = tgt.z - pl.z, d = Math.hypot(dx, dz);
+      const spd = Math.min(d / Math.max(dt, 1e-3), d > 3 ? 4.2 : 2.4);   // jog up, slow to a walk near the door
+      if (d > 0.12 && b.t < 4) {
+        pl.x += (dx / d) * spd * dt; pl.z += (dz / d) * spd * dt;
+        pl.h += clamp(angleDiff(pl.h, Math.atan2(dz, dx)), -9 * dt, 9 * dt);
+        pl.speed = spd;
+      } else if (b.via.length > 1) { b.via.shift(); }
+      else { b.phase = 'open'; b.t = 0; pl.speed = 0; if (v.hasDoors) v.setDoor('driver', true); }
+      pl.y = this.world.heightAt(pl.x, pl.z, pl.y);
+      pl.human.animate(dt, pl.speed);
+      return;
+    }
+    if (b.phase === 'open') {
+      // turn to the opening, the door swings out
+      pl.h += clamp(angleDiff(pl.h, faceCar), -8 * dt, 8 * dt);
+      pl.human.animate(dt, 0);
+      if (b.t > (v.hasDoors ? 0.5 : 0.15)) {
+        b.t = 0;
+        if (v.driver === 'ai' || v.driver === 'police' || v.occDead) { b.phase = 'pull'; this.pullDriverOut(v); }
+        else b.phase = 'in';
+        b.fx = pl.x; b.fz = pl.z; b.fy = pl.y; b.fh = pl.h;
+      }
+      return;
+    }
+    if (b.phase === 'pull') {   // yank the driver out onto the road
+      pl.human.animate(dt, 0);
+      if (b.t > 0.7) { b.phase = 'in'; b.t = 0; b.fx = pl.x; b.fz = pl.z; b.fy = pl.y; b.fh = pl.h; }
+      return;
+    }
+    if (b.phase === 'in') {
+      // duck in: turn to face forward, stoop and step into the door opening; then you are in the seat
+      const D = v.hasDoors ? 0.7 : 0.4, k = ease(Math.min(1, b.t / D));
+      const sp = v.driverSeat(), c = Math.cos(v.h), sn = Math.sin(v.h);
+      const sx = v.x + sp.x * c - sp.z * sn, sz = v.z + sp.x * sn + sp.z * c;
+      const m = Math.min(1, k * 1.6) * 0.55;   // only into the opening: the seated driver takes over from there
+      pl.x = b.fx + (sx - b.fx) * m; pl.z = b.fz + (sz - b.fz) * m;
+      pl.y = b.fy - 0.4 * k;
+      pl.h = b.fh + angleDiff(b.fh, v.h) * Math.min(1, k * 1.4);
+      pl.human.animate(dt, 0.5 * (1 - k));
+      if (k >= 0.62) {
+        this.boarding = null;
+        this.enterVehicle(v, true);
+      }
+      return;
+    }
+    // out: the door is open, climb out to the side and stand up
+    const D = 0.65, k = ease(Math.max(0, Math.min(1, (b.t - 0.3) / D)));
+    if (b.t < 0.3) { pl.human.group.visible = false; return; }
+    if (pl.vehicle === v) {   // leave the seat
+      v.setDriver(null); v.rider.visible = false; pl.vehicle = null;
+      v.headMode = this.night ? v.headMode : 0;
+    }
+    const tgt = b.via[0];
+    pl.x = b.fx + (tgt.x - b.fx) * k; pl.z = b.fz + (tgt.z - b.fz) * k;
+    const gy = this.world.heightAt(tgt.x, tgt.z, v.y);
+    pl.y = b.fy + (gy - b.fy) * k + Math.sin(k * Math.PI) * 0.15;
+    pl.h = b.fh + angleDiff(b.fh, Math.atan2(tgt.z - v.z, tgt.x - v.x)) * k;
+    pl.human.animate(dt, 0.5 * k);
+    if (k >= 1) {
+      this.boarding = null;
+      pl.speed = 0;
+      this.doorTimers.push({ v, t: this.t + 0.35 });
+      v.indicator = 0;
+    }
+  }
+
+  /** The driver is dragged out and runs off (or a dead one is dumped on the road). */
+  private pullDriverOut(v: Vehicle) {
+    if (v.occDead) {
+      const p = new Ped(), sx = -Math.sin(v.h) * 1.7, sz = Math.cos(v.h) * 1.7;
+      if (p.placeAt(this.world, v.x + sx, v.z + sz)) {
+        p.x = v.x + sx; p.z = v.z + sz; p.h = v.h;
+        this.peds.push(p); this.scene.add(p.human.group);
+        p.damage(9999, -Math.sin(v.h), Math.cos(v.h), 1);
+        this.effects.pool(p.x, p.z, p.y);
+      }
+      v.occDead = false; v.occHp = 100; v.hornUntil = 0;
+      return;
+    }
+    const door = v.driverDoorSpot(1.4);
+    const p = new Ped();
+    if (p.placeAt(this.world, door.x, door.z)) {
+      p.x = door.x; p.z = door.z;
+      p.flee(v.x, v.z, Math.cos(v.h), Math.sin(v.h)); p.fleeT = 3;
+      this.peds.push(p); this.scene.add(p.human.group);
+    }
+    if (v.type === 'police') this.crime(2, 'Stole a police car');
+    else if (this.police.nearestCop(v.x, v.z) < 90) this.crime(1, 'Car jacking seen by police');
+    v.setDriver(null);
   }
 
   exitVehicle() {
@@ -731,6 +1068,105 @@ export class Game {
     }
     pl.vehicle = null;
     pl.speed = 0;
+    v.setDoor('driver', true);
+    this.doorTimers.push({ v, t: this.t + 1.3 });
+    v.indicator = 0;
+  }
+
+  /**
+   * Tyres: black streaks and white smoke when they slide, spin or lock; ruts and dust on grass.
+   * Rear tyres mark in a drift / burnout, all four under hard braking, the fronts when the car ploughs on.
+   */
+  private tyreEffects(v: Vehicle, dt: number) {
+    const sp = Math.hypot(v.vx, v.vz);
+    const spots = sp > 0.5 && !v.airborne && !v.flipped ? v.wheelSpots() : [];
+    const fx = sp > 0.1 ? v.vx / sp : Math.cos(v.h), fz = sp > 0.1 ? v.vz / sp : Math.sin(v.h);
+    const grass = v.surface === 'grass';
+    const hardBrake = v.braking && v.accLong < -6 && sp > 6;
+    const rearSlide = v.slip > 0.25 || v.wheelspin;
+    const y = v.y;
+    const w = v.type === 'bus' || v.type === 'truck' ? 0.32 : v.type === 'bike' ? 0.14 : 0.24;
+    for (let i = 0; i < 4; i++) {
+      const key = v.uid + ':' + i, s = spots[i];
+      let a = 0;
+      if (s) {
+        if (!s.front && rearSlide) a = Math.max(0.35, v.slip);
+        if (s.front && v.slip > 0.6 && !v.wheelspin) a = 0.45;
+        if (hardBrake) a = Math.max(a, 0.45);
+        if (grass && sp > 2) a = Math.max(a, 0.5);
+        if (v.flatCount && sp > 3) a = Math.max(a, 0.3);
+      }
+      if (a <= 0) { this.skids.lift(key); continue; }
+      this.skids.mark(key, s!.x, y, s!.z, fx, fz, w, a, grass);
+      // smoke from rubber on tarmac, dust and turf on grass
+      if (grass) { if (Math.random() < dt * (sp > 6 || rearSlide ? 14 : 4)) this.effects?.dust(s!.x, y + 0.15, s!.z, v.vx, v.vz); }
+      else if ((rearSlide && !s!.front) || hardBrake) {
+        if (Math.random() < dt * (12 + 30 * v.slip)) this.effects?.tyreSmoke(s!.x, y + 0.2, s!.z, v.vx, v.vz);
+      }
+    }
+  }
+
+  /** Lamps, doors shutting, damaged engines smoking, rotor wash, the player's headlight beams. */
+  private vehicleExtras(dt: number) {
+    for (let i = this.doorTimers.length - 1; i >= 0; i--) {
+      const d = this.doorTimers[i];
+      if (this.t < d.t) continue;
+      if (!d.v.dead) d.v.setDoor('driver', false);
+      this.doorTimers.splice(i, 1);
+    }
+    const cam = this.camera.position;
+    for (const v of this.traffic.vehicles) {
+      if (v.dead || v.wrecked || Math.abs(v.x - cam.x) > 120 || Math.abs(v.z - cam.z) > 120) continue;
+      // steam, then smoke, from a smashed engine (or a hurt helicopter)
+      const e = v.engineDmg;
+      if (e > 0 && Math.random() < dt * (3 + e * 9)) {
+        const L = v.type === 'heli' ? 0.5 : v.spec.halfLen * 0.72;
+        this.effects?.smoke(v.x + Math.cos(v.h) * L, v.y + (v.type === 'heli' ? 2.6 : 1.0), v.z + Math.sin(v.h) * L, e > 0.5, false);
+      }
+      if (v.type !== 'heli') this.tyreEffects(v, dt);
+      // rotor wash kicks dust off the ground
+      if (v.type === 'heli' && v.rpm > 0.6) {
+        const alt = v.y - this.world.heightAt(v.x, v.z, v.y);
+        if (alt < 14 && Math.random() < dt * 22 * (1 - alt / 14)) {
+          const a = Math.random() * Math.PI * 2, rr = 4 + Math.random() * 5;
+          this.effects?.tyreSmoke(v.x + Math.cos(a) * rr, v.y - alt + 0.2, v.z + Math.sin(a) * rr, Math.cos(a) * 6, Math.sin(a) * 6);
+        }
+      }
+    }
+    // the player's headlamp beams
+    const v = this.player.vehicle;
+    const lamps = v && v.type !== 'heli' ? (v.group.children[0]?.userData.lamps as { head: number[][] } | undefined) : undefined;
+    const on = !!(v && lamps && v.headMode > 0 && v.headlightsWork > 0 && !v.wrecked);
+    this.headSpots.forEach((L, i) => {
+      if (!on) { L.intensity = 0; return; }
+      const p = lamps!.head[i] ?? lamps!.head[0];
+      const lp = new THREE.Vector3(p[0] + 0.1, p[1], p[2]).applyMatrix4(v!.group.matrixWorld);
+      const tp = new THREE.Vector3(p[0] + 30, p[1] - (v!.headMode === 2 ? 0.6 : 2.4), p[2] * 1.6).applyMatrix4(v!.group.matrixWorld);
+      L.position.copy(lp); L.target.position.copy(tp); L.target.updateMatrixWorld();
+      L.intensity = (v!.headMode === 2 ? 900 : 380) * (v!.headlightsWork >= 2 || i === 0 ? 1 : 0);
+      L.angle = v!.headMode === 2 ? 0.34 : 0.5;
+    });
+  }
+
+  /** Day / night (N in a vehicle, or on foot): the lamps matter at night. */
+  setNight(on: boolean) {
+    this.night = on;
+    Vehicle.night = on;
+    const sc = this.scene;
+    if (on) {
+      sc.background = new THREE.Color(0x0b1220);
+      sc.environmentIntensity = 0.12;
+      (sc.fog as THREE.Fog).color.setHex(0x0d1522);
+      this.sun.intensity = 0.25; this.sun.color.setHex(0x9fb4ff);
+      if (this.hemi) this.hemi.intensity = 0.12;
+    } else {
+      sc.background = skyTex ?? new THREE.Color(0xb7cbe0);
+      sc.environmentIntensity = 1.0;
+      (sc.fog as THREE.Fog).color.setHex(0xb7cbe0);
+      this.sun.intensity = 3.0; this.sun.color.setHex(0xfff7ec);
+      if (this.hemi) this.hemi.intensity = 0.45;
+    }
+    this.banner(on ? 'Night' : 'Day', 1.2);
   }
 
   /* ------------------------------------------------------------ weapons */
@@ -769,13 +1205,15 @@ export class Game {
       vb.classList.toggle('low', v.hp < v.maxHp * 0.3);
     }
     if (this.input.tapped('g')) ui.guide.classList.toggle('hidden');
-    const mode = this.input.touchMode ? 'touch' : v ? 'drive' : id ? `gun-${id}` : 'foot';
+    const mode = this.input.touchMode ? 'touch' : v ? (v.type === 'heli' ? 'heli' : 'drive') : id ? `gun-${id}` : 'foot';
     if (mode !== this.guideMode) {
       this.guideMode = mode;
       const row = (k: string, t: string) => `<div><kbd>${k}</kbd><span>${t}</span></div>`;
       const common = row('1 2 3 4 5', 'Pistol · AK-47 · Sniper · RPG · Grenade') + row('0 / Q', 'Fists / next weapon');
-      ui.guide.innerHTML = mode === 'touch' ? '' : mode === 'drive'
-        ? row('W / S', 'Gas / brake, reverse') + row('A / D', 'Steer') + row('SPACE', 'Handbrake · drift') + row('H', 'Horn') + row('E', 'Get out') + row('MOUSE', 'Look around') + row('C', 'Camera distance') + row('G', 'Hide this guide')
+      ui.guide.innerHTML = mode === 'touch' ? '' : mode === 'heli'
+        ? row('SPACE', 'Climb') + row('SHIFT', 'Descend') + row('W / S', 'Nose down (forward) / up') + row('A / D', 'Turn') + row('N', 'Day / night') + row('E', 'Get out (landed)') + row('C', 'Camera distance') + row('G', 'Hide this guide')
+        : mode === 'drive'
+        ? row('W / S', 'Gas / brake, reverse') + row('A / D', 'Steer') + row('SPACE', 'Handbrake · drift') + row('L', 'Lights: off / on / full beam') + row('Z / X / B', 'Indicator left / right / hazards') + row('O / I', 'Driver door / all doors') + row('N', 'Day / night') + row('H', 'Horn') + row('E', 'Get out') + row('C', 'Camera distance') + row('G', 'Hide this guide')
         : mode === 'foot'
           ? row('W A S D', 'Move (camera direction)') + row('SHIFT', 'Sprint') + row('E', 'Get in vehicle') + row('T', 'Play as the person next to you') + row('MOUSE', 'Look around') + common + row('ESC', 'Pause') + row('G', 'Hide this guide')
           : mode === 'gun-grenade' ? row('RIGHT MB', 'Show throw arc (hold)') + row('LEFT MB', 'Throw grenade') + row('SHIFT', 'Sprint') + common + row('E', 'Get in vehicle') + row('G', 'Hide this guide')
@@ -865,6 +1303,8 @@ export class Game {
     if (pl.vehicle?.wrecked) { const v = pl.vehicle; v.setDriver(null); pl.vehicle = null; pl.x = v.x + 3; pl.z = v.z + 3; }
     this.effects.setViewport(this.renderer.domElement.height, this.camera.fov);
     this.effects.update(dt);
+    dentWork(2);
+    this.skids?.update(dt);
     // HUD
     const scoped = armed && ars.current === 'sniper' && inp.aimHeld && this.camera.fov < 20;
     pl.human.group.visible = !pl.vehicle && !scoped;
@@ -1086,14 +1526,14 @@ export class Game {
       if (p.armed) this.updateShooter(p, dt, d);
       if (d > 260) p.dead = true;
       if (p.down === 0) for (const o of this.traffic.vehicles) {   // runaway / crashed cars hit people too
-        if (o === v || o.dead || o.driver === 'ai' || Math.hypot(o.vx, o.vz) < 5) continue;
+        if (o === v || o.dead || o.driver === 'ai' || Math.hypot(o.vx, o.vz) < 5 || o.y > p.y + 1.4) continue;
         if (Math.abs(o.x - p.x) > 6 || Math.abs(o.z - p.z) > 6) continue;
         for (const c of o.circles()) if (Math.hypot(p.x - c.x, p.z - c.z) < c.r + 0.35) {
           if (p.hit(o.vx, o.vz)) { this.effects?.blood(p.x, p.y + 1, p.z, o.vx / 10, o.vz / 10, 0.8); if (p.killed) this.effects?.pool(p.x, p.z, p.y); }
           break;
         }
       }
-      if (!v || p.down > 0) continue;
+      if (!v || p.down > 0 || v.y > p.y + 1.4) continue;
       // player's vehicle vs pedestrian
       const sp = Math.abs(v.speed);
       for (const c of v.circles()) {
@@ -1223,6 +1663,9 @@ export class Game {
     cam.set(this.camPivot.x + bx * this.camDist, this.camPivot.y + by * this.camDist, this.camPivot.z + bz * this.camDist);
     const ground = this.world.heightAt(cam.x, cam.z, pl.y) + 0.35;
     if (cam.y < ground) cam.y = ground;
+    // indoors: keep the camera under the ceiling of the room it is in (and of the room the player is in)
+    const ceil = Math.min(this.world.ceilingAt(cam.x, cam.z), this.world.ceilingAt(this.camPivot.x, this.camPivot.z));
+    if (cam.y > ceil - 0.45) cam.y = Math.max(ground, ceil - 0.45);
     this.camInit = true;
     this.camTarget.copy(this.camPivot);
     // cinematic opening shot: from the menu's aerial view, swoop down behind the player
@@ -1250,7 +1693,7 @@ export class Game {
     const fov = zoom && d ? d.zoomFov : armed ? 55 : v ? 60 + Math.min(9, Math.max(0, spd - 12) * 0.18) : 58;
     if (Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov += (fov - this.camera.fov) * damp(zoom ? 12 : 3); this.camera.updateProjectionMatrix(); }
     // shadow box follows the player, snapped to shadow-map texels so shadows don't shimmer
-    const texel = 160 / 2048;
+    const texel = (2 * SHADOW_R) / this.sun.shadow.mapSize.x;
     const sx = Math.round(pl.x / texel) * texel, sz = Math.round(pl.z / texel) * texel;
     this.sun.position.set(sx + 140, 160, sz + 80);
     this.sun.target.position.set(sx, 0, sz);
@@ -1258,7 +1701,7 @@ export class Game {
 
   private updateAudio() {
     const v = this.player.vehicle;
-    const eng = v ? Math.abs(v.speed) / v.spec.maxSpeed : -1;
+    const eng = v ? (v.type === 'heli' ? v.rpm : Math.abs(v.speed) / v.spec.maxSpeed) : -1;
     const cop = this.police.stars > 0 ? this.police.chasers.reduce((m, c) => Math.min(m, Math.hypot(c.x - this.player.x, c.z - this.player.z)), Infinity) : Infinity;
     const siren = cop < 300 ? 1 - cop / 300 : 0;
     let horn = !!v && this.input.horn;
@@ -1358,14 +1801,19 @@ export class Game {
   }
 
   renderFrame(dt: number) {
+    this.world?.estate?.update(this.t);
     // dynamic resolution: keep the frame rate smooth on weaker GPUs
     if (dt > 0) {
       const w = this.fpsWin; w.t += dt; w.frames++;
-      if (w.t > 2) {
+      if (w.t > 3) {
+        // resizing the canvas itself costs a frame, so change rarely: drop when clearly slow, climb back only after
+        // a long smooth spell (no flip-flopping)
         const f = w.frames / w.t; w.t = 0; w.frames = 0;
         let pr = this.pixelRatio;
-        if (f < 50 && pr > 0.6) pr = Math.max(0.6, pr - 0.15);
-        else if (f > 57 && pr < this.maxPixelRatio) pr = Math.min(this.maxPixelRatio, pr + 0.1);
+        w.good = f > 57 ? (w.good ?? 0) + 1 : 0;
+        // one jump straight to the sharpness the chip can hold (each change costs a frame: no stepping down in stages)
+        if (f < 42 && pr > 0.6) { pr = Math.max(0.6, Math.round(pr * Math.sqrt(f / 56) * 20) / 20); w.good = -8; }
+        else if (w.good >= 4 && pr < this.maxPixelRatio) { pr = Math.min(this.maxPixelRatio, pr + 0.1); w.good = 0; }
         if (pr !== this.pixelRatio) { this.pixelRatio = pr; this.renderer.setPixelRatio(pr); this.resize(); }
       }
     }

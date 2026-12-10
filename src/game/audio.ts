@@ -51,7 +51,12 @@ export class Sound {
     const on = engine >= 0;
     this.engOsc.frequency.setTargetAtTime(base + Math.max(0, engine) * base * 2.2, now, 0.08);
     this.engFilter.frequency.setTargetAtTime(300 + Math.max(0, engine) * 1200, now, 0.1);
-    this.engGain.gain.setTargetAtTime(on ? (kind === 'erick' ? 0.03 : 0.11) : 0, now, 0.15);
+    if (kind === 'heli') {   // rotor: low drone chopped by the blades (about 26 blade passes a second at full speed)
+      const chop = 0.55 + 0.45 * Math.max(0, Math.sin(t * Math.PI * 2 * 13 * Math.max(0.05, engine)));
+      this.engOsc.frequency.setTargetAtTime(30 + engine * 34, now, 0.1);
+      this.engFilter.frequency.setTargetAtTime(220 + engine * 380, now, 0.1);
+      this.engGain.gain.setTargetAtTime(on ? 0.16 * engine * chop : 0, now, 0.01);
+    } else this.engGain.gain.setTargetAtTime(on ? (kind === 'erick' ? 0.03 : 0.11) : 0, now, 0.15);
     const wail = Math.sin(t * Math.PI * 1.6) > 0 ? 760 : 980;
     this.sirenOsc.frequency.setTargetAtTime(wail, now, 0.03);
     this.sirenGain.gain.setTargetAtTime(siren * 0.06, now, 0.2);

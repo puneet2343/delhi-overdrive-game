@@ -51,7 +51,9 @@ try {
   report.beforeEnter = await G(() => { const g = window.__game, pl = g.player; const n = g.nearestVehicle(5);
     const ds = g.traffic.vehicles.map((v) => [v.type, Math.round(Math.hypot(v.x - pl.x, v.z - pl.z) * 10) / 10]).sort((a, b) => a[1] - b[1]).slice(0, 3);
     return { near: n?.type ?? null, closest: ds, mode: g.mode ?? null, hint: document.getElementById('hint')?.textContent ?? null }; });
-  await page.keyboard.press('e'); await sleep(400);
+  await page.keyboard.press('e');
+  // getting in is a walk to the door, door open, climb in: wait for it (the software renderer runs the clock slowly)
+  for (let i = 0; i < 60 && !(await G(() => !!window.__game.player.vehicle)); i++) await sleep(500);
   report.entered = await G(() => window.__game.player.vehicle?.type ?? null);
   await page.keyboard.down('w'); await sleep(5000);
   report.speedKmh = await G(() => Math.round(Math.abs(window.__game.player.vehicle?.speed ?? 0) * 3.6));
@@ -84,7 +86,9 @@ try {
 
   // exit vehicle
   await G(() => { const v = window.__game.player.vehicle; if (v) v.speed = 0; });
-  await page.keyboard.press('e'); await sleep(500);
+  await page.keyboard.press('e');
+  // the car brakes to a stop, the door opens, you climb out
+  for (let i = 0; i < 80 && !(await G(() => window.__game.player.vehicle === null && !window.__game.boarding)); i++) await sleep(500);
   report.exited = await G(() => window.__game.player.vehicle === null);
 
   // phone layout

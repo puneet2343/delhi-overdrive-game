@@ -55,6 +55,9 @@ export class Human {
   legL: THREE.Mesh; legR: THREE.Mesh; armL: THREE.Mesh; armR: THREE.Mesh; body = new THREE.Group();
   phase = Math.random() * 10;
   real: RealHuman | null = null;
+  /** camera spot (set by the game each frame): people far from it animate at a lower rate */
+  static cam = { x: 0, z: 0 };
+  private animAcc = 0; private animTick = 0; private poseNo = 0; private animAt = 0;
 
   constructor(look: Look = pick(['man', 'man', 'kurta', 'sari'] as Look[])) {
     this.real = humanModel(look === 'player');
@@ -63,6 +66,17 @@ export class Human {
       this.legL = this.legR = this.armL = this.armR = new THREE.Mesh();
       this.body.add(this.real.root);
       this.group.add(this.body);
+      // a skeleton is sent to the graphics chip every frame it is drawn; only do it after the pose really changed
+      const seen = new Set<THREE.Skeleton>();
+      this.real.root.traverse((o) => {
+        const sk = (o as THREE.SkinnedMesh).skeleton;
+        if (!sk || seen.has(sk)) return;
+        seen.add(sk);
+        const orig = sk.update.bind(sk);
+        let last = -1;
+        // people not run by the walk cycle (lying down, thrown, seated): always
+        sk.update = () => { if (last !== this.poseNo || performance.now() - this.animAt > 120 || this.group.parent?.type !== 'Scene') { last = this.poseNo; orig(); } };
+      });
       return;
     }
     const skin = mat(pick(SKIN));
@@ -103,6 +117,14 @@ export class Human {
     if (this.real) {
       const r = this.real;
       if (!r.mixer || !this.group.visible) return;
+      // far people: pose every 2nd / 4th frame (looks the same from there, a lot less work)
+      const d = Math.hypot(this.group.position.x - Human.cam.x, this.group.position.z - Human.cam.z);
+      const every = d < 28 ? 1 : d < 55 ? 2 : 4;
+      this.animAt = performance.now();
+      this.animAcc += dt;
+      if (++this.animTick < every) return;
+      this.animTick = 0; dt = this.animAcc; this.animAcc = 0;
+      this.poseNo++;
       if (this.dying) { r.mixer.update(dt); return; }
       // idle <-> walk <-> run blended by ground speed; each cycle plays at a rate matching the speed
       const move = Math.min(1, speed / 0.45);

@@ -3,7 +3,8 @@ import { angleDiff, clamp, pick, sampleAt } from './util';
 import { Vehicle, VType } from './vehicles';
 import type { World, GRef, GEdge } from './world';
 
-const TRAFFIC_MIX: VType[] = ['auto', 'auto', 'auto', 'car', 'car', 'car', 'car', 'sport', 'bike', 'bike', 'bus', 'erick', 'truck', 'police'];
+/** Luxury cars only on this map (Range Rover, Rolls-Royce, G-Class, S-Class, 7 Series, Urus; supercars; police). */
+const TRAFFIC_MIX: VType[] = ['car', 'car', 'car', 'car', 'car', 'car', 'car', 'car', 'sport', 'sport', 'police'];
 
 /** Position + heading of an AI vehicle at distance s along its current edge, in travel direction. */
 function edgePose(e: GEdge, forward: boolean, s: number, lane: number) {
@@ -51,7 +52,14 @@ export class Traffic {
       if (o.userData.shared) {   // shared model: only free what this car made its own (dents, cracked glass)
         o.traverse((c) => {
           const m = c as THREE.Mesh;
-          if (m.userData.ownGeo) m.geometry.dispose();
+          if (m.userData.ownGeo) {
+            // only the dented positions are this car's: unhook the shared parts first, so freeing this copy doesn't
+            // throw away (and force a re-upload of) the model's normals / UVs / index
+            const g = m.geometry;
+            for (const n of Object.keys(g.attributes)) if (n !== 'position') g.deleteAttribute(n);
+            g.setIndex(null);
+            g.dispose();
+          }
           if (m.userData.cracked) (m.material as THREE.Material).dispose();
         });
         return;
@@ -95,6 +103,7 @@ export class Traffic {
         ai.nextLane = this.laneFor(ai.next.edge, v.type);
         const hOut = edgePose(e, ai.ref.forward, e.len, 0).h, hIn = edgePose(ai.next.edge, ai.next.forward, 0, 0).h;
         ai.turn = Math.abs(angleDiff(hOut, hIn));
+        ai.turnSign = Math.sign(angleDiff(hOut, hIn));
       }
       if (ai.next) {
         const turn = ai.turn ?? 0, left = e.len - ai.s;
@@ -121,6 +130,9 @@ export class Traffic {
       if (nearest < 40) target = Math.min(target, Math.max(0, (nearest - gap) * (0.9 + 0.4 * ag)));
       if (nearest < gap + 1.5 && t > v.hornUntil + 4 - 3 * ag && Math.random() < 0.02 + 0.1 * ag) v.hornUntil = t + 0.4 + ag * 0.8;
       // smooth speed changes: gentle for calm drivers, hard on the pedals for aggressive ones
+      v.braking = target < v.speed - 0.4 || (v.speed < 0.3 && target < 0.5);
+      // indicate before a turn at the junction ahead (and through it)
+      v.indicator = ai.next && (ai.turn ?? 0) > 0.5 && ai.ref.edge.len - ai.s < 35 ? (ai.turnSign ?? 0) : (ai.prev && ai.s < 6 ? v.indicator : 0);
       v.speed += clamp(target - v.speed, -v.spec.brake * (0.6 + 0.4 * ag) * dt, v.spec.accel * (0.55 + 0.6 * ag) * dt);
       if (v.speed < 0) v.speed = 0;
       ai.s += v.speed * dt;
@@ -160,6 +172,7 @@ export class Traffic {
     for (const v of this.vehicles) {
       if (v.dead || v.driver === 'player') continue;
       const d = Math.hypot(v.x - px, v.z - pz);
+      if (v.keep) continue;
       if (d > 520 && v.driver !== 'police') this.remove(v);
       else if (!v.driver && d > 400) this.remove(v); // parked/abandoned far away
     }

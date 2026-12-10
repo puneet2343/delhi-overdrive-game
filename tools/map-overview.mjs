@@ -1,0 +1,25 @@
+// Draws public/map.json (+ estate fence) to a PNG with a coordinate grid. Usage: node tools/map-overview.mjs out.png [x0 x1 z0 z1]
+import fs from 'node:fs';
+import puppeteer from 'puppeteer-core';
+const [png, ...b] = process.argv.slice(2);
+const [X0, X1, Z0, Z1] = b.length ? b.map(Number) : [-2400, 400, -2800, -100];
+const m = JSON.parse(fs.readFileSync('public/map.json', 'utf8'));
+const e = fs.existsSync('public/estate.json') ? JSON.parse(fs.readFileSync('public/estate.json', 'utf8')) : null;
+const S = Math.min(1400 / (X1 - X0), 1100 / (Z1 - Z0)), W = Math.round((X1 - X0) * S), H = Math.round((Z1 - Z0) * S);
+const pt = (p) => `${((p[0] - X0) * S).toFixed(1)},${((p[1] - Z0) * S).toFixed(1)}`;
+let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><rect width="100%" height="100%" fill="#282c2e"/>`;
+for (const p of m.parks) svg += `<polygon points="${p.map(pt).join(' ')}" fill="#325a32"/>`;
+for (const bd of m.buildings) svg += `<polygon points="${bd.p.map(pt).join(' ')}" fill="#5a5f64"/>`;
+for (const r of m.roads) svg += `<polyline points="${r.p.map(pt).join(' ')}" fill="none" stroke="${r.b ? '#f0a028' : ['primary', 'secondary', 'trunk'].includes(r.k) ? '#e6e6e6' : '#969696'}" stroke-width="${Math.max(1, r.w * S)}"/>`;
+for (const mm of m.metro || []) svg += `<polyline points="${mm.p.map(pt).join(' ')}" fill="none" stroke="#c83cc8" stroke-width="2"/>`;
+if (e) svg += `<polygon points="${e.fence.map(pt).join(' ')}" fill="none" stroke="#50dc50" stroke-width="2"/>`;
+for (let x = Math.ceil(X0 / 200) * 200; x < X1; x += 200) svg += `<line x1="${(x - X0) * S}" y1="0" x2="${(x - X0) * S}" y2="${H}" stroke="#ffff0044"/><text x="${(x - X0) * S + 2}" y="12" fill="#ff0" font-size="11">${x}</text>`;
+for (let z = Math.ceil(Z0 / 200) * 200; z < Z1; z += 200) svg += `<line x1="0" y1="${(z - Z0) * S}" x2="${W}" y2="${(z - Z0) * S}" stroke="#ffff0044"/><text x="2" y="${(z - Z0) * S - 2}" fill="#ff0" font-size="11">${z}</text>`;
+svg += '</svg>';
+const exe = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].find((p) => fs.existsSync(p));
+const br = await puppeteer.launch({ executablePath: exe, headless: true });
+const pg = await br.newPage();
+await pg.setViewport({ width: W, height: H });
+await pg.setContent(`<body style="margin:0">${svg}</body>`);
+await pg.screenshot({ path: png });
+await br.close();

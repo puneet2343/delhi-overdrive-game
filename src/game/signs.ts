@@ -235,11 +235,12 @@ export function buildSigns(world: World, maxSigns = 170): THREE.Group {
 }
 
 /** Big green "Connaught Place" location board, placed down the road in front of the start. */
-export function buildPlaceBoard(world: World, at: { x: number; z: number; fx: number; fz: number }): THREE.Group {
+export function buildPlaceBoard(world: World, at: { x: number; z: number; fx: number; fz: number },
+  text: [string, string, string] = ['CONNAUGHT PLACE', 'कनॉट प्लेस', 'Rajiv Chowk · New Delhi']): THREE.Group {
   const group = new THREE.Group(), metal = new Builder(), atlas = new Atlas(1024, 512, 2, 1);
   const { x, z, fx, fz } = at;
   const W = 7.2, Hb = 3.6, y0 = 2.8, rx = fz, rz = -fx;
-  const draw = drawPlace('CONNAUGHT PLACE', 'कनॉट प्लेस', 'Rajiv Chowk · New Delhi');
+  const draw = drawPlace(text[0], text[1], text[2]);
   atlas.add(draw, x, y0, z, fx, fz, W, Hb);
   atlas.add(draw, x - fx * 0.14, y0, z - fz * 0.14, -fx, -fz, W, Hb);
   metal.box(W + 0.2, Hb + 0.2, 0.1, 0x4e5357, x - fx * 0.07, y0 + Hb / 2, z - fz * 0.07, -Math.atan2(rz, rx));

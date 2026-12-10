@@ -261,6 +261,12 @@ export class Effects {
       { life: rnd(1.6, 2.4), size: rnd(0.5, 0.8), grow: 2.2, drag: 1.4, c0: 0xe6e4e0, c1: 0xc8c6c2, a: 0.3, spin: R(0.8), fadeIn: 0.15 });
   }
 
+  /** Dust and bits of turf thrown up by tyres on grass / dirt. */
+  dust(x: number, y: number, z: number, vx: number, vz: number) {
+    this.soft.emit(x + R(0.2), y, z + R(0.2), vx * 0.1 + R(0.5), rnd(0.3, 0.9), vz * 0.1 + R(0.5),
+      { life: rnd(1.0, 1.8), size: rnd(0.4, 0.7), grow: 1.8, drag: 1.6, c0: 0x9a8466, c1: 0xb8a586, a: 0.28, spin: R(0.8), fadeIn: 0.1 });
+  }
+
   explosion(x: number, y: number, z: number, size = 1) {
     for (let i = 0; i < 60 * size; i++) {
       const sp = 3 + Math.random() * 9 * size;
