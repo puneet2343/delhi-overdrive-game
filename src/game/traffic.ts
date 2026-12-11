@@ -35,7 +35,7 @@ export class Traffic {
     const spot = this.world.randomRoadSpot(px, pz, minD, maxD, Math.random, 0.6);
     if (!spot) return null;
     const t = type ?? pick(TRAFFIC_MIX);
-    if ((t === 'bus' || t === 'truck') && spot.edge.w < 8) return null;
+    if ((t === 'bus' || t === 'truck') && (spot.edge.w < 8 || this.deadEnd({ edge: spot.edge, forward: spot.forward }, 4))) return null;
     // app cabs (Ola / Uber) are everyday sedans, like the real ones
     const cab = t === 'car' && Math.random() < 0.24;
     if (cab) forceModel(pick(['ciaz', 'ciaz', 'wagonr', 'polo']));
@@ -86,17 +86,30 @@ export class Traffic {
     v.dead = true;
   }
 
-  private nextRef(ref: GRef): GRef {
+  /** Every way on from the end of this road runs into a dead end within a few roads (so it ends in a U-turn). */
+  private deadEnd(ref: GRef, depth: number): boolean {
+    const node = this.world.nodes[ref.forward ? ref.edge.b : ref.edge.a];
+    const options = node.out.filter((o) => o.edge !== ref.edge);
+    if (!options.length) return true;
+    if (depth <= 0) return false;
+    return options.every((o) => this.deadEnd(o, depth - 1));
+  }
+
+  private nextRef(ref: GRef, type?: VType): GRef {
     const nodeId = ref.forward ? ref.edge.b : ref.edge.a;
     const node = this.world.nodes[nodeId];
     const options = node.out.filter((o) => o.edge !== ref.edge);
     if (!options.length) return { edge: ref.edge, forward: !ref.forward }; // dead end: U-turn
     // prefer going roughly straight, avoid tiny service stubs
     const cur = edgePose(ref.edge, ref.forward, ref.edge.len, 0).h;
+    // a bus or truck cannot swing round in a street: it keeps off roads that end in a dead end and off hairpins,
+    // as long as there is another way
+    const long = type === 'bus' || type === 'truck';
     const weights = options.map((o) => {
       const h = edgePose(o.edge, o.forward, 0, 0).h;
       const turn = Math.abs(angleDiff(cur, h));
-      return (turn < 0.5 ? 3 : turn < 2 ? 1.3 : 0.25) * (o.edge.major ? 1.5 : 1) * (o.edge.len < 15 ? 0.5 : 1);
+      const w = (turn < 0.5 ? 3 : turn < 2 ? 1.3 : 0.25) * (o.edge.major ? 1.5 : 1) * (o.edge.len < 15 ? 0.5 : 1);
+      return long && (turn >= 2 || this.deadEnd(o, 4)) ? w * 1e-4 : w;
     });
     let r = Math.random() * weights.reduce((a, b) => a + b, 0);
     for (let i = 0; i < options.length; i++) { r -= weights[i]; if (r <= 0) return options[i]; }
@@ -142,7 +155,7 @@ export class Traffic {
       let target = (e.major ? 13 : 9) * (v.type === 'bus' || v.type === 'truck' ? 0.75 : v.type === 'erick' ? 0.6 : v.type === 'auto' ? 0.85 : v.type === 'bike' ? 1.1 : v.type === 'sport' ? 1.3 : 1) * (1 + 0.35 * ag);
       // plan the junction ahead and brake for the corner: the sharper the turn, the slower
       if (!ai.next && e.len - ai.s < 40) {
-        ai.next = this.nextRef(ai.ref);
+        ai.next = this.nextRef(ai.ref, v.type);
         ai.nextLane = this.laneFor(ai.next.edge, v.type);
         const hOut = edgePose(e, ai.ref.forward, e.len, 0).h, hIn = edgePose(ai.next.edge, ai.next.forward, 0, 0).h;
         ai.turn = Math.abs(angleDiff(hOut, hIn));
@@ -150,7 +163,9 @@ export class Traffic {
       }
       if (ai.next) {
         const turn = ai.turn ?? 0, left = e.len - ai.s;
-        const corner = (turn > 2.6 ? 3 : turn > 1.2 ? 5.5 : turn > 0.5 ? 8 : 30) * (1 + 0.3 * ag);
+        // a long bus or truck sweeps a much wider arc on the same steering lock: it crawls round a tight corner
+        const long = v.type === 'bus' || v.type === 'truck' ? (turn > 1.2 ? 0.5 : turn > 0.5 ? 0.7 : 1) : 1;
+        const corner = (turn > 2.6 ? 3 : turn > 1.2 ? 5.5 : turn > 0.5 ? 8 : 30) * (1 + 0.3 * ag) * long;
         // v^2 = vc^2 + 2 a d: be at corner speed when reaching the junction
         target = Math.min(target, Math.sqrt(corner * corner + 2 * 3.2 * Math.max(0, left - 3)));
       }
@@ -223,7 +238,7 @@ export class Traffic {
            ahead allows. The physics (the same as the player's car) moves it: wheels, suspension, body roll and
            crashes all follow from what it actually does. Knocked off line, it steers back on its own. */
         v.kinematic = false;
-        if (!ai.next && e.len - ai.s < 30) { ai.next = this.nextRef(ai.ref); ai.nextLane = this.laneFor(ai.next.edge, v.type); }
+        if (!ai.next && e.len - ai.s < 30) { ai.next = this.nextRef(ai.ref, v.type); ai.nextLane = this.laneFor(ai.next.edge, v.type); }
         const sp = v.speed, s = v.spec;
         const rearX = v.x - Math.cos(v.h) * s.wheelbase * s.front, rearZ = v.z - Math.sin(v.h) * s.wheelbase * s.front;
         // (a long vehicle looks further ahead: its slow steering cannot chase a point just past its own nose)
