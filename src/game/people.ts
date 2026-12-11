@@ -517,12 +517,17 @@ export class Ped {
     return true;
   }
 
+  /** the world this person walks in (ground height under the feet in sync()) */
+  private ground: World | null = null;
+  private lastGround = 0.08; private stepDown = false;
   update(dt: number, world: World) {
+    this.ground = world;
     if (this.down > 0) {
       this.down += dt;
       this.x += this.vx * dt; this.z += this.vz * dt; this.y += this.vy * dt;
       this.vy -= 9.8 * dt;
-      if (this.y <= 0.06) { this.y = 0.06; this.vy = 0; this.vx *= 0.8; this.vz *= 0.8; }
+      const gy = world.heightAt(this.x, this.z, this.y);   // road, kerbed footpath or lawn: lands on what is there
+      if (this.y <= gy) { this.y = gy; this.vy = 0; this.vx *= 0.8; this.vz *= 0.8; }
       const p = { x: this.x, z: this.z };
       world.resolveCircle(p, 0.3);
       this.x = p.x; this.z = p.z;
@@ -711,7 +716,21 @@ export class Ped {
   }
 
   sync() {
-    if (this.down <= 0 && this.y < 0.06) this.y = 0.06;   // stand on the footpath, not in it
+    // stand on the surface under the feet (road, 15 cm kerbed footpath, lawn, hall floor); a kerb is stepped up or
+    // down over a few frames rather than in one jump
+    // down over a few frames rather than in one jump. Someone placed higher by other code (a guard on a porch top,
+    // a gallery) is not standing on the ground surface and is left where they were put.
+    if (this.down <= 0) {
+      const gy = this.ground ? this.ground.heightAt(this.x, this.z, this.y) : 0.08;
+      const dy = gy - this.y;
+      const onGround = this.stepDown || Math.abs(this.y - this.lastGround) < 0.03;
+      this.stepDown = false;
+      if (dy > 0) this.y = dy < 0.005 || dy > 0.5 ? gy : this.y + dy * 0.4;   // up a kerb / never inside the ground
+      else if (onGround && dy > -0.3) {   // down off a kerb
+        if (dy > -0.005) this.y = gy; else { this.y += dy * 0.4; this.stepDown = true; }
+      }
+      this.lastGround = gy;
+    }
     this.human.group.position.set(this.x, this.y, this.z);
     this.human.group.rotation.y = -this.h;
     if (this.human.dress && this.human.group.visible) this.human.placeHat();

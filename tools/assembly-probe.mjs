@@ -40,7 +40,7 @@ try {
         g.renderer.render(g.scene, g.camera);
       }
       const info = g.renderer.info.render;
-      return { asmMs: +(ms / steps).toFixed(2), tris: info.triangles, calls: info.calls, houses: A.houses.map((h) => `${h.c.kind}:${h.present}${h.orator ? ' speaking:' + h.orator.name : ''}`).join(' | ') };
+      return { asmMs: +(ms / steps).toFixed(2), tris: info.triangles, calls: info.calls, houses: A.houses.map((h) => `${h.c.kind}:${h.present}${h.orator ? ' speaking:' + h.orator : ''} actors:${h.actors.map((a) => a.mode).join(',')}`).join(' | ') };
     }, cam, look, fov, steps, sitAt);
     await page.screenshot({ path: `${shotDir}/${name}.png` });
     console.log(name, JSON.stringify(r));
@@ -53,6 +53,38 @@ try {
     await at(`${c.kind}_gallery`, [mx + nx * 19, 7.5, mz + nz * 19], [mx + nx * 3, 2.5, mz + nz * 3], 66, 14, sit);
     await at(`${c.kind}_floor`, [mx + nx * 7 + ux * 5, 2.4, mz + nz * 7 + uz * 5], [mx + nx * 18 - ux * 4, 1.4, mz + nz * 18 - uz * 4], 66, 8);
     await at(`${c.kind}_chair`, [mx + nx * 13, 3.2, mz + nz * 13], [mx + nx * 2, 2.6, mz + nz * 2], 55, 8);
+  }
+
+  // ---- people in motion (Lok Sabha): arrivals, a member rising to speak, close-ups of the clothes
+  const L = ch.find((c) => c.kind === 'lok');
+  {
+    const [mx, mz] = L.M, [nx, nz] = L.n, [ux, uz] = L.u;
+    const gal = [mx + nx * 19, 7.5, mz + nz * 19], look = [mx + nx * 6, 1.5, mz + nz * 6];
+    await at('lok_arrive0', gal, look, 70, 30, 8);
+    await at('lok_arrive1', gal, look, 70, 150);
+    const walker = await page.evaluate(() => { const h = window.__game.assembly.houses.find((x) => x.c.kind === 'lok'); const a = h.actors.find((x) => x.mode === 'walk'); if (!a) return null; const p = a.hu.group.position; return [p.x, p.y, p.z, a.hu.group.rotation.y]; });
+    console.log('walker', JSON.stringify(walker));
+    if (walker) {
+      const [x, y, z, ry] = walker, fx = Math.cos(-ry), fz = Math.sin(-ry);
+      await at('lok_walker', [x + fx * 3.2 + fz * 1.2, y + 1.6, z + fz * 3.2 - fx * 1.2], [x, y + 1.0, z], 50, 1);
+    }
+    // a speaker rising: jump into the sitting, force a new orator, catch them half way up and speaking
+    await page.evaluate(() => { const h = window.__game.assembly.houses.find((x) => x.c.kind === 'lok'); for (const a of h.actors) h.group.remove(a.hu.group); h.actors = []; h.nextOrator = 0; });
+    await at('lok_sit', gal, look, 70, 4, 120);
+    const ora = async (name, steps) => {
+      await at(name + '_tmp', gal, look, 70, steps);
+      const o = await page.evaluate(() => { const h = window.__game.assembly.houses.find((x) => x.c.kind === 'lok'); const a = h.actors.find((x) => x.orator || x.mode === 'sit'); if (!a) return null; const p = a.hu.group.position, q = a.hu.group.rotation.y; return [p.x, p.y, p.z, q, a.mode, +a.k.toFixed(2)]; });
+      console.log(name, JSON.stringify(o));
+      if (!o) return;
+      const [x, y, z, ry] = o, fx = Math.cos(-ry), fz = Math.sin(-ry);
+      await at(name, [x + fx * 2.6 - fz * 1.4, y + 1.5, z + fz * 2.6 + fx * 1.4], [x, y + 0.9, z], 50, 1);
+    };
+    await ora('rise_a', 1); await ora('rise_b', 18); await ora('rise_c', 30); await ora('speaking', 60);
+    // close-ups of the benches (clothes, skin, hair)
+    const s0 = await page.evaluate(() => { const h = window.__game.assembly.houses.find((x) => x.c.kind === 'lok'); const i = h.occ.findIndex((o, k) => o && h.c.seats[k].row === 2); const e = h.c.seats[i].m.elements; return [e[12], e[13], e[14], e[0], e[2]]; });
+    const [sx, sy, sz, fx, fz] = s0;
+    await at('bench_close', [sx + fx * 3.0 - fz * 1.5, sy + 1.7, sz + fz * 3.0 + fx * 1.5], [sx - fz * 1.2, sy + 0.8, sz + fx * 1.2], 55, 4);
+    await at('bench_side', [sx - fz * 4 + fx * 0.6, sy + 1.4, sz + fx * 4 + fz * 0.6], [sx, sy + 0.8, sz], 50, 2);
   }
   // security: each public porch from the front, a little to the side
   const po = await page.evaluate(() => window.__game.world.estate.porches);

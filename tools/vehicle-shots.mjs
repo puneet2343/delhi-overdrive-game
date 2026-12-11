@@ -31,7 +31,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const want = (n) => !only || n.includes(only);
 try {
   const page = await browser.newPage();
-  page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) log.push(`${m.type()}: ${m.text()}`); });
+  page.on('console', (m) => { if (['error', 'warning'].includes(m.type()) || m.text().startsWith('doors ')) log.push(`${m.type()}: ${m.text()}`); });
   page.on('pageerror', (e) => log.push('pageerror: ' + e.message));
   await page.setViewport({ width: 1280, height: 720 });
   await page.goto('http://localhost:4319/', { waitUntil: 'load' });
@@ -64,7 +64,7 @@ try {
     for (const v of [...g.traffic.vehicles]) if (!v.keep && v !== pl.vehicle) g.traffic.remove(v);
     g.traffic.vehicles = g.traffic.vehicles.filter((v) => !v.dead);
     g.traffic.target = 0;
-    const list = [['car', 0], ['car', 1], ['car', 2], ['car', 3], ['car', 4], ['car', 5], ['sport', 0], ['sport', 1], ['sport', 2], ['police', 0]];
+    const list = [['car', 0], ['car', 1], ['car', 2], ['car', 3], ['car', 4], ['car', 5], ['car', 6], ['car', 7], ['car', 8], ['car', 9], ['car', 10], ['car', 11], ['sport', 0], ['sport', 1], ['sport', 2], ['police', 0]];
     const out = [];
     const h = g.start0.h, fx = Math.cos(h), fz = Math.sin(h);
     window.__show = [];
@@ -72,7 +72,7 @@ try {
       forceVariant(i);
       const v = new Vehicle(t);
       // in a row along the road, 9 m apart, beside the kerb
-      v.x = g.start0.x + fx * (k - 4.5) * 9 - fz * 6; v.z = g.start0.z + fz * (k - 4.5) * 9 + fx * 6; v.h = h; v.y = 0.08;
+      v.x = g.start0.x + fx * (k - 7) * 9 - fz * 6; v.z = g.start0.z + fz * (k - 5) * 9 + fx * 6; v.h = h; v.y = 0.08;
       g.traffic.vehicles.push(v); g.scene.add(v.group);
       window.__show.push(v);
       out.push({ name: v.name, model: v.model, doors: v.doors.map((d) => d.key + ':' + d.kind), lamps: v.lampList?.length ?? 0, spec: { m: v.spec.mass, top: Math.round(v.spec.maxSpeed * 3.6), drv: v.spec.drv } });
@@ -89,10 +89,18 @@ try {
       v.headMode = 2; v.braking = true; v.indicator = 2; v.driver = null;
       v.setDoor('all', true);
       for (let i = 0; i < 60; i++) v.sync(i / 30 + 0.001);
+      console.log('doors ' + v.model + ' ' + v.doors.map((d) => d.key + ':' + d.ang.toFixed(2)).join(' '));
       const fx = Math.cos(v.h), fz = Math.sin(v.h);
       window.__shot([v.x + fx * 6.2 - fz * 4.2, 1.7, v.z + fz * 6.2 + fx * 4.2], [v.x, 0.7, v.z], 50);
     }, k);
     await snap(nm + '_front');
+    // doors open, seen from the side (hinges, shut lines, inner panels, what shows through the opening)
+    await page.evaluate((k) => {
+      const v = window.__show[k];
+      const fx = Math.cos(v.h), fz = Math.sin(v.h);
+      window.__shot([v.x + fx * 1.2 - fz * 5.2, 1.5, v.z + fz * 1.2 + fx * 5.2], [v.x, 0.8, v.z], 55);
+    }, k);
+    await snap(nm + '_side');
     await page.evaluate((k) => {
       const v = window.__show[k];
       const fx = Math.cos(v.h), fz = Math.sin(v.h);

@@ -7,6 +7,12 @@ export class Sound {
   private sirenOsc!: OscillatorNode; private sirenGain!: GainNode;
   private hornA!: OscillatorNode; private hornB!: OscillatorNode; private hornGain!: GainNode;
   private spinOsc: OscillatorNode | null = null; private spinGain: GainNode | null = null;
+  /* richer engine (second harmonic + combustion rumble), tyre squeal, wind / road roar */
+  private eng2!: OscillatorNode; private eng2Gain!: GainNode;
+  private rumbleF!: BiquadFilterNode; private rumbleGain!: GainNode;
+  private tyreF!: BiquadFilterNode; private tyreGain!: GainNode;
+  private windF!: BiquadFilterNode; private windGain!: GainNode;
+  private lastShifts = -1;
 
   start() {
     if (this.ctx) { this.ctx.resume(); return; }
@@ -22,6 +28,23 @@ export class Sound {
     this.engGain = ctx.createGain(); this.engGain.gain.value = 0;
     this.engOsc.connect(this.engFilter).connect(this.engGain).connect(this.master);
     this.engOsc.start();
+    this.eng2 = ctx.createOscillator(); this.eng2.type = 'square';
+    this.eng2Gain = ctx.createGain(); this.eng2Gain.gain.value = 0;
+    this.eng2.connect(this.eng2Gain).connect(this.engFilter);
+    this.eng2.start();
+    // one looping noise source feeds the rumble, the tyres and the wind, each through its own filter
+    const nb = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), nd = nb.getChannelData(0);
+    for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+    const noise = ctx.createBufferSource(); noise.buffer = nb; noise.loop = true; noise.start();
+    const chain = (type: BiquadFilterType, f: number, q: number) => {
+      const fl = ctx.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q;
+      const g = ctx.createGain(); g.gain.value = 0;
+      noise.connect(fl).connect(g).connect(this.master);
+      return [fl, g] as const;
+    };
+    [this.rumbleF, this.rumbleGain] = chain('lowpass', 160, 0.7);
+    [this.tyreF, this.tyreGain] = chain('bandpass', 1100, 6);
+    [this.windF, this.windGain] = chain('lowpass', 500, 0.5);
 
     this.sirenOsc = ctx.createOscillator(); this.sirenOsc.type = 'square';
     const sf = ctx.createBiquadFilter(); sf.type = 'lowpass'; sf.frequency.value = 1800;
@@ -45,13 +68,29 @@ export class Sound {
   }
 
   /** Per-frame update. engine: 0..1 rpm feel (or -1 when on foot). siren: 0..1 loudness. */
-  update(t: number, engine: number, kind: string, siren: number, horn: boolean) {
+  update(t: number, engine: number, kind: string, siren: number, horn: boolean, x?: { load: number; speed: number; slip: number; shifts: number }) {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
-    const base = kind === 'bus' || kind === 'truck' ? 38 : kind === 'auto' || kind === 'erick' ? 62 : kind === 'bike' ? 70 : 48;
+    const base = kind === 'bus' || kind === 'truck' ? 38 : kind === 'auto' || kind === 'erick' ? 62 : kind === 'bike' ? 70 : kind === 'sport' ? 58 : 48;
     const on = engine >= 0;
-    this.engOsc.frequency.setTargetAtTime(base + Math.max(0, engine) * base * 2.2, now, 0.08);
-    this.engFilter.frequency.setTargetAtTime(300 + Math.max(0, engine) * 1200, now, 0.1);
+    const e = Math.max(0, engine), load = x ? x.load : 0.5;
+    // pitch follows the revs (falls on every upshift), the tone opens up under load
+    this.engOsc.frequency.setTargetAtTime(base + e * base * 2.6, now, 0.05);
+    this.eng2.frequency.setTargetAtTime((base + e * base * 2.6) * 2, now, 0.05);
+    this.engFilter.frequency.setTargetAtTime(260 + e * 900 + load * 900, now, 0.08);
+    const road = on && kind !== 'heli' && x;
+    this.eng2Gain.gain.setTargetAtTime(road ? 0.25 + 0.35 * load : 0, now, 0.08);
+    this.rumbleF.frequency.setTargetAtTime(90 + e * 260, now, 0.08);
+    this.rumbleGain.gain.setTargetAtTime(road ? (0.04 + 0.1 * load) * (0.6 + e) : 0, now, 0.1);
+    const v = x ? Math.abs(x.speed) : 0;
+    // tyres: squeal while sliding; wind and road roar grow with the square of speed
+    this.tyreF.frequency.setTargetAtTime(900 + Math.min(600, v * 12), now, 0.1);
+    this.tyreGain.gain.setTargetAtTime(road && v > 3 ? 0.13 * Math.min(1, x!.slip) : 0, now, 0.06);
+    this.windF.frequency.setTargetAtTime(350 + Math.min(1500, v * 25), now, 0.2);
+    this.windGain.gain.setTargetAtTime(road ? Math.min(0.22, 0.00009 * v * v) : 0, now, 0.25);
+    // a gear change: a soft clunk through the car
+    if (road && this.lastShifts >= 0 && x!.shifts !== this.lastShifts && v > 2) this.burst(0.07, 140, 0.05, 'lowpass');
+    this.lastShifts = road ? x!.shifts : -1;
     if (kind === 'heli') {   // rotor: low drone chopped by the blades (about 26 blade passes a second at full speed)
       const chop = 0.55 + 0.45 * Math.max(0, Math.sin(t * Math.PI * 2 * 13 * Math.max(0.05, engine)));
       this.engOsc.frequency.setTargetAtTime(30 + engine * 34, now, 0.1);

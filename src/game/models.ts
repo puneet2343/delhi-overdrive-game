@@ -18,10 +18,15 @@ interface Variant {
   wheelRe?: RegExp;     // wheel meshes, when their names do not say so
   /** doors cut out of the body so they can open: 4 / 2, scissor (Lamborghini), coach (rear-hinged back doors) */
   doors?: 0 | 2 | 4; scissor?: boolean; coach?: boolean;
+  /** the file has real separate doors (outer skin, inner trim, glass): parts whose name (or a parent's) matches hang on
+   *  the door pivots instead of being cut out of the body (no holes, a real door shut line and inner panel) */
+  doorRe?: RegExp;
   /** head / tail lamp height as a share of the body height (where the lamp lenses sit) */
   head?: number; tail?: number;
   /** the file marks solid paint as see-through (game rips): draw every non-glass part solid */
   opaque?: boolean;
+  /** a motorbike whose wheels are not separate parts: tyre + rim triangles are cut out around each axle so they roll */
+  bikeWheels?: { r: number };
   /** moving parts kept as their own pivots (helicopter rotors): name -> mesh name test */
   parts?: Record<string, RegExp>;
 }
@@ -32,13 +37,20 @@ const VARIANTS: Record<VType, Variant[]> = {
     { file: 'rangerover', name: 'Range Rover', length: 4.97, doors: 4, head: 0.53, tail: 0.6, opaque: true },
     { file: 'rolls', name: 'Rolls-Royce Ghost', length: 5.4, doors: 4, coach: true, flip: true },
     { file: 'gclass', name: 'Mercedes G-Class', length: 4.82, doors: 4, head: 0.5, tail: 0.45, flip: true },
-    { file: 'sclass', name: 'Mercedes S-Class', length: 5.1, doors: 4 },
+    { file: 'sclass', name: 'Mercedes S-Class', length: 5.1, doors: 4, doorRe: /sw221_door(panel|glass)?_(F|R)[LR]/i },
     { file: 'bmw7', name: 'BMW 7 Series', length: 5.07, doors: 4, flip: true },
     { file: 'urus', name: 'Lamborghini Urus', length: 5.11, doors: 4, flip: true },
+    // everyday Delhi sedan (and the Ola / Uber cab): a model with real separate doors
+    { file: 'ciaz', name: 'Maruti Suzuki Ciaz', length: 4.49, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
+    { file: 'wagonr', name: 'Maruti Suzuki WagonR', length: 3.6, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
+    { file: 'polo', name: 'Volkswagen Polo', length: 3.97, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
+    { file: 'superb', name: 'Skoda Superb', length: 4.86, flip: true, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
+    { file: 'fortuner', name: 'Toyota Fortuner', length: 4.8, flip: true, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
+    { file: 'endeavour', name: 'Ford Endeavour', length: 4.9, flip: true, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
   ],
   police: [{ file: 'dpolice', name: 'Police Car', length: 4.9, wheelRe: /^Object_(29|31|33|35)$/, doors: 4, flip: true }],   // Delhi PCR-style car
   sport: [
-    { file: 'lambo', name: 'Lamborghini Aventador Roadster', length: 4.8, skip: /^roof \d/i, doors: 2, scissor: true },   // open roof: leave the hardtop panels out
+    { file: 'lambo', name: 'Lamborghini Aventador Roadster', length: 4.8, skip: /^roof \d/i, doors: 2, scissor: true, doorRe: /_Door[LR]_Set/i },   // open roof: leave the hardtop panels out
     { file: 'bmw', name: 'BMW M4', length: 4.7, doors: 2 },
     { file: 'merc', name: 'Mercedes SL 65 AMG', length: 4.6, doors: 2 },
   ],
@@ -48,7 +60,7 @@ const VARIANTS: Record<VType, Variant[]> = {
   truck: [{ file: 'truck', length: 6.5 }],
   auto: [{ file: 'auto1', length: 2.6, flip: true }, { file: 'auto2', length: 2.7, flip: true }],
   erick: [{ file: 'auto2', length: 2.7, flip: true }],
-  bike: [{ file: 'scooter', length: 1.8 }],
+  bike: [{ file: 'pulsar', name: 'Motorbike', length: 2.0, bikeWheels: { r: 0.3 } }],   // Indian 135 cc commuter bike
 };
 /** Types whose models are loaded at start (the rest are not used on this map). */
 const LOAD: VType[] = ['car', 'police', 'sport', 'heli', 'bike'];
@@ -122,6 +134,11 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
     geo.applyMatrix4(m.matrixWorld);
     const mesh = new THREE.Mesh(geo, m.material);
     if (isWheel(m)) mesh.userData.wheel = true;
+    else if (v.doorRe) {
+      let chain = '', o: THREE.Object3D | null = m;
+      for (let i = 0; o && i < 8; i++, o = o.parent) chain += o.name + ' ';
+      if (v.doorRe.test(chain)) mesh.userData.doorPart = true;
+    }
     for (const [k, re] of Object.entries(v.parts ?? {})) if (re.test(m.name)) mesh.userData.part = k;
     mesh.castShadow = true; mesh.receiveShadow = false;
     g.add(mesh);
@@ -155,11 +172,12 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
   g.userData.key = `${v.file}:${v.node ?? ''}`;
   // wheels: every wheel part (tyre, rim, badge...) is cut per corner of the car and hung on one pivot per corner,
   // so the whole wheel rolls and the front ones steer
+  if (v.bikeWheels) cutBikeWheels(g, v.bikeWheels.r * (len * s) / v.length);
   const parts = g.children.filter((c) => c.userData.wheel) as THREE.Mesh[];
   for (const w of parts) g.remove(w);
   const named = g.children.filter((c) => c.userData.part) as THREE.Mesh[];
   for (const m of named) g.remove(m);
-  const doors = v.doors ? cutDoors(g, parts, v, size.y * s) : [];
+  const doors = v.doorRe ? namedDoors(g, v, size.y * s) : v.doors ? cutDoors(g, parts, v, size.y * s) : [];
   const out = mergeByMaterial(g);
   for (const d of doors) out.add(d);
   // moving parts (rotors): one pivot each, at the middle of the part
@@ -185,7 +203,7 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
     const byCorner = new Map<string, number[]>();
     for (let t = 0; t < pos.count; t += 3) {
       const cx = (pos.getX(t) + pos.getX(t + 1) + pos.getX(t + 2)) / 3, cz = (pos.getZ(t) + pos.getZ(t + 1) + pos.getZ(t + 2)) / 3;
-      const k = (cx > 0 ? 'f' : 'r') + (cz > 0 ? 'R' : 'L');
+      const k = (cx > 0 ? 'f' : 'r') + (v.bikeWheels ? '' : cz > 0 ? 'R' : 'L');
       let a = byCorner.get(k); if (!a) byCorner.set(k, a = []); a.push(t);
     }
     for (const [k, tris] of byCorner) {
@@ -201,7 +219,7 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
       list.push(new THREE.Mesh(part, w.material));
     }
   }
-  if (corners.size !== 4) {   // unexpected layout: keep the wheels as they were (static)
+  if (corners.size !== (v.bikeWheels ? 2 : 4)) {   // unexpected layout: keep the wheels as they were (static)
     for (const w of parts) { w.userData = {}; out.add(w); }
     return out;
   }
@@ -219,6 +237,52 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
     out.add(pivot);
   }
   return out;
+}
+
+/** Cut each wheel (tyre, rim, disc) of a one-piece motorbike out of the frame: triangles inside the wheel circle
+ *  around the front / rear axle, in the middle plane of the bike (the fork legs and exhaust sit wider). */
+function cutBikeWheels(g: THREE.Group, r: number) {
+  const ground: number[] = [];
+  for (const c of g.children) {
+    const pos = (c as THREE.Mesh).geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) if (pos.getY(i) < 0.03 && Math.abs(pos.getZ(i)) < 0.08) ground.push(pos.getX(i));
+  }
+  if (ground.length < 4) return;
+  const mid = (Math.min(...ground) + Math.max(...ground)) / 2;
+  const avg = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
+  const axles = [avg(ground.filter((x) => x > mid)), avg(ground.filter((x) => x <= mid))];
+  for (const c of [...g.children]) {
+    const m = c as THREE.Mesh;
+    const src = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
+    const pos = src.attributes.position, nt = pos.count / 3;
+    const isW = new Uint8Array(nt);
+    let any = false;
+    for (let t = 0; t < nt; t++) {
+      let ok = true;
+      for (let j = 0; j < 3 && ok; j++) {
+        const i = t * 3 + j, x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        ok = Math.abs(z) < 0.075 && axles.some((ax) => Math.hypot(x - ax, y - r) < r * 1.03);
+      }
+      if (ok) { isW[t] = 1; any = true; }
+    }
+    if (!any) continue;
+    const sub = (want: number) => {
+      const part = new THREE.BufferGeometry();
+      const tris: number[] = [];
+      for (let t = 0; t < nt; t++) if (isW[t] === want) tris.push(t * 3);
+      if (!tris.length) return null;
+      for (const name of Object.keys(src.attributes)) {
+        const a = src.attributes[name] as THREE.BufferAttribute, n = a.itemSize, arr = new Float32Array(tris.length * 3 * n);
+        let o = 0;
+        for (const t0 of tris) for (let j = 0; j < 3; j++) for (let q = 0; q < n; q++) arr[o++] = a.getComponent(t0 + j, q);
+        part.setAttribute(name, new THREE.BufferAttribute(arr, n));
+      }
+      return part;
+    };
+    const w = sub(1), rest = sub(0);
+    if (w) { const wm = new THREE.Mesh(w, m.material); wm.userData.wheel = true; g.add(wm); }
+    if (rest) m.geometry = rest; else g.remove(m);
+  }
 }
 
 /** One mesh per material: far fewer draw calls per vehicle. */
@@ -297,6 +361,95 @@ export async function loadVehicleModels(base: string) {
       mat.roughness = Math.min(mat.roughness, 0.1); mat.metalness = Math.max(mat.metalness, 0.3);   // still shiny
     }
   });
+}
+
+/* Real doors from the file: every door part is split by side (some files put both sides in one mesh) and, for four
+   doors, into front / rear by where the part sits along the car. Each door hangs on its front edge (coach: rear edge),
+   on the outer skin, so it swings out the way a real door does. */
+function namedDoors(g: THREE.Group, v: Variant, H: number): THREE.Group[] {
+  const fd = v.flip ? -1 : 1;
+  const src = g.children.filter((c) => c.userData.doorPart) as THREE.Mesh[];
+  if (!src.length) { console.warn('no door parts found', v.file); return []; }
+  for (const m of src) g.remove(m);
+  // part centres along the car, to split front / rear doors
+  const cu = src.map((m) => { m.geometry.computeBoundingBox(); const b = m.geometry.boundingBox!; return ((b.min.x + b.max.x) / 2) * fd; });
+  let split = -Infinity;
+  if (v.doors === 4) {
+    let a = Math.min(...cu), b = Math.max(...cu);
+    for (let it = 0; it < 12; it++) {
+      const A = cu.filter((u) => Math.abs(u - a) <= Math.abs(u - b)), B = cu.filter((u) => Math.abs(u - a) > Math.abs(u - b));
+      if (A.length) a = A.reduce((x, y) => x + y, 0) / A.length;
+      if (B.length) b = B.reduce((x, y) => x + y, 0) / B.length;
+    }
+    split = (a + b) / 2;
+  }
+  const lists = new Map<string, THREE.Mesh[]>();
+  src.forEach((m, i) => {
+    const geo = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
+    const pos = geo.attributes.position;
+    const sides: Record<string, number[]> = { R: [], L: [] };
+    for (let t = 0; t < pos.count; t += 3) sides[(pos.getZ(t) + pos.getZ(t + 1) + pos.getZ(t + 2)) > 0 ? 'R' : 'L'].push(t);
+    for (const s of ['R', 'L']) {
+      const tris = sides[s];
+      if (!tris.length) continue;
+      const part = new THREE.BufferGeometry();
+      for (const name of Object.keys(geo.attributes)) {
+        const a = geo.attributes[name] as THREE.BufferAttribute, n = a.itemSize, arr = new Float32Array(tris.length * 3 * n);
+        let o = 0;
+        for (const t0 of tris) for (let j = 0; j < 3; j++) for (let q = 0; q < n; q++) arr[o++] = a.getComponent(t0 + j, q);
+        part.setAttribute(name, new THREE.BufferAttribute(arr, n));
+      }
+      const k = (cu[i] > split ? 'F' : 'R') + s;
+      let l = lists.get(k); if (!l) lists.set(k, l = []);
+      l.push(new THREE.Mesh(part, m.material));
+    }
+  });
+  const out: THREE.Group[] = [];
+  for (const [k, list] of lists) {
+    const bb = new THREE.Box3();
+    for (const m of list) { m.geometry.computeBoundingBox(); bb.union(m.geometry.boundingBox!); }
+    const side = k[1] === 'R' ? 1 : -1;
+    const u0 = Math.min(bb.min.x * fd, bb.max.x * fd), u1 = Math.max(bb.min.x * fd, bb.max.x * fd);
+    const coach = !!v.coach && k[0] === 'R';
+    const hu = coach ? u0 + 0.02 : u1 - 0.02;
+    const zOut = side > 0 ? bb.max.z : bb.min.z;
+    const hinge = new THREE.Vector3(hu * fd, v.scissor ? 0.62 * H : 0, zOut - side * 0.03);
+    const tmp = new THREE.Group();
+    for (const m of list) { m.geometry.translate(-hinge.x, -hinge.y, -hinge.z); tmp.add(m); }
+    const pivot = mergeByMaterial(tmp);
+    pivot.position.copy(hinge);
+    pivot.userData = { door: k, side, fd, kind: v.scissor ? 'scissor' : coach ? 'coach' : 'swing', len: u1 - u0 };
+    out.push(pivot);
+  }
+  return out;
+}
+
+/** A cut-out door is only the outer skin: give it a trim panel on the inside, and let the body's inner faces show
+ *  through the opening (dark cabin sides instead of a see-through hole). */
+const twoSided = new Map<THREE.Material, THREE.MeshStandardMaterial>();
+const linerMat = new THREE.MeshStandardMaterial({ color: 0x1c1d20, roughness: 0.85, metalness: 0, side: THREE.DoubleSide });
+linerMat.name = 'door_liner';
+function lineDoor(pivot: THREE.Group, side: number) {
+  const geos: THREE.BufferGeometry[] = [];
+  pivot.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
+    if (mat.transparent && mat.opacity < 0.9) return;   // glass stays glass
+    const g = (m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone());
+    for (const n of Object.keys(g.attributes)) if (n !== 'position') g.deleteAttribute(n);
+    g.translate(0, 0, -side * 0.03);
+    geos.push(g);
+  });
+  if (!geos.length) return;
+  try {
+    const merged = mergeGeometries(geos, false);
+    if (!merged) return;
+    merged.computeVertexNormals();
+    const liner = new THREE.Mesh(merged, linerMat);
+    liner.castShadow = false;
+    pivot.add(liner);
+  } catch { /* odd attributes: skip the liner */ }
 }
 
 /* ---------------- doors ----------------
@@ -388,8 +541,16 @@ function cutDoors(g: THREE.Group, wheels: THREE.Mesh[], v: Variant, H: number): 
     const pivot = mergeByMaterial(tmp);
     pivot.position.copy(hinge);
     pivot.userData = { door: d.k, side: d.s, fd, kind: v.scissor ? 'scissor' : coach ? 'coach' : 'swing', len: d.u1 - d.u0 };
+    lineDoor(pivot, d.s);
     out.push(pivot);
   });
+  // the body shell around the openings: draw both faces so its inside shows (no see-through holes)
+  if (out.length) for (const c of g.children) {
+    const m = c as THREE.Mesh;
+    const mats = (Array.isArray(m.material) ? m.material : [m.material]) as THREE.MeshStandardMaterial[];
+    m.material = mats.map((x) => { if (x.transparent && x.opacity < 0.9) return x; let y = twoSided.get(x); if (!y) { y = x.clone(); y.side = THREE.DoubleSide; twoSided.set(x, y); } return y; }) as unknown as THREE.Material;
+    if (mats.length === 1) m.material = (m.material as unknown as THREE.Material[])[0];
+  }
   return out;
 }
 
@@ -564,11 +725,15 @@ export function vehicleSamples(): THREE.Object3D[] {
   return out;
 }
 export function forceVariant(i: number | null) { forced = i; }
+/** The next vehicleModel() call uses the model from this file (e.g. 'ciaz' for an app cab). */
+let forcedFile: string | null = null;
+export function forceModel(file: string | null) { forcedFile = file; }
 export function vehicleModel(type: VType): THREE.Group | null {
   const list = templates.get(type);
   if (!list) return null;
-  const t = list[forced !== null ? Math.min(forced, list.length - 1) : Math.floor(Math.random() * list.length)];
-  forced = null;
+  const byFile = forcedFile ? list.find((x) => x.userData.file === forcedFile) : undefined;
+  const t = byFile ?? list[forced !== null ? Math.min(forced, list.length - 1) : Math.floor(Math.random() * list.length)];
+  forced = null; forcedFile = null;
   const c = t.clone(true);
   c.userData = { ...t.userData };
   const lod = lods.get(t);
@@ -943,7 +1108,9 @@ export function aimArms(rig: ArmRig, dir: THREE.Vector3, twoHand: boolean, gunLe
 
 /* --- seated drivers: a person posed once (no animation running) to sit at the wheel or on a scooter --- */
 export type SeatKind = 'car' | 'bike' | 'auto' | 'desk';
-export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?: string): THREE.Object3D | null {
+/** Where a rider's hands and feet go, in the seat's own frame (x forward, y up from the ground, z right). */
+export interface Reach { hands: [THREE.Vector3, THREE.Vector3]; feet: [THREE.Vector3, THREE.Vector3] }
+export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?: string, reach?: Reach): THREE.Object3D | null {
   const hm = humanModel(player, name);
   if (!hm) return null;
   const root = hm.root;
@@ -977,6 +1144,19 @@ export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?:
   root.position.set(-hp.x, hipY - hp.y, -hp.z);
   holder.add(root);
   holder.userData.shared = true;   // geometry is shared with the people templates: never dispose
+  if (reach) {
+    // hands round the grips (elbows bent, out and down), feet on the pegs (knees forward and a little out)
+    holder.updateMatrixWorld(true);
+    for (const [i, side, sz] of [[0, 'left', -1], [1, 'right', 1]] as const) {
+      const ua = B(`${side}arm`), fa = B(`${side}forearm`), hd = B(`${side}hand`);
+      if (ua && fa && hd) { armIK(ua, fa, hd, reach.hands[i], new THREE.Vector3(-0.4, -1, sz * 0.9), 1); holder.updateMatrixWorld(true); }
+      const ul = B(`${side}upleg`), lg = B(`${side}leg`), ft = B(`${side}foot`);
+      if (ul && lg && ft) { armIK(ul, lg, ft, reach.feet[i], new THREE.Vector3(1, 0.5, sz * 0.4), 1); holder.updateMatrixWorld(true); }
+      const toe = B(`${side}toebase`);
+      if (ft && toe) point(`${side}foot`, `${side}toebase`, V(1, -0.25, sz * 0.1));
+    }
+    holder.updateMatrixWorld(true);
+  }
   return holder;
 }
 
@@ -991,9 +1171,9 @@ const DRESS: Record<Dress, { top: number; bottom: number | null; hat: 'cap' | 'h
   mp_suit: { top: 0x23272f, bottom: 0x23272f, hat: 'none', hatCol: 0 },         // dark bandhgala / suit
   mp_jacket: { top: 0x4a5160, bottom: 0xf0ece2, hat: 'none', hatCol: 0 },       // grey Nehru jacket over a white kurta
   police: { top: 0xb39a6c, bottom: 0xa48c60, hat: 'cap', hatCol: 0xa88f62 },     // Delhi Police khaki, peaked cap
-  zomato: { top: 0xcb202d, bottom: null, hat: 'helmet', hatCol: 0xcb202d },     // red tee, red helmet
-  swiggy: { top: 0xfc8019, bottom: null, hat: 'helmet', hatCol: 0xfc8019 },     // orange tee, orange helmet
-  rapido: { top: 0xf5c518, bottom: null, hat: 'helmet', hatCol: 0xf5c518 },     // yellow tee, yellow helmet
+  zomato: { top: 0xe23744, bottom: 0x24262b, hat: 'helmet', hatCol: 0xe23744 },     // red tee, dark trousers, red helmet
+  swiggy: { top: 0xfc8019, bottom: 0x24262b, hat: 'helmet', hatCol: 0xfc8019 },     // orange tee, orange helmet
+  rapido: { top: 0xf9c933, bottom: 0x24262b, hat: 'helmet', hatCol: 0xf9c933 },     // yellow tee, yellow helmet
 };
 /** height map of each texture (0 feet .. 1 top of head), drawn from the model's own triangles, per template mesh */
 const heightMaps = new WeakMap<THREE.BufferGeometry, HTMLCanvasElement>();
@@ -1040,6 +1220,7 @@ function dressMaterial(m: THREE.Mesh, mat: THREE.MeshStandardMaterial, d: Dress)
   const px = c.getImageData(0, 0, W, H), p = px.data;
   const hc = hm.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, hm.width, hm.height).data, HS = hm.width;
   const D = DRESS[d], top = new THREE.Color(D.top), bot = D.bottom !== null ? new THREE.Color(D.bottom) : null;
+  const brand = d === 'zomato' || d === 'swiggy' || d === 'rapido';
   const T = [top.r, top.g, top.b].map((x) => Math.pow(x, 1 / 2.2) * 255), B = bot ? [bot.r, bot.g, bot.b].map((x) => Math.pow(x, 1 / 2.2) * 255) : null;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const i = (y * W + x) * 4;
@@ -1053,7 +1234,7 @@ function dressMaterial(m: THREE.Mesh, mat: THREE.MeshStandardMaterial, d: Dress)
     const lum = (0.3 * r + 0.59 * g + 0.11 * b) / 255;
     const upper = h >= 0.5, C = upper ? T : B;
     if (!C) continue;
-    const k = clamp(0.55 + lum * 0.9, 0.45, 1.25);
+    const k = brand ? clamp(0.62 + lum * 0.5, 0.55, 1.0) : clamp(0.55 + lum * 0.9, 0.45, 1.25);
     p[i] = Math.min(255, C[0] * k); p[i + 1] = Math.min(255, C[1] * k); p[i + 2] = Math.min(255, C[2] * k);
   }
   c.putImageData(px, 0, 0);
@@ -1080,6 +1261,25 @@ const hatGeo = {
 };
 const hatMats = new Map<number, THREE.MeshStandardMaterial>();
 const hatMat = (c: number, rough = 0.55, metal = 0.05) => { let m = hatMats.get(c); if (!m) hatMats.set(c, m = new THREE.MeshStandardMaterial({ color: c, roughness: rough, metalness: metal })); return m; };
+const helmetMats = new Map<string, THREE.MeshStandardMaterial>();
+/** Brand helmet: glossy shell in the brand colour, the brand name round both sides (sphere u = around, v = down). */
+function helmetMat(d: Dress): THREE.MeshStandardMaterial {
+  let m = helmetMats.get(d);
+  if (m) return m;
+  const cv = document.createElement('canvas'); cv.width = 1024; cv.height = 256;
+  const g = cv.getContext('2d')!, col = '#' + DRESS[d].hatCol.toString(16).padStart(6, '0');
+  g.fillStyle = col; g.fillRect(0, 0, 1024, 256);
+  const name = d === 'zomato' ? 'zomato' : d === 'swiggy' ? 'Swiggy' : 'rapido';
+  g.fillStyle = d === 'rapido' ? '#111111' : '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = `${d === 'zomato' ? 'italic 900' : '900'} 64px "Segoe UI", Arial, sans-serif`;
+  for (const u of [0.25, 0.75]) g.fillText(name, u * 1024, 256 * 0.66);
+  // a thin dark band round the lower edge, like a real helmet's trim
+  g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(0, 238, 1024, 18);
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.3, metalness: 0.1 });
+  helmetMats.set(d, m);
+  return m;
+}
 /** A peaked police cap (khaki, red band, black peak, badge) or a rider's helmet in the brand colour. Origin = top of the head. */
 export function makeHat(d: Dress): THREE.Group {
   const D = DRESS[d], g = new THREE.Group();
@@ -1091,12 +1291,51 @@ export function makeHat(d: Dress): THREE.Group {
     const badge = new THREE.Mesh(new THREE.CircleGeometry(0.018, 10), hatMat(0xd4af37, 0.3, 0.8)); badge.position.set(0.114, -0.02, 0); badge.rotation.y = Math.PI / 2;
     g.add(crown, band, brim, badge);
   } else {
-    const shell = new THREE.Mesh(hatGeo.shell, hatMat(D.hatCol, 0.35, 0.1)); shell.position.y = -0.1; shell.scale.set(1.08, 1, 0.98);
-    const visor = new THREE.Mesh(hatGeo.visor, hatMat(0x15181c, 0.1, 0.3)); visor.position.y = -0.1; visor.rotation.y = 0; visor.scale.set(1.1, 1, 1);
+    const shell = new THREE.Mesh(hatGeo.shell, d === 'zomato' || d === 'swiggy' || d === 'rapido' ? helmetMat(d) : hatMat(D.hatCol, 0.35, 0.1)); shell.position.y = -0.1; shell.scale.set(1.08, 1, 0.98);
+    const visor = new THREE.Mesh(hatGeo.visor, hatMat(0x15181c, 0.1, 0.3)); visor.position.y = -0.1; visor.rotation.y = Math.PI; visor.scale.set(1.1, 1, 1);   // sphere phi 0 is -x: turn it to face forward (+x)
     g.add(shell, visor);
   }
   g.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.userData.shared = true; o.castShadow = false; } });
   return g;
+}
+const backMats = new Map<string, THREE.MeshStandardMaterial>();
+const backGeo = new THREE.PlaneGeometry(0.3, 0.1);
+/** The brand name printed across the back of a delivery / bike-taxi rider's tee (fixed to the spine bone, so it
+ *  moves with the body). `root` is a seated rider holder. */
+export function addBackPrint(root: THREE.Object3D, d: Dress) {
+  if (d !== 'zomato' && d !== 'swiggy' && d !== 'rapido') return;
+  let spine: THREE.Object3D | null = null, neck: THREE.Object3D | null = null;
+  root.traverse((o) => {
+    if (!(o as THREE.Bone).isBone) return;
+    const n = canon(o.name);
+    if (n === 'spine2' || (!spine && n === 'spine1')) spine = o;
+    if (n === 'neck') neck = o;
+  });
+  if (!spine || !neck) return;
+  let m = backMats.get(d);
+  if (!m) {
+    const cv = document.createElement('canvas'); cv.width = 512; cv.height = 170;
+    const g = cv.getContext('2d')!;
+    g.fillStyle = d === 'rapido' ? '#111111' : '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = `${d === 'zomato' ? 'italic 900' : '900'} 108px "Segoe UI", Arial, sans-serif`;
+    g.fillText(d === 'swiggy' ? 'Swiggy' : d, 256, 90);
+    const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+    m = new THREE.MeshStandardMaterial({ map: t, transparent: true, alphaTest: 0.3, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2 });
+    backMats.set(d, m);
+  }
+  root.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const sp = (spine as THREE.Object3D).getWorldPosition(new THREE.Vector3()).applyMatrix4(inv);
+  const nk = (neck as THREE.Object3D).getWorldPosition(new THREE.Vector3()).applyMatrix4(inv);
+  const up = nk.clone().sub(sp).normalize();
+  const back = new THREE.Vector3(-1, 0, 0).projectOnPlane(up).normalize();
+  const right = new THREE.Vector3().crossVectors(up, back);
+  const p = new THREE.Mesh(backGeo, m);
+  p.matrix.makeBasis(right, up, back).setPosition(sp.clone().addScaledVector(up, 0.06).addScaledVector(back, 0.135));
+  p.matrix.decompose(p.position, p.quaternion, p.scale);
+  p.userData.shared = true;
+  root.add(p);
+  (spine as THREE.Object3D).attach(p);
 }
 /** The head bone of a person's skeleton (the hat sits on top of it). */
 export function headBone(root: THREE.Object3D): THREE.Object3D | null {

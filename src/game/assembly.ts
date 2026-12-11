@@ -1,233 +1,41 @@
 /**
- * The Parliament at work. Both Houses sit in sessions (members arrive, the House sits, a member rises to speak,
- * the House rises and empties), with the presiding officer in the chair, officials at the Table, marshals by
- * the dais, live screens and the sound of the chamber. Hundreds of seated members are real people models posed
- * once and drawn as instances (full detail near the camera, a light copy further off). Seats only fill or empty
- * where the player can't see it happen.
- * At the doors: security checkpoints (door-frame metal detectors, baggage scanners, queue barriers) with
- * Parliament security on duty, and a guard walking the front of each public entrance.
+ * The Parliament at work: both Houses sitting (see house.ts) and security at the doors.
+ * At the public entrances: door-frame metal detectors, a baggage scanner with its operator, queue barriers and a
+ * bilingual sign, with Parliament Security on duty; guards at attention at the ceremonial doors and walking the
+ * front of every porch. Guards only (re)appear where nobody is looking and go back to their posts after trouble.
+ * Inside a House: the murmur of the members and the member speaking on the PA.
  */
 import * as THREE from 'three';
-import { Ped, Human } from './people';
-import { crowdNames, seatedParts, seatedHuman, dressHuman, findArms, armIK, type Dress, type ArmRig } from './models';
+import { Ped } from './people';
+import { wearOutfit, SECURITY } from './attire';
+import { crowdNames, humanModel } from './models';
+import { House } from './house';
 import type { Estate } from './parliament';
 import type { World, Solid } from './world';
 import type { Sound } from './audio';
-import { angleDiff, pointInPoly, P2 } from './util';
+import { pointInPoly, P2 } from './util';
 
 interface Host {
   scene: THREE.Scene; world: World; peds: Ped[]; t: number; camera: THREE.PerspectiveCamera; sound: Sound;
   hiddenAt(x: number, z: number, far?: number): boolean;
 }
-type Chamber = Estate['chambers'][number];
-interface Variant { near: THREE.InstancedMesh[]; far: THREE.InstancedMesh[] }
-interface House {
-  c: Chamber; cx: number; cz: number; group: THREE.Group;
-  variants: Variant[]; seatVar: number[]; occ: boolean[];
-  orator: { h: Human; rig: ArmRig | null; seat: number; t: number; rise: number; name: string } | null;
-  marshals: Human[]; screen: { cv: HTMLCanvasElement; tex: THREE.CanvasTexture } | null;
-  item: string; lodT: number; fillT: number; shown: boolean; present: number; order: number[];
-}
-
-const MP_DRESS: Dress[] = ['mp_white', 'mp_white', 'mp_cream', 'mp_saffron', 'mp_jacket', 'mp_suit'];
-const MEMBERS = ['Shri A. K. Verma', 'Smt. Meenakshi Rao', 'Shri Gurdeep Singh', 'Dr. Farhan Siddiqui', 'Smt. Lalitha Nair', 'Shri Ramesh Yadav',
-  'Shri Tenzing Bhutia', 'Smt. Kavita Deshmukh', 'Shri Joseph Kurian', 'Shri Biswajit Das', 'Smt. Anjali Thakur', 'Dr. Prakash Rawat'];
-const ITEMS = ['Question Hour', 'Zero Hour', 'Discussion on the Union Budget', 'Calling Attention', 'Legislative Business', 'Matters under Rule 377'];
-const SESSION = 300;   // one sitting cycle (s): arrive 0-50, sit 50-230, rise 230-270, empty 270-300
 
 export class Assembly {
   houses: House[] = [];
   private guards: { p: Ped | null; x: number; z: number; h: number; y: number; patrol?: [number, number][]; leg: number }[] = [];
   private kit = new THREE.Group();
   private audio: { murmur: GainNode; voice: GainNode; syl: GainNode } | null = null;
+  buildMs = 0;
   constructor(private g: Host, private estate: Estate) {}
 
-  buildMs = 0;
   build() {
     const t0 = performance.now();
-    this.buildInner();
-    this.buildMs = performance.now() - t0;
-  }
-  private buildInner() {
-    const names = crowdNames();
-    if (!names.length) return;
-    for (const c of this.estate.chambers) this.houses.push(this.buildHouse(c, names));
+    for (const c of this.estate.chambers) { const h = new House(c, this.estate.interior); h.build(); this.houses.push(h); }
+    // security uniforms painted for every person now (not the first time a guard appears)
+    for (const n of crowdNames()) { const r = humanModel(false, n); if (r) wearOutfit(r.root, SECURITY); }
     this.buildSecurity();
     this.g.scene.add(this.kit);
-  }
-
-  /* ---------------- a House ---------------- */
-  private buildHouse(c: Chamber, names: string[]): House {
-    const group = new THREE.Group();
-    // a dozen different people/clothes combinations, mixed across the benches
-    const combos: [string, Dress][] = [];
-    for (const n of names) for (const d of MP_DRESS) combos.push([n, d]);
-    for (let i = combos.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [combos[i], combos[j]] = [combos[j], combos[i]]; }
-    const picked = combos.slice(0, 12);
-    const N = c.seats.length;
-    const seatVar = c.seats.map(() => Math.floor(Math.random() * picked.length));
-    const variants: Variant[] = picked.map(([n, d], vi) => {
-      const cap = Math.max(1, seatVar.filter((v) => v === vi).length);
-      const v: Variant = { near: [], far: [] };
-      for (const part of seatedParts(n, d, 0.6)) {
-        for (const far of [false, true]) {
-          const im = new THREE.InstancedMesh(far ? part.far : part.geo, part.mat, cap);
-          im.count = 0; im.frustumCulled = false; im.castShadow = false; im.receiveShadow = false;
-          (far ? v.far : v.near).push(im); group.add(im);
-        }
-      }
-      return v;
-    });
-    const cx = c.room.reduce((a, p) => a + p[0], 0) / c.room.length, cz = c.room.reduce((a, p) => a + p[1], 0) / c.room.length;
-    const h: House = { c, cx, cz, group, variants, seatVar, occ: new Array(N).fill(false), orator: null, marshals: [], screen: null,
-      item: ITEMS[Math.floor(Math.random() * ITEMS.length)], lodT: 0, fillT: 0, shown: false, present: 0,
-      order: c.seats.map((_, i) => i).sort(() => Math.random() - 0.5) };
-    this.estate.interior.add(group);
-    // the chair: the presiding officer; the Table: three officials of the Secretariat
-    const face = (fx: number, fz: number) => -Math.atan2(fz, fx);
-    const sp = seatedHuman('car', 0.68, false, names[Math.floor(Math.random() * names.length)]);
-    if (sp) { dressHuman(sp, 'mp_white'); sp.position.set(c.M[0] + c.nx * 1.9, 1.2, c.M[1] + c.nz * 1.9); sp.rotation.y = face(c.nx, c.nz); group.add(sp); }
-    for (const s of [-2.4, 0, 2.4]) {
-      const o = seatedHuman('car', 0.6, false, names[Math.floor(Math.random() * names.length)]);
-      if (!o) continue;
-      dressHuman(o, s === 0 ? 'mp_suit' : 'staff');
-      const x = c.M[0] + c.nx * 4.75 + c.ux * s, z = c.M[1] + c.nz * 4.75 + c.uz * s;
-      o.position.set(x, 0.1, z); o.rotation.y = face(c.nx, c.nz); group.add(o);
-      const chair = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshStandardMaterial({ color: 0x3b2716, roughness: 0.7 }));
-      chair.position.set(x - c.nx * 0.1, 0.35, z - c.nz * 0.1); chair.rotation.y = face(c.nx, c.nz); group.add(chair);
-    }
-    // marshals either side of the dais, standing
-    for (const s of [-1, 1]) {
-      const m = new Human();
-      m.setDress('security');
-      m.group.position.set(c.M[0] + c.nx * 3.2 + c.ux * s * 6.8, 0.1, c.M[1] + c.nz * 3.2 + c.uz * s * 6.8);
-      m.group.rotation.y = face(c.nx, c.nz) + s * 0.25;
-      group.add(m.group); h.marshals.push(m);
-    }
-    // live screens on the wall either side of the chair
-    const cv = document.createElement('canvas'); cv.width = 512; cv.height = 288;
-    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
-    const scrMat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
-    for (const s of [-1, 1]) {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(4.8, 2.7), scrMat);
-      m.position.set(c.M[0] + c.ux * s * 10 + c.nx * 0.6, 6.2, c.M[1] + c.uz * s * 10 + c.nz * 0.6);
-      m.rotation.y = Math.atan2(c.nx, c.nz);
-      group.add(m);
-    }
-    h.screen = { cv, tex };
-    this.setOccupancy(h, this.target(h), true);
-    this.drawScreen(h);
-    return h;
-  }
-
-  /** how full the House should be right now (0..1) and what it is doing */
-  private phase(h: House): { occ: number; sitting: boolean; label: string } {
-    const t = (this.g.t + (h.c.kind === 'lok' ? 0 : 140)) % SESSION;
-    if (t < 50) return { occ: 0.3 + (t / 50) * 0.6, sitting: false, label: 'Members arriving · the House will sit shortly' };
-    if (t < 230) return { occ: 0.9, sitting: true, label: 'In session' };
-    if (t < 270) return { occ: 0.9 - ((t - 230) / 40) * 0.6, sitting: false, label: 'The House stands adjourned' };
-    return { occ: 0.25, sitting: false, label: 'Adjourned · next sitting soon' };
-  }
-  private target(h: House) { return this.phase(h).occ; }
-
-  /** Fill / empty seats towards `frac`. Seen from inside, only seats out of the camera's view change. */
-  private setOccupancy(h: House, frac: number, all: boolean) {
-    const want = Math.round(h.c.seats.length * frac);
-    let have = h.occ.reduce((a, b) => a + (b ? 1 : 0), 0);
-    const cam = this.g.camera.position, f = this.g.camera.getWorldDirection(new THREE.Vector3());
-    const unseen = (i: number) => {
-      const e = h.c.seats[i].m.elements, dx = e[12] - cam.x, dz = e[14] - cam.z, d = Math.hypot(dx, dz) || 1;
-      return (dx * f.x + dz * f.z) / d < 0.3;
-    };
-    // a fixed shuffled order (cheap), starting somewhere new each time
-    const N = h.order.length, start = Math.floor(Math.random() * N);
-    const order = { [Symbol.iterator]: function* () { for (let k = 0; k < N; k++) yield h.order[(start + k) % N]; } };
-    let changes = all ? Infinity : 2;
-    for (const i of order) {
-      if (changes <= 0 || have === want) break;
-      if (h.orator?.seat === i) continue;
-      // front rows fill first and empty last (ministers and party leaders)
-      const front = h.c.seats[i].row < 2;
-      if (have < want && !h.occ[i] && (all || unseen(i))) { if (!front && Math.random() < 0.3 && have < want * 0.5) continue; h.occ[i] = true; have++; changes--; }
-      else if (have > want && h.occ[i] && (all || unseen(i))) { if (front && Math.random() < 0.8) continue; h.occ[i] = false; have--; changes--; }
-    }
-    h.present = have;
-  }
-
-  /** Near seats get the full person, the rest the light copy; recomputed a few times a second. */
-  private updateLod(h: House) {
-    const cam = this.g.camera.position;
-    const occ: { i: number; d: number }[] = [];
-    h.c.seats.forEach((s, i) => { if (h.occ[i] && h.orator?.seat !== i) occ.push({ i, d: Math.hypot(s.m.elements[12] - cam.x, s.m.elements[14] - cam.z) }); });
-    occ.sort((a, b) => a.d - b.d);
-    const nearN = new Array(h.variants.length).fill(0), farN = new Array(h.variants.length).fill(0);
-    const off = new THREE.Matrix4().makeTranslation(-0.02, 0, 0), m = new THREE.Matrix4();
-    occ.forEach(({ i }, k) => {
-      const v = h.seatVar[i], near = k < 24;
-      m.multiplyMatrices(h.c.seats[i].m, off);
-      const list = near ? h.variants[v].near : h.variants[v].far;
-      const n = near ? nearN[v]++ : farN[v]++;
-      for (const im of list) if (n < im.instanceMatrix.count) im.setMatrixAt(n, m);
-    });
-    h.variants.forEach((v, vi) => {
-      for (const im of v.near) { im.count = Math.min(nearN[vi], im.instanceMatrix.count); im.instanceMatrix.needsUpdate = true; }
-      for (const im of v.far) { im.count = Math.min(farN[vi], im.instanceMatrix.count); im.instanceMatrix.needsUpdate = true; }
-    });
-  }
-
-  private drawScreen(h: House) {
-    if (!h.screen) return;
-    const c = h.screen.cv.getContext('2d')!, lok = h.c.kind === 'lok', ph = this.phase(h);
-    c.fillStyle = lok ? '#0f3a33' : '#3d0f16'; c.fillRect(0, 0, 512, 288);
-    c.fillStyle = lok ? '#1f6b5e' : '#7a1f2c'; c.fillRect(0, 0, 512, 54);
-    c.fillStyle = '#f3e3b0'; c.font = 'bold 30px sans-serif'; c.textAlign = 'center';
-    c.fillText(lok ? 'लोक सभा  ·  LOK SABHA' : 'राज्य सभा  ·  RAJYA SABHA', 256, 38);
-    c.fillStyle = '#ffffff'; c.font = '24px sans-serif';
-    c.fillText(ph.sitting ? h.item : ph.label, 256, 100);
-    if (ph.sitting && h.orator) { c.fillStyle = '#ffd27a'; c.font = 'bold 26px sans-serif'; c.fillText('Now speaking: ' + h.orator.name, 256, 150); }
-    c.fillStyle = '#cfd8d6'; c.font = '20px sans-serif';
-    c.fillText(`Members present: ${h.present} / ${h.c.seats.length}`, 256, 205);
-    const d = new Date(); c.fillText(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}  ·  सत्यमेव जयते`, 256, 250);
-    h.screen.tex.needsUpdate = true;
-  }
-
-  /** A member rises to speak: a real standing person at their seat, facing the chair, talking with their hands. */
-  private newOrator(h: House) {
-    if (h.orator) { h.group.remove(h.orator.h.group); h.occ[h.orator.seat] = true; h.orator = null; }
-    const ph = this.phase(h);
-    if (!ph.sitting) return;
-    const cand = h.c.seats.map((s, i) => i).filter((i) => h.occ[i] && h.c.seats[i].row >= 1 && h.c.seats[i].row <= 6);
-    if (!cand.length) return;
-    const seat = cand[Math.floor(Math.random() * cand.length)];
-    const hu = new Human();
-    hu.setDress(MP_DRESS[Math.floor(Math.random() * MP_DRESS.length)]);
-    const e = h.c.seats[seat].m.elements, x = e[12], y = e[13], z = e[14];
-    hu.group.position.set(x - (h.c.S[0] - x) * 0.02, y, z - (h.c.S[1] - z) * 0.02);
-    hu.group.rotation.y = -Math.atan2(h.c.S[1] - z, h.c.S[0] - x);
-    h.group.add(hu.group);
-    h.occ[seat] = false;
-    h.orator = { h: hu, rig: hu.real ? findArms(hu.real.root) : null, seat, t: 0, rise: 0, name: MEMBERS[Math.floor(Math.random() * MEMBERS.length)] };
-    this.drawScreen(h);
-  }
-
-  private gesture(o: NonNullable<House['orator']>, dt: number) {
-    o.t += dt; o.rise = Math.min(1, o.rise + dt / 0.8);
-    const hu = o.h, k = o.rise * o.rise * (3 - 2 * o.rise);
-    hu.body.position.y = -0.42 * (1 - k);   // getting up from the seat
-    hu.animate(dt, 0);
-    if (!o.rig) return;
-    const r = o.rig;
-    hu.group.updateMatrixWorld(true);
-    const W = (b: THREE.Object3D) => b.getWorldPosition(new THREE.Vector3());
-    const hgt = hu.group.rotation.y, fwd = new THREE.Vector3(Math.cos(-hgt), 0, Math.sin(-hgt)), right = new THREE.Vector3(-fwd.z, 0, fwd.x), up = new THREE.Vector3(0, 1, 0);
-    // talking hands: the right hand rises, opens out and comes back on the rhythm of the speech, never the same twice
-    const a = Math.sin(o.t * 2.1) * 0.5 + Math.sin(o.t * 0.73 + 1) * 0.5, b = Math.sin(o.t * 1.3 + 2);
-    const tgt = W(r.ua).addScaledVector(fwd, 0.36 + a * 0.08).addScaledVector(up, -0.12 + Math.max(0, a) * 0.22).addScaledVector(right, 0.12 + b * 0.1);
-    armIK(r.ua, r.fa, r.hand, tgt, up.clone().negate().addScaledVector(right, 0.8), k);
-    if (r.lua && r.lfa && r.lhand) {   // the other hand holds the notes at the waist
-      const lt = W(r.lua).addScaledVector(fwd, 0.28).addScaledVector(up, -0.32).addScaledVector(right, 0.05);
-      armIK(r.lua, r.lfa, r.lhand, lt, up.clone().negate().addScaledVector(right, -0.8), k);
-    }
+    this.buildMs = performance.now() - t0;
   }
 
   /* ---------------- security at the doors ---------------- */
@@ -303,7 +111,8 @@ export class Assembly {
     if (!p.placeAt(host.world, gd.x, gd.z)) return;
     p.x = gd.x; p.z = gd.z; p.y = gd.y; p.h = gd.h; p.away = true;
     p.cop = true; p.armed = true; p.brave = true; p.hp = 150; p.job = 'Parliament Security';
-    p.human.setDress('security');
+    p.human.dress = 'security';
+    if (p.human.real) wearOutfit(p.human.real.root, SECURITY);
     host.peds.push(p); host.scene.add(p.human.group); p.sync();
     gd.p = p;
     this.duty(gd);
@@ -321,6 +130,7 @@ export class Assembly {
   }
 
   /* ---------------- every frame ---------------- */
+  private dir = new THREE.Vector3();
   update(dt: number) {
     const cam = this.g.camera.position;
     for (const gd of this.guards) {
@@ -331,32 +141,19 @@ export class Assembly {
       const home = gd.patrol ? gd.patrol[0] : [gd.x, gd.z];
       p.task = { kind: 'walk', x: home[0], z: home[1], speed: 1.4, then: () => { p.y = gd.y; this.duty(gd); } };
     }
+    this.g.camera.getWorldDirection(this.dir);
     let inside: House | null = null;
     for (const h of this.houses) {
-      const d = Math.hypot(h.cx - cam.x, h.cz - cam.z);
       const isIn = pointInPoly(cam.x, cam.z, h.c.room);
-      const near = isIn || d < 42;   // drawn only from inside the House or its doors / galleries
       if (isIn) inside = h;
-      if (!near) {
-        if (h.shown) { h.shown = false; for (const v of h.variants) for (const im of [...v.near, ...v.far]) im.count = 0; }
-        h.fillT -= dt;
-        if (h.fillT <= 0) { h.fillT = 5; this.setOccupancy(h, this.target(h), true); }
-        if (h.orator && !this.phase(h).sitting) this.newOrator(h);
+      // drawn only from inside the House or its doors / galleries; elsewhere it fills and empties all at once
+      if (!isIn && Math.hypot(h.cx - cam.x, h.cz - cam.z) > 42) {
+        h.hide();
+        h.fillT2 -= dt;
+        if (h.fillT2 <= 0) { h.fillT2 = 5; h.fill(h.phase(this.g.t).occ, true); }
         continue;
       }
-      h.shown = true;
-      // seats fill and empty with the sitting (out of sight)
-      h.fillT -= dt;
-      if (h.fillT <= 0) { h.fillT = isIn ? 1.2 : 0.4; this.setOccupancy(h, this.target(h), !isIn && this.g.hiddenAt(h.cx, h.cz, 400)); }
-      // a new speaker every 30-60 s while the House sits
-      const sitting = this.phase(h).sitting;
-      if (sitting && (!h.orator || h.orator.t > 30 + (h.orator.seat % 30))) this.newOrator(h);
-      else if (!sitting && h.orator) this.newOrator(h);
-      if (h.orator) this.gesture(h.orator, dt);
-      for (const m of h.marshals) m.animate(dt, 0);
-      h.lodT -= dt;
-      if (h.lodT <= 0) { h.lodT = 0.35; this.updateLod(h); }
-      if (Math.floor(this.g.t) % 5 === 0 && Math.floor(this.g.t - dt) % 5 !== 0) this.drawScreen(h);
+      h.update(dt, this.g.t, cam, this.dir, !isIn && this.g.hiddenAt(h.cx, h.cz, 400));
     }
     this.updateSound(inside, dt);
   }
@@ -388,7 +185,7 @@ export class Assembly {
     const now = ctx.currentTime;
     const crowd = h ? 0.05 + 0.13 * (h.present / Math.max(1, h.c.seats.length)) : 0;
     A.murmur.gain.setTargetAtTime(crowd, now, 0.5);
-    const talking = !!h?.orator && this.phase(h).sitting;
+    const talking = !!h && !!h.orator && h.phase(this.g.t).sitting;
     A.voice.gain.setTargetAtTime(talking ? 0.35 : 0, now, 0.3);
     if (talking && Math.random() < dt * 7) {   // next syllable: pitch, vowel and loudness all wander
       A.syl.gain.setTargetAtTime(Math.random() < 0.18 ? 0 : 0.3 + Math.random() * 0.5, now, 0.03);
@@ -396,6 +193,5 @@ export class Assembly {
       A.f1.frequency.setTargetAtTime(400 + Math.random() * 500, now, 0.04);
       A.f2.frequency.setTargetAtTime(1100 + Math.random() * 1100, now, 0.04);
     }
-    void angleDiff;
   }
 }

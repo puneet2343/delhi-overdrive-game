@@ -165,9 +165,13 @@ export class Estate {
   vehicleGates: { x: number; z: number; w: number; nx: number; nz: number; ux: number; uz: number }[] = [];
   /** the two houses: every seat (row, matrix: local +x faces the chair), the chair (M on the flat wall, n into the
       room, u along it), and the room outline — used to seat the members and run the sittings */
-  chambers: { kind: 'lok' | 'rajya'; room: P2[]; seats: { row: number; m: THREE.Matrix4 }[]; M: P2; nx: number; nz: number; ux: number; uz: number; S: P2; ceilY: number }[] = [];
+  chambers: { kind: 'lok' | 'rajya'; room: P2[]; seats: { row: number; m: THREE.Matrix4 }[]; M: P2; nx: number; nz: number; ux: number; uz: number; S: P2; ceilY: number;
+    /** seat rows: first radius, step, count, half-angle, centre angle; doors in the walls */
+    r0: number; dr: number; rows: number; amax: number; base: number; doors: P2[] }[] = [];
   /** the porches: centre, outward normal d, along-facade u, big (ceremonial, named) or public */
-  porches: { x: number; z: number; dx: number; dz: number; ux: number; uz: number; big: boolean; name: string; D: number; W: number }[] = [];
+  porches: { x: number; z: number; dx: number; dz: number; ux: number; uz: number; big: boolean; name: string; D: number; W: number; steps: number;
+    /** the two bronze door leaves (big porches): hinge pivots, open = rotate by +-angle */
+    leaves: THREE.Object3D[] }[] = [];
   /** Areas where the generic city builder must not put buildings / random trees. */
   noBuild: P2[][] = [];
   noTrees: P2[][] = [];
@@ -508,10 +512,10 @@ export class Estate {
   private porch(P: Parts, x: number, z: number, dx: number, dz: number, kind: Guardian, big: boolean, name: string) {
     const ux = -dz, uz = dx, ang = Math.atan2(-uz, ux);   // u runs along the facade
     const W = big ? 22 : 14, D = big ? 10 : 7, colH = big ? 15 : 10.5, nCol = big ? 6 : 4;
-    this.porches.push({ x, z, dx, dz, ux, uz, big, name, D, W });
+    const steps = big ? 7 : 4, leaves: THREE.Object3D[] = [];
+    this.porches.push({ x, z, dx, dz, ux, uz, big, name, D, W, steps, leaves });
     const at = (s: number, o: number): [number, number] => [x + ux * s + dx * o, z + uz * s + dz * o];
     // stepped red platform
-    const steps = big ? 7 : 4;
     for (let i = 0; i < steps; i++) {
       const o = D * (1 - i / steps) / 2 + 1, m = at(0, o);
       P.red.box(W + (steps - i) * 1.2, 0.18 * (i + 1), D * (1 - i / steps) + 2, i % 2 ? RED : DARKRED, m[0], 0.09 * (i + 1), m[1], ang);
@@ -533,10 +537,27 @@ export class Estate {
     for (let k = 0; k < 12; k++) P.dark.box(0.06, 2.1, 0.06, 0x24346e, ch[0], colH + 0.8, ch[1], face, 0, (k / 12) * Math.PI);
     // big bronze doors (closed on the ceremonial porches; the public ones open into the foyers)
     if (big) {
-      const dm = at(0, 0.35);
-      P.dark.box(7, 9, 0.4, 0x5b4024, dm[0], 4.5, dm[1], ang);
+      const dm = at(0, 0.35), top = 0.18 * steps;
       P.dark.box(7.8, 0.6, 0.6, GOLD, dm[0], 9.2, dm[1], ang);
-      this.solids.push(polySolid(rectPts(x + dx * 1.5, z + dz * 1.5, ux, uz, W / 2 - 1, 1.6), 9.6));
+      // two bronze leaves on hinges (they open for VIPs), with brass studs; a lit vestibule behind them
+      const bronze = this.doorMat ??= new THREE.MeshStandardMaterial({ color: 0x5b4024, roughness: 0.45, metalness: 0.55 });
+      const stud = this.studMat ??= new THREE.MeshStandardMaterial({ color: 0xc9a54a, roughness: 0.3, metalness: 0.8 });
+      for (const sd of [-1, 1]) {
+        const pv = new THREE.Group(), hp = at(sd * 3.5, 0.35);
+        pv.position.set(hp[0], top, hp[1]); pv.rotation.y = ang;
+        const leaf = new THREE.Mesh(new THREE.BoxGeometry(3.5, 9 - top, 0.3), bronze);
+        leaf.position.set(-sd * 1.75, (9 - top) / 2, 0); leaf.castShadow = true; pv.add(leaf);
+        for (let r = 0; r < 6; r++) for (let c = 0; c < 3; c++) {
+          const st = new THREE.Mesh(this.studGeo ??= new THREE.SphereGeometry(0.07, 6, 4), stud);
+          st.position.set(-sd * (0.6 + c * 1.15), 1 + r * 1.3, 0.17); pv.add(st);
+        }
+        pv.userData.side = sd;
+        this.group.add(pv); leaves.push(pv);
+      }
+      const vb = new THREE.Mesh(new THREE.BoxGeometry(7.2, 9, 4), new THREE.MeshStandardMaterial({ color: 0xe8d6b0, roughness: 0.8, side: THREE.BackSide, emissive: 0x3a2a14 }));
+      const vc = at(0, -1.9); vb.position.set(vc[0], 4.5 + top * 0.5, vc[1]); vb.rotation.y = ang; this.group.add(vb);
+      // the doorway is closed off by a thin wall of solid at the door line (a VIP's way in is opened by the game)
+      this.solids.push(polySolid(rectPts(x + dx * 0.35, z + dz * 0.35, ux, uz, W / 2 - 1, 0.3), 9.6));
     }
     // guardian statues either side of the steps, facing out
     for (const s of [-1, 1]) {
@@ -551,6 +572,7 @@ export class Estate {
     void name;
   }
   private statueMat?: THREE.Material;
+  private doorMat?: THREE.Material; private studMat?: THREE.Material; private studGeo?: THREE.BufferGeometry;
 
   /** Lok Sabha / Rajya Sabha: horseshoe tiers facing the presiding officer's dais on the flat side. */
   private chamber(P: Parts, room: P2[], lobby: P2[], kind: 'lok' | 'rajya', doors: Door[]) {
@@ -611,7 +633,9 @@ export class Estate {
     tierMesh.count = tiers.length;
     seats.receiveShadow = tierMesh.receiveShadow = true;
     this.interior.add(seats, tierMesh);
-    this.chambers.push({ kind, room, seats: mats.map((m, i) => ({ row: rowOf[i], m })), M, nx, nz, ux, uz, S, ceilY });
+    const onWall = (d: Door) => room.some((a, i) => { const b = room[(i + 1) % room.length], c = closestOnSeg(d.x, d.z, a[0], a[1], b[0], b[1]); return Math.hypot(c.x - d.x, c.z - d.z) < 1.2; });
+    this.chambers.push({ kind, room, seats: mats.map((m, i) => ({ row: rowOf[i], m })), M, nx, nz, ux, uz, S, ceilY, r0, dr, rows, amax, base,
+      doors: doors.filter(onWall).map((d) => [d.x, d.z] as P2) });
     // on every desk: a gooseneck microphone, a nameplate, papers and a tablet (the House went paperless-ish)
     const deskKit: [THREE.BufferGeometry, number, THREE.Matrix4][] = [
       [new THREE.CylinderGeometry(0.006, 0.006, 0.34, 5), 0x1b1b1b, new THREE.Matrix4().compose(new THREE.Vector3(0.56, 0.98, -0.16), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0.5)), one)],

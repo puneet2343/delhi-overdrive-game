@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { angleDiff, clamp, pick, sampleAt } from './util';
 import { Vehicle, VType } from './vehicles';
+import { forceModel } from './models';
 import type { World, GRef, GEdge } from './world';
 
 /** Luxury cars (Range Rover, Rolls-Royce, G-Class, S-Class, 7 Series, Urus), supercars, police, delivery / bike-taxi riders. */
@@ -32,6 +33,9 @@ export class Traffic {
     if (!spot) return null;
     const t = type ?? pick(TRAFFIC_MIX);
     if ((t === 'bus' || t === 'truck') && spot.edge.w < 8) return null;
+    // app cabs (Ola / Uber) are everyday sedans, like the real ones
+    const cab = t === 'car' && Math.random() < 0.24;
+    if (cab) forceModel(pick(['ciaz', 'ciaz', 'wagonr', 'polo']));
     const v = new Vehicle(t);
     const ref: GRef = { edge: spot.edge, forward: spot.forward };
     v.ai = { ref, s: spot.s, lane: this.laneFor(spot.edge, t), target: 0, pushX: 0, pushZ: 0, wait: 0 };
@@ -44,7 +48,7 @@ export class Traffic {
     if (t === 'police') { v.driver = 'ai'; v.crewDress = 'police'; } // patrol car: lights steady until it joins a chase
     // delivery partners and bike taxis on two wheels; some cars are app cabs
     if (t === 'bike') v.setLivery(pick(['zomato', 'zomato', 'swiggy', 'swiggy', 'rapido'] as const));
-    else if (t === 'car' && Math.random() < 0.28) v.setLivery(pick(['ola', 'uber'] as const));
+    else if (cab && ['ciaz', 'wagonr', 'polo'].includes(v.model)) v.setLivery(pick(['ola', 'uber'] as const));
     v.rider.visible = !v.realModel;
     this.vehicles.push(v);
     this.scene.add(v.group);

@@ -31,9 +31,21 @@ try {
   await page.waitForSelector('#play', { timeout: 300000 });
   await page.click('#play');
   await sleep(4000);
-  const info = await page.evaluate(() => {
+  const want = process.argv[4];   // optional: car variant index to test (a parked one is put beside the player)
+  const info = await page.evaluate((want) => {
     const g = window.__game, pl = g.player; g.introT = -1;
-    const cars = g.traffic.vehicles.filter((v) => v.type !== 'heli' && v.type !== 'bike' && !v.dead && v.hasDoors);
+    if (want !== undefined && want !== null) {
+      const { Vehicle, forceVariant } = window.__dbg;
+      forceVariant(+want); const nv = new Vehicle('car');
+      // on the road, 7 m behind the parked start car, same heading
+      const ref = g.traffic.vehicles.filter((q) => q.type !== 'heli' && !q.dead).sort((a, b) => Math.hypot(a.x - pl.x, a.z - pl.z) - Math.hypot(b.x - pl.x, b.z - pl.z))[0];
+      const h = ref.h, fx = Math.cos(h), fz = Math.sin(h);
+      nv.x = ref.x - fx * 7; nv.z = ref.z - fz * 7; nv.h = h; nv.y = ref.y; nv.driver = null;
+      for (const o of [...g.traffic.vehicles]) if (o !== nv && o !== ref && !o.keep && Math.hypot(o.x - nv.x, o.z - nv.z) < 14) g.traffic.remove(o);
+      g.traffic.vehicles = g.traffic.vehicles.filter((q) => !q.dead);
+      g.traffic.vehicles.push(nv); g.scene.add(nv.group); window.__test = nv;
+    }
+    const cars = window.__test ? [window.__test] : g.traffic.vehicles.filter((v) => v.type !== 'heli' && v.type !== 'bike' && !v.dead && v.hasDoors);
     cars.sort((a, b) => Math.hypot(a.x - pl.x, a.z - pl.z) - Math.hypot(b.x - pl.x, b.z - pl.z));
     const v = cars[0];
     // stand on the far (passenger) side, 3.5 m out
@@ -43,7 +55,7 @@ try {
     window.__doors = () => { const V = new window.__THREE.Vector3(); return g.traffic.vehicles.filter((q) => q.doors.length && Math.hypot(q.x - pl.x, q.z - pl.z) < 60).slice(0, 8).map((q) => { q.group.updateMatrixWorld(true); const c2 = Math.cos(q.h), s2 = Math.sin(q.h); const sp = q.driverSeat(); return q.model + ' seat(' + sp.x.toFixed(2) + ',' + sp.z.toFixed(2) + ') ' + q.doors.map((d) => { d.p.getWorldPosition(V); const dx = V.x - q.x, dz = V.z - q.z; return d.key + '(' + (dx * c2 + dz * s2).toFixed(2) + ',' + (-dx * s2 + dz * c2).toFixed(2) + ')'; }).join(' '); }); };
     window.__st = () => { const b = g.boarding; return { phase: b ? b.phase : (g.player.vehicle ? 'driving' : 'foot'), pl: [g.player.x.toFixed(1), g.player.z.toFixed(1), g.player.y.toFixed(2)], door: v.doors.map((d) => d.key + d.ang.toFixed(1)).join(' '), driver: v.driver }; };
     return { model: v.model, driver: v.driver };
-  });
+  }, want ?? null);
   const log = [['car', info], ['doors', await page.evaluate(() => window.__doors())]];
   const shot = async (n) => { await page.screenshot({ path: path.join(shotDir, n + '.png') }); log.push([n, await page.evaluate(() => window.__st())]); };
   await sleep(500);

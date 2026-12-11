@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { loadAssets } from './materials';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
-import { loadVehicleModels, loadHumanModels, forceVariant, vehicleSamples, humanNames, humanModel, findArms, armIK, ArmRig, resetRig, orientHand, curlFingers, aimTorso } from './models';
+import { loadVehicleModels, loadHumanModels, forceVariant, forceModel, vehicleSamples, humanNames, humanModel, findArms, armIK, ArmRig, resetRig, orientHand, curlFingers, aimTorso } from './models';
 import { Effects } from './fx';
 import { SkidMarks } from './skids';
 import { Arsenal, loadGuns, npcGun, WEAPONS, WeaponId, ORDER, WHEEL, CAT, HANDLING } from './weapons';
@@ -14,6 +14,7 @@ import { axisPoint, AXIS_ANGLE } from './landmarks';
 import { Vehicle, VType, vehicleFxSamples, dentWork } from './vehicles';
 import { Duties } from './duty';
 import { Assembly } from './assembly';
+import { Convoy } from './convoy';
 import { Parachute } from './parachute';
 import { Human, Ped } from './people';
 import { Traffic, Police } from './traffic';
@@ -206,7 +207,7 @@ export class Game {
     this.duties = new Duties(this);
     this.duties.build(this.player.x, this.player.z, this.world.estate?.vehicleGates ?? []);
     // the Parliament at work: both Houses sitting, security at the doors
-    if (this.world.estate) { onProgress('Seating the members…'); this.assembly = new Assembly(this, this.world.estate); this.assembly.build(); }
+    if (this.world.estate) { onProgress('Seating the members…'); this.assembly = new Assembly(this, this.world.estate); this.assembly.build(); this.convoy = new Convoy(this, this.world.estate); }
     const wantedPeds = this.pedTarget;
     for (let i = 0; i < 600 && this.peds.length < wantedPeds; i++) this.addPed(6, i < 300 ? 70 : 160);
     this.mm = (($('minimap') as HTMLCanvasElement | null)?.getContext('2d')) ?? null;
@@ -265,7 +266,19 @@ export class Game {
     onProgress('Ready');
     (window as unknown as { __game: Game; __THREE: typeof THREE }).__game = this;
     (window as unknown as { __THREE: typeof THREE }).__THREE = THREE;
-    (window as unknown as { __dbg: unknown }).__dbg = { Vehicle, forceVariant };
+    (window as unknown as { __dbg: unknown }).__dbg = { Vehicle, forceVariant, forceModel };
+    // opening doors stop against walls, other vehicles and people (never swing through them)
+    Vehicle.doorBlocked = (x, y, z, self) => {
+      if (this.world.solidAt(x, z, 0.04)) return true;
+      for (const o of this.traffic.vehicles) {
+        if (o === self || o.dead || Math.abs(o.x - x) > 4 || Math.abs(o.z - z) > 4) continue;
+        const dx = x - o.x, dz = z - o.z, c = Math.cos(o.h), s = Math.sin(o.h);
+        const top = o.y + ((o.group.children[0]?.userData.height as number | undefined) ?? 1.5);
+        if (Math.abs(dx * c + dz * s) < o.halfL && Math.abs(-dx * s + dz * c) < o.halfW && y < top) return true;
+      }
+      for (const p of this.peds) if (!p.dead && Math.abs(p.x - x) < 0.3 && Math.abs(p.z - z) < 0.3) return true;
+      return false;
+    };
   }
 
   private setupScene() {
@@ -647,6 +660,7 @@ export class Game {
 
     this.duties.update(dt);
     this.assembly?.update(dt);
+    this.convoy?.update(dt);
     const obstacles: { x: number; z: number }[] = [{ x: pl.x, z: pl.z }];
     for (const p of this.peds) if (p.down === 0) obstacles.push(p);
     this.traffic.update(dt, pl.x, pl.z, obstacles, this.t);
@@ -926,6 +940,7 @@ export class Game {
   }
 
   assembly: Assembly | null = null;
+  convoy: Convoy | null = null;
   private copBustT = 0;
   private copStopT = new WeakMap<Vehicle, number>();
   /** what the police as a whole know: where the suspect was last seen, and when (shared over the radio) */
@@ -2444,13 +2459,22 @@ export class Game {
     }
     // shake: crashes, blasts, and a light rumble at high speed
     const spd = v ? Math.hypot(v.vx, v.vz) : 0;
-    const sh = (this.effects?.shake ?? 0) * 0.14 + Math.max(0, spd - 30) * 0.0006;
+    const sh = (this.effects?.shake ?? 0) * 0.14;
     if (sh > 0) {
       this.camera.position.x += (Math.random() - 0.5) * sh; this.camera.position.y += (Math.random() - 0.5) * sh;
       this.camera.rotateZ((Math.random() - 0.5) * sh * 0.15);
     }
+    // road vibration through the car: a smooth fine buzz that grows with speed (much more on grass / rough paths),
+    // never a random jitter; strongest in the close (bonnet) view
+    if (v && !v.airborne && v.type !== 'heli' && spd > 6) {
+      const rough = v.surface === 'grass' ? 2.6 : v.surface === 'path' ? 1.6 : 1;
+      const vib = rough * 0.004 * Math.pow(Math.min(1.5, spd / 45), 1.6) * (this.camMode === 2 ? 1.6 : 1), T = this.t * Math.PI * 2;
+      this.camera.position.y += vib * (Math.sin(T * 11) + 0.6 * Math.sin(T * 17.3 + 1));
+      this.camera.position.x += vib * 0.5 * Math.sin(T * 7.1 + 2);
+      this.camera.rotateZ(vib * 0.1 * Math.sin(T * 5.3));
+    }
     const d = this.arsenal?.def;
-    const fov = zoom && d ? (this.arsenal.current === 'sniper' ? this.arsenal.scopeFov : d.zoomFov) : v ? 60 + Math.min(9, Math.max(0, spd - 12) * 0.18) : lerp(57 + 5 * R, 52, A);
+    const fov = zoom && d ? (this.arsenal.current === 'sniper' ? this.arsenal.scopeFov : d.zoomFov) : v ? 60 + 10 * clamp((spd - 8) / 55, 0, 1) ** 1.2 : lerp(57 + 5 * R, 52, A);
     if (Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov += (fov - this.camera.fov) * damp(zoom ? 12 : 4); this.camera.updateProjectionMatrix(); }
     // shadow box follows the player, snapped to shadow-map texels so shadows don't shimmer
     const texel = (2 * SHADOW_R) / this.sun.shadow.mapSize.x;
@@ -2482,12 +2506,12 @@ export class Game {
 
   private updateAudio() {
     const v = this.player.vehicle;
-    const eng = v ? (v.type === 'heli' ? v.rpm : Math.abs(v.speed) / v.spec.maxSpeed) : -1;
+    const eng = v ? (v.type === 'heli' ? v.rpm : v.engRpm) : -1;
     const cop = this.police.stars > 0 ? this.police.chasers.reduce((m, c) => Math.min(m, Math.hypot(c.x - this.player.x, c.z - this.player.z)), Infinity) : Infinity;
     const siren = cop < 300 ? 1 - cop / 300 : 0;
     let horn = !!v && this.input.horn;
     if (!horn) for (const o of this.traffic.vehicles) if (o.hornUntil > this.t && Math.hypot(o.x - this.player.x, o.z - this.player.z) < 40) { horn = true; break; }
-    this.sound.update(this.t, eng, v ? v.type : '', siren, horn);
+    this.sound.update(this.t, eng, v ? v.type : '', siren, horn, v && v.type !== 'heli' ? { load: v.throttleNow, speed: v.speed, slip: v.slip, shifts: v.shifts } : undefined);
   }
 
   private hintText = '';

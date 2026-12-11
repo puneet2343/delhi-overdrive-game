@@ -1,8 +1,9 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Builder, clamp, pick, angleDiff } from './util';
 import type { World, GRef } from './world';
-import { vehicleModel, vehicleLod, vehicleMid, seatedHuman, SeatKind, Dress, dressHuman, makeHat, headBone } from './models';
+import { vehicleModel, vehicleLod, vehicleMid, seatedHuman, SeatKind, Dress, dressHuman, makeHat, headBone, addBackPrint } from './models';
 
 export type VType = 'auto' | 'erick' | 'car' | 'bike' | 'bus' | 'truck' | 'police' | 'sport' | 'heli';
 
@@ -37,6 +38,15 @@ export const SPECS: Record<VType, Spec> = {
    acceleration, top speed (m/s), driven wheels, wheelbase and size, grip, centre of gravity, and how its suspension
    rides (a Rolls-Royce floats, a Lamborghini is stiff). */
 const MODEL_SPECS: Record<string, Partial<Spec>> = {
+  // 1.5 l, 105 hp, ~1.1 t: 0-100 in about 11 s, 180 km/h; soft, comfortable ride
+  ciaz: { name: 'Maruti Suzuki Ciaz', maxSpeed: 50, accel: 3.5, brake: 8.4, steer: 0.58, wheelbase: 2.65, radius: 0.95, halfLen: 2.25, mass: 1.12, camDist: 7.6, camHeight: 2.9, mu: 0.9, front: 0.61, cgh: 0.24, drv: 'f', esc: 5, hp: 300, susp: { f: 1.15, z: 0.32, pitch: 0.0050, roll: 0.0100, travel: 0.12 } },
+  // 135 cc single: about 0-60 in 5 s, 110 km/h flat out
+  pulsar: { name: 'Motorbike', maxSpeed: 31, accel: 4.4, brake: 8.5 },
+  wagonr: { name: 'Maruti Suzuki WagonR', maxSpeed: 43, accel: 2.9, brake: 8.6, steer: 0.6, wheelbase: 2.4, radius: 0.9, halfLen: 1.8, mass: 0.85, camDist: 7.0, camHeight: 2.9, mu: 0.86, front: 0.62, cgh: 0.3, drv: 'f', esc: 5, hp: 250, susp: { f: 1.2, z: 0.3, pitch: 0.0058, roll: 0.0125, travel: 0.13 } },
+  polo: { name: 'Volkswagen Polo', maxSpeed: 52, accel: 3.4, brake: 8.8, steer: 0.59, wheelbase: 2.47, radius: 0.93, halfLen: 2.0, mass: 1.1, camDist: 7.2, camHeight: 2.8, mu: 0.94, front: 0.61, cgh: 0.24, drv: 'f', esc: 5, hp: 300, susp: { f: 1.35, z: 0.36, pitch: 0.0042, roll: 0.0085, travel: 0.11 } },
+  superb: { name: 'Skoda Superb', maxSpeed: 66, accel: 4.3, brake: 9.4, steer: 0.56, wheelbase: 2.84, radius: 0.98, halfLen: 2.43, mass: 1.5, camDist: 8.0, camHeight: 2.9, mu: 0.97, front: 0.6, cgh: 0.22, drv: 'f', esc: 5, hp: 420, susp: { f: 1.2, z: 0.34, pitch: 0.0040, roll: 0.0080, travel: 0.1 } },
+  fortuner: { name: 'Toyota Fortuner', maxSpeed: 50, accel: 3.2, brake: 8.2, steer: 0.57, wheelbase: 2.75, radius: 1.02, halfLen: 2.4, mass: 2.1, camDist: 8.2, camHeight: 3.3, mu: 0.88, front: 0.56, cgh: 0.36, drv: 'a', esc: 5, hp: 560, susp: { f: 1.0, z: 0.28, pitch: 0.0058, roll: 0.0130, travel: 0.14 } },
+  endeavour: { name: 'Ford Endeavour', maxSpeed: 50, accel: 3.3, brake: 8.3, steer: 0.57, wheelbase: 2.85, radius: 1.02, halfLen: 2.45, mass: 2.4, camDist: 8.2, camHeight: 3.3, mu: 0.88, front: 0.55, cgh: 0.36, drv: 'a', esc: 5, hp: 580, susp: { f: 1.0, z: 0.28, pitch: 0.0056, roll: 0.0125, travel: 0.14 } },
   rangerover: { name: 'Range Rover', maxSpeed: 62, accel: 5.9, brake: 8.8, steer: 0.56, wheelbase: 2.88, radius: 1.0, halfLen: 2.42, mass: 2.5, camDist: 8.2, camHeight: 3.2, mu: 0.92, front: 0.52, cgh: 0.3, drv: 'a', esc: 5, hp: 560, susp: { f: 1.05, z: 0.3, pitch: 0.0052, roll: 0.0110, travel: 0.12 } },
   rolls: { name: 'Rolls-Royce Ghost', maxSpeed: 69, accel: 6.4, brake: 9.2, steer: 0.54, wheelbase: 3.3, radius: 1.0, halfLen: 2.68, mass: 2.45, camDist: 8.6, camHeight: 3.0, mu: 0.95, front: 0.5, cgh: 0.23, drv: 'r', esc: 6, hp: 600, susp: { f: 0.9, z: 0.27, pitch: 0.0043, roll: 0.0081, travel: 0.11 } },
   gclass: { name: 'Mercedes G-Class', maxSpeed: 61, accel: 7.0, brake: 8.6, steer: 0.57, wheelbase: 2.89, radius: 1.0, halfLen: 2.38, mass: 2.55, camDist: 8.2, camHeight: 3.3, mu: 0.9, front: 0.53, cgh: 0.35, drv: 'a', esc: 5, hp: 640, susp: { f: 1.25, z: 0.3, pitch: 0.0049, roll: 0.0127, travel: 0.13 } },
@@ -245,44 +255,76 @@ function bloodMat(): THREE.MeshStandardMaterial {
 }
 const holeMat = new THREE.MeshStandardMaterial({ color: 0x0b0b0b, roughness: 0.9, metalness: 0.2, polygonOffset: true, polygonOffsetFactor: -4 });
 /* ---- liveries ---- */
-const liveryBoxGeo = new THREE.BoxGeometry(0.44, 0.42, 0.44);
+const liveryBoxGeo = (() => {
+  // insulated delivery bag (about 46 x 44 x 38 cm): soft rounded edges, a lid seam and a handle strap on top
+  const g = new RoundedBoxGeometry(0.4, 0.44, 0.46, 3, 0.04);
+  return g;
+})();
+const bagTrimGeo = (() => {
+  const lid = new THREE.BoxGeometry(0.405, 0.012, 0.465); lid.translate(0, 0.16, 0);
+  const strap = new THREE.BoxGeometry(0.05, 0.03, 0.24); strap.translate(0, 0.235, 0);
+  return mergeGeometries([lid.toNonIndexed(), strap.toNonIndexed()])!;
+})();
+const bagTrimMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.7 });
 const stickerGeo = new THREE.PlaneGeometry(0.62, 0.22);
 const liveryMats = new Map<string, THREE.Material | THREE.Material[]>();
+/* Brand marks, redrawn (not official artwork): brand colour, wordmark in the brand's style. */
+const BRANDS: Record<string, { bg: string; fg: string }> = {
+  zomato: { bg: '#e23744', fg: '#ffffff' },
+  swiggy: { bg: '#fc8019', fg: '#ffffff' },
+  rapido: { bg: '#f9c933', fg: '#111111' },
+  ola: { bg: '#ffffff', fg: '#111111' },
+  uber: { bg: '#000000', fg: '#ffffff' },
+};
+function fitFont(g: CanvasRenderingContext2D, text: string, style: string, size: number, room: number) {
+  let fs = size;
+  g.font = `${style} ${fs}px "Segoe UI", Arial, Helvetica, sans-serif`;
+  while (g.measureText(text).width > room && fs > 8) { fs -= 2; g.font = `${style} ${fs}px "Segoe UI", Arial, Helvetica, sans-serif`; }
+  return fs;
+}
 function brandCanvas(l: string, w: number, h: number): HTMLCanvasElement {
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
   const g = cv.getContext('2d')!;
-  const B: Record<string, { bg: string; fg: string; text: string; font: string }> = {
-    zomato: { bg: '#cb202d', fg: '#ffffff', text: 'zomato', font: 'italic 900' },
-    swiggy: { bg: '#fc8019', fg: '#ffffff', text: 'Swiggy', font: '800' },
-    rapido: { bg: '#f5c518', fg: '#111111', text: 'Rapido', font: '900' },
-    ola: { bg: '#ffffff', fg: '#111111', text: 'OLA', font: '900' },
-    uber: { bg: '#000000', fg: '#ffffff', text: 'Uber', font: '600' },
-  };
-  const b = B[l];
+  const b = BRANDS[l];
   g.fillStyle = b.bg; g.fillRect(0, 0, w, h);
-  if (l === 'ola') { g.fillStyle = '#c4d600'; g.beginPath(); g.arc(h * 0.5, h * 0.5, h * 0.34, 0, Math.PI * 2); g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.arc(h * 0.5, h * 0.5, h * 0.16, 0, Math.PI * 2); g.fill(); }
-  g.fillStyle = b.fg; g.textAlign = 'center'; g.textBaseline = 'middle';
-  let fs = h * 0.5;
-  g.font = `${b.font} ${fs}px Arial, Helvetica, sans-serif`;
-  const room = l === 'ola' ? w - h * 1.1 : w * 0.88;
-  while (g.measureText(b.text).width > room && fs > 8) { fs -= 2; g.font = `${b.font} ${fs}px Arial, Helvetica, sans-serif`; }
-  g.fillText(b.text, l === 'ola' ? h * 1.0 + room / 2 : w / 2, h * 0.53);
+  g.fillStyle = b.fg; g.textBaseline = 'middle'; g.textAlign = 'center';
+  const cy = h * 0.52, m = Math.min(w, h);
+  if (l === 'zomato') {
+    fitFont(g, 'zomato', 'italic 900', m * 0.36, w * 0.86);
+    g.fillText('zomato', w / 2, cy);
+  } else if (l === 'swiggy') {
+    // location-pin mark above / beside the wordmark
+    const tall = h > w * 0.6, pr = m * (tall ? 0.17 : 0.3), px = tall ? w / 2 : h * 0.55, py = tall ? h * 0.33 : h * 0.45;
+    g.beginPath(); g.arc(px, py, pr, Math.PI * 0.85, Math.PI * 2.15); g.lineTo(px, py + pr * 1.75); g.closePath(); g.fill();
+    g.fillStyle = b.bg; g.beginPath(); g.arc(px, py - pr * 0.05, pr * 0.42, 0, Math.PI * 2); g.fill();
+    g.fillRect(px - pr * 0.08, py - pr * 0.05, pr * 0.95, pr * 0.3);
+    g.fillStyle = b.fg;
+    if (tall) { fitFont(g, 'Swiggy', '800', m * 0.2, w * 0.8); g.fillText('Swiggy', w / 2, h * 0.75); }
+    else { const room = w - h * 1.15; fitFont(g, 'Swiggy', '800', h * 0.5, room); g.fillText('Swiggy', h * 1.05 + room / 2, cy); }
+  } else if (l === 'rapido') {
+    fitFont(g, 'rapido', '900', m * 0.4, w * 0.84);
+    g.fillText('rapido', w / 2, cy);
+    g.fillRect(w * 0.18, h * 0.82, w * 0.64, Math.max(2, h * 0.035));
+  } else if (l === 'ola') {
+    // the 'o' as a thick ring, then 'la'
+    const r = h * 0.27, x0 = w * 0.3;
+    g.lineWidth = r * 0.5; g.strokeStyle = b.fg; g.beginPath(); g.arc(x0, cy, r * 0.75, 0, Math.PI * 2); g.stroke();
+    g.textAlign = 'left'; fitFont(g, 'la', '700', h * 0.7, w * 0.4); g.fillText('la', x0 + r * 1.3, cy + h * 0.02);
+  } else {
+    fitFont(g, 'Uber', '500', m * 0.48, w * 0.8);
+    g.fillText('Uber', w / 2, cy);
+  }
   return cv;
 }
-function liveryTex(l: string, w: number, h: number) { const t = new THREE.CanvasTexture(brandCanvas(l, w, h)); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; }
-function liveryBoxMat(l: string): THREE.Material[] {
-  const k = 'box' + l; let m = liveryMats.get(k) as THREE.Material[] | undefined;
-  if (!m) {
-    const side = new THREE.MeshStandardMaterial({ map: liveryTex(l, 256, 256), roughness: 0.6 });
-    const plain = new THREE.MeshStandardMaterial({ color: l === 'zomato' ? 0xcb202d : l === 'swiggy' ? 0xfc8019 : 0xf5c518, roughness: 0.6 });
-    m = [side, side, plain, plain, side, side];
-    liveryMats.set(k, m);
-  }
+function liveryTex(l: string, w: number, h: number) { const t = new THREE.CanvasTexture(brandCanvas(l, w, h)); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; }
+function liveryBoxMat(l: string): THREE.Material {
+  const k = 'box' + l; let m = liveryMats.get(k) as THREE.Material | undefined;
+  if (!m) { m = new THREE.MeshStandardMaterial({ map: liveryTex(l, 512, 512), roughness: 0.55, metalness: 0.05 }); liveryMats.set(k, m); }
   return m;
 }
 function stickerMat(l: string): THREE.Material {
   const k = 'st' + l; let m = liveryMats.get(k) as THREE.Material | undefined;
-  if (!m) { m = new THREE.MeshStandardMaterial({ map: liveryTex(l, 256, 90), roughness: 0.4, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }); liveryMats.set(k, m); }
+  if (!m) { m = new THREE.MeshStandardMaterial({ map: liveryTex(l, 512, 182), roughness: 0.35, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }); liveryMats.set(k, m); }
   return m;
 }
 /** distant driver: head + shoulders, one small mesh (shirt colour from the uniform) */
@@ -589,6 +631,37 @@ export class Vehicle {
   drv: 'f' | 'r' | 'a' = 'f';
   /** wheels spinning / locked / sliding right now (for smoke, sound) */
   wheelspin = false;
+  /* ---- gearbox (automatic): gear, engine speed 0..1 (idle .. redline), a short cut in drive while it shifts ---- */
+  gear = 1; engRpm = 0.13; shiftT = 0; shifts = 0; throttleNow = 0;
+  private driveK = 1;
+  get gearCount() { return this.type === 'bike' ? 5 : this.type === 'sport' ? 7 : this.type === 'bus' || this.type === 'truck' ? 5 : 6; }
+  /** top speed in each gear (m/s): close ratios low down, tall at the top */
+  gearTop(i: number, vTop = this.spec.maxSpeed) { return vTop * Math.pow(i / this.gearCount, 0.8); }
+  private gearbox(dt: number, throttle: number, vF: number, vTop: number) {
+    const N = this.gearCount, idle = 0.13;
+    const shiftTime = this.type === 'sport' ? 0.11 : this.type === 'bike' ? 0.16 : this.type === 'bus' || this.type === 'truck' ? 0.55 : 0.26;
+    this.throttleNow += (throttle - this.throttleNow) * Math.min(1, dt * 10);
+    this.shiftT = Math.max(0, this.shiftT - dt);
+    let target: number;
+    if (vF < -0.4) {   // reverse: one gear, about 30 km/h at the limiter
+      this.gear = -1;
+      target = idle + (1 - idle) * Math.min(1, -vF / Math.min(this.spec.maxSpeed * 0.28, 9));
+    } else {
+      if (this.gear < 1) this.gear = 1;
+      const kick = throttle > 0.7;
+      // up at the top of the band under full throttle, early when cruising; down when the revs fall away
+      if (this.gear < N && this.shiftT <= 0 && throttle > 0.05 && vF > this.gearTop(this.gear, vTop) * (kick ? 0.94 : 0.68)) { this.gear++; this.shiftT = shiftTime; this.shifts++; }
+      else if (this.gear > 1 && this.shiftT <= 0 && vF < this.gearTop(this.gear - 1, vTop) * (kick ? 0.8 : 0.46)) { this.gear--; this.shiftT = shiftTime * 0.5; this.shifts++; }
+      target = idle + (1 - idle) * Math.max(0, vF) / this.gearTop(this.gear, vTop);
+      // pulling away: the clutch / torque converter lets the engine rev above the road speed
+      if (this.gear === 1) target = Math.max(target, idle + 0.42 * this.throttleNow * (1 - Math.min(1, vF / 6)));
+      if (throttle <= 0.05) target = Math.max(idle, target * 0.97);
+    }
+    if (this.shiftT > 0 && this.gear > 0) target *= 0.96;
+    this.engRpm += (Math.min(1.04, target) - this.engRpm) * Math.min(1, dt * (this.shiftT > 0 ? 18 : 9));
+    // drive while shifting is cut to a fifth; otherwise the engine pulls hardest in the middle of its range
+    this.driveK = this.shiftT > 0 && this.gear > 0 ? 0.22 : 0.8 + 0.3 * Math.sin(Math.PI * clamp(this.engRpm, 0.15, 1));
+  }
   /**
    * Held drift (player's car, after a handbrake flick or a power slide): the car slides with its nose at an angle
    * to where it is going. Steering into the slide widens the angle, opposite lock narrows it and drives out,
@@ -687,7 +760,7 @@ export class Vehicle {
     }
     if (this.flipped) { throttle = 0; brake = 1; steer = 0; handbrake = true; }
     if (this.type === 'bike' && handbrake) { brake = Math.max(brake, 0.7); throttle = 0; handbrake = false; hold = true; }   // a bike's handbrake is just the back brake
-    if (this.driftStep(dt, throttle, brake, steer, handbrake)) return this.collideWorld(world, dt);
+    if (this.driftStep(dt, throttle, brake, steer, handbrake)) { this.gearbox(dt, throttle, this.speed, s.maxSpeed); return this.collideWorld(world, dt); }
     const g = 9.8, nFlat = this.flatCount;
     const L = s.wheelbase, b = L * s.front, a = L - b;          // CG to front axle (a), to rear axle (b)
     // what the tyres are on: grass and dirt give much less grip and drag at the wheels; kerbs jolt the body
@@ -741,7 +814,7 @@ export class Vehicle {
       let Fd = 0, Fb = 0;
       if (throttle > 0) {
         if (vF < -0.5) Fb += throttle * s.brake;
-        else Fd = throttle * s.accel * (1 - 0.15 * nFlat) * (1 - 0.5 * this.engineDmg) * Math.max(0, 1 - (vF / vTop) ** 2) * (1 + 0.3 * Math.max(0, 1 - vF / 10));
+        else Fd = throttle * s.accel * this.driveK * (1 - 0.15 * nFlat) * (1 - 0.5 * this.engineDmg) * Math.max(0, 1 - (vF / vTop) ** 2) * (1 + 0.3 * Math.max(0, 1 - vF / 10));
       }
       if (brake > 0) {
         if (vF > 0.5) Fb += brake * s.brake;
@@ -844,6 +917,7 @@ export class Vehicle {
     }
     if (world.inWater(this.x, this.z) && this.y < 0.5) { this.vx *= 1 - 2.5 * dt; this.vz *= 1 - 2.5 * dt; }
     this.speed = vF;
+    this.gearbox(dt, throttle, vF, vTop);
     this.braking = (brake > 0 && vF > 0.4) || (throttle > 0 && vF < -0.4) || (hold && brake > 0 && !!this.driver);
     this.reversing = vF < -0.3 && brake > 0 && !hold;
     this.wheelspin = spin && sp > 1;
@@ -951,6 +1025,13 @@ export class Vehicle {
     const ny = world.heightAt(this.x, this.z, this.y);
     let impact = 0;
     if (!this.airborne) {
+      // A kerb edge (a step much steeper than any ramp: > 12 % over this step's travel) is climbed by the tyres and
+      // taken by the springs. It must not turn into vertical speed, or the car is thrown off on the next step.
+      const dy = ny - this.y, run = Math.hypot(this.vx, this.vz) * dt;
+      if (Math.abs(dy) > 0.04 && Math.abs(dy) < 0.3 && Math.abs(dy) > run * 0.12) {
+        this.y = ny; this.vy = 0;
+        this.kerbKick = Math.min(1, Math.hypot(this.vx, this.vz) / 12) * Math.sign(dy);
+      }
       const want = (ny - this.y) / dt;   // vertical speed needed to stay on the road
       if ((this.vy > 1.2 && want < this.vy - 9.8 * dt * 2.5) || ny < this.y - 0.45) this.airborne = true;   // crest at speed / off a ledge
       else {
@@ -1111,6 +1192,8 @@ export class Vehicle {
   }
   /** Camera position, set by the game each frame (drivers are only drawn near the camera). */
   static cam = { x: 0, z: 0 };
+  /** set by the game: is this world point (an opening door's edge) inside a wall, another vehicle or a person? */
+  static doorBlocked: ((x: number, y: number, z: number, self: Vehicle) => boolean) | null = null;
   /** which person the player is right now (character switching) */
   static playerModel: string | undefined;
   /* ---------- who drives it and what it carries ---------- */
@@ -1132,16 +1215,43 @@ export class Vehicle {
       }
       if (l !== 'rapido') {
         const box = new THREE.Mesh(liveryBoxGeo, liveryBoxMat(l));
-        box.position.set(-Math.min(this.halfL, 1.1) * 0.62, 1.12, 0); box.castShadow = true; box.userData.shared = true;
+        // strapped down on the pillion seat / carrier (resting on it, not floating)
+        if (this.model === 'pulsar') box.position.set(-0.66, 1.25, 0);
+        else box.position.set(-Math.min(this.halfL, 1.1) * 0.62, 1.12, 0);
+        box.castShadow = true; box.userData.shared = true;
+        const trim = new THREE.Mesh(bagTrimGeo, bagTrimMat); trim.userData.shared = true; box.add(trim);
         (this.realModel ? body : this.group).add(box);
       }
     } else if (this.realModel) {
-      // cab stickers on both rear doors and the rear glass
+      // cab stickers stuck on the rear doors themselves (found by casting a ray at the door skin), so they open with
+      // the door and sit flat on the paint
+      this.group.updateMatrixWorld(true);
+      const ray = new THREE.Raycaster(), o = new THREE.Vector3(), dir = new THREE.Vector3(), q = new THREE.Quaternion();
       for (const side of [-1, 1]) {
+        const door = this.doors.find((d) => d.key === (side > 0 ? 'RR' : 'RL')) ?? this.doors.find((d) => d.side === side && d.key[0] === 'R');
+        const target = door ? door.p : body;
+        const xs = door ? (() => { const bb = new THREE.Box3().setFromObject(door.p); const c = bb.getCenter(new THREE.Vector3()); return this.group.worldToLocal(c).x; })() : -this.halfL * 0.18;
+        o.set(xs, 0.74, side * 3); this.group.localToWorld(o);
+        dir.set(0, 0, -side).transformDirection(this.group.matrixWorld);
+        ray.set(o, dir); ray.far = 4;
+        const hit = ray.intersectObject(target, true).find((h) => !((h.object as THREE.Mesh).material as THREE.Material).transparent);
         const st = new THREE.Mesh(stickerGeo, stickerMat(l));
-        st.position.set(-this.halfL * 0.18, 0.72, side * (this.halfW + 0.012)); st.rotation.y = side > 0 ? 0 : Math.PI;
         st.userData.shared = true; st.userData.decal = true;
-        body.add(st);
+        if (hit && hit.face) {
+          const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+          if (n.dot(dir) > 0) n.negate();
+          st.position.copy(hit.point).addScaledVector(n, 0.004);
+          st.quaternion.copy(q.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n));
+          // keep the text level (rotate about the normal so the sticker's x runs along the car)
+          const along = new THREE.Vector3(side, 0, 0).transformDirection(this.group.matrixWorld).projectOnPlane(n).normalize();
+          const curX = new THREE.Vector3(1, 0, 0).applyQuaternion(st.quaternion);
+          const ang = Math.atan2(new THREE.Vector3().crossVectors(curX, along).dot(n), curX.dot(along));
+          st.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(n, ang));
+          target.attach(st);
+        } else {
+          st.position.set(xs, 0.72, side * (this.halfW + 0.012)); st.rotation.y = side > 0 ? 0 : Math.PI;
+          body.add(st);
+        }
       }
     }
   }
@@ -1228,7 +1338,7 @@ export class Vehicle {
       case 'bus': return { kind: 'car', x: L / 2 - 1.0, y: 1.35, z: 0.72 };
       case 'truck': return { kind: 'car', x: L / 2 - 1.2, y: 1.4, z: 0.45 };
       case 'auto': case 'erick': return { kind: 'auto', x: 0.2, y: 0.74, z: 0 };
-      case 'bike': return { kind: 'bike', x: -0.18, y: 0.8, z: 0 };
+      case 'bike': return this.model === 'pulsar' ? { kind: 'bike', x: -0.3, y: 1.0, z: 0 } : { kind: 'bike', x: -0.18, y: 0.8, z: 0 };
       case 'sport': return { kind: 'car', x: -0.1, y: 0.36, z: 0.36 };   // low seat
       default: {   // right-hand drive, front seat; higher up in an SUV
         const H = (this.group.children[0]?.userData.height as number | undefined) ?? 1.45;
@@ -1257,11 +1367,19 @@ export class Vehicle {
     if (!this.seat || this.seatPlayer !== isP || (isP && this.seatName !== Vehicle.playerModel)) {
       if (this.seat) this.group.remove(this.seat);
       const sp = this.seatSpot();
-      this.seat = seatedHuman(sp.kind, sp.y, isP, isP ? Vehicle.playerModel : undefined);
+      // on the motorbike: hands on the grips, feet on the pegs (measured on the model, tools/bike-measure.mjs);
+      // delivery partners and bike-taxi riders are men, like nearly all of them in Delhi
+      const reach = this.type === 'bike' && this.model === 'pulsar' ? {
+        hands: [new THREE.Vector3(0.62, 1.0, -0.33), new THREE.Vector3(0.62, 1.0, 0.33)] as [THREE.Vector3, THREE.Vector3],
+        feet: [new THREE.Vector3(0.2, 0.4, -0.24), new THREE.Vector3(0.2, 0.4, 0.24)] as [THREE.Vector3, THREE.Vector3],
+      } : undefined;
+      const crewMan = !isP && this.type === 'bike' && this.crewDress ? (Math.random() < 0.5 ? 'rp_eric' : 'rp_nathan') : undefined;
+      this.seat = seatedHuman(sp.kind, sp.y, isP, isP ? Vehicle.playerModel : crewMan, reach);
       this.seatPlayer = isP; this.seatName = isP ? Vehicle.playerModel : undefined;
       if (!this.seat) return;
       if (!isP && this.crewDress) {   // uniformed driver / rider, cap or helmet on
         dressHuman(this.seat, this.crewDress);
+        if (this.type === 'bike') addBackPrint(this.seat, this.crewDress);
         const hd = headBone(this.seat);
         if (hd) {
           this.seat.updateMatrixWorld(true);
@@ -1396,7 +1514,11 @@ export class Vehicle {
           tq -= hinge * this.accLong * 0.9 * Math.cos(d.ang);                     // brake: it swings open, accelerate: it slams
           tq -= hinge * 0.0045 * vF * Math.abs(vF) * Math.sin(d.ang + 0.08);      // the wind pushes it shut (a coach door: open)
         }
+        const prev = d.ang;
         d.vel += tq * h; d.ang += d.vel * h;
+        // swinging out into something (a wall, the car parked alongside, a person): the door stops against it with
+        // a small knock back, it never passes through
+        if (d.ang > prev && d.kind !== 'scissor' && Vehicle.doorBlocked && this.doorHits(d)) { d.ang = prev; d.vel = -Math.abs(d.vel) * 0.25; if (!d.loose) d.open = d.open && prev > 0.12; }
         if (d.ang > maxA) { d.ang = maxA; d.vel = -Math.abs(d.vel) * 0.3; }
         if (d.ang <= 0) {
           if (d.loose) { d.ang = 0; d.vel = Math.abs(d.vel) * 0.35; }
@@ -1407,6 +1529,18 @@ export class Vehicle {
       if (d.ang > 0.5 && Math.abs(vF) > 24 && Math.random() < dt * 2) { this.detachDoor(d); continue; }
       this.poseDoor(d);
     }
+  }
+  private doorTip = new THREE.Vector3();
+  /** the door's trailing edge (and its middle) at handle height and lower down, posed at d.ang: touching anything? */
+  private doorHits(d: Door): boolean {
+    this.poseDoor(d);
+    d.p.updateWorldMatrix(true, false);
+    const len = (d.p.userData.len as number | undefined) ?? 1.0, dir = d.kind === 'coach' ? d.fd : -d.fd;
+    for (const f of [0.97, 0.6]) for (const y of [0.85, 0.45]) {
+      d.p.localToWorld(this.doorTip.set(dir * len * f, y, 0));
+      if (Vehicle.doorBlocked!(this.doorTip.x, this.doorTip.y, this.doorTip.z, this)) return true;
+    }
+    return false;
   }
   private poseDoor(d: Door) {
     if (d.kind === 'scissor') { d.p.rotation.set(0, d.side * d.fd * d.ang * 0.12, -d.fd * d.ang); return; }

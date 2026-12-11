@@ -14,7 +14,9 @@ export interface BuildingData { p: P2[]; h: number; n: string }
 export interface MapData { credit: string; origin: [number, number]; roads: RoadData[]; buildings: BuildingData[]; water: P2[][]; parks: P2[][]; metro?: MetroData[]; compact?: boolean }
 
 export type Solid =
-  | { kind: 'poly'; pts: P2[]; minx: number; minz: number; maxx: number; maxz: number; top?: number }
+  /** ramp: the earth-filled lower part of a flyover ramp; its top is the lowest deck height over it, so it walls off
+      things beside it at ground level but not those driving up on the deck */
+  | { kind: 'poly'; pts: P2[]; minx: number; minz: number; maxx: number; maxz: number; top?: number; ramp?: true }
   | { kind: 'circle'; x: number; z: number; r: number; top?: number };
 /** How tall a solid is (for things in the air): its own height, or a guess (walls ~22 m, trees / posts ~9 m). */
 const topOf = (s: Solid) => s.top ?? (s.kind === 'poly' ? 22 : 9);
@@ -25,7 +27,9 @@ export interface GNode { id: number; x: number; z: number; out: GRef[] }
 export interface GEdge { id: number; a: number; b: number; pts: P2[]; cum: number[]; len: number; w: number; oneway: boolean; name: string; bridge: boolean; major: boolean }
 export interface GRef { edge: GEdge; forward: boolean }
 
-interface Bridge { pts: P2[]; cum: number[]; len: number; hw: number; H: number; hA: number; hB: number; rA: number; rB: number; minx: number; maxx: number; minz: number; maxz: number }
+interface Bridge { pts: P2[]; cum: number[]; len: number; hw: number; H: number; hA: number; hB: number; rA: number; rB: number; minx: number; maxx: number; minz: number; maxz: number; road: RoadData }
+/** One piece of raised footpath / median (a quad between two cross-sections): drawn and stood on from the same shape. */
+interface PathQuad { pts: P2[]; minx: number; minz: number; maxx: number; maxz: number }
 const LAYER_H = 7;
 
 const MAJOR = new Set(['motorway', 'trunk', 'primary', 'secondary', 'motorway_link', 'trunk_link', 'primary_link', 'secondary_link']);
@@ -46,6 +50,20 @@ function triFacing(out: number[], a: number[], b: number[], c: number[], nx: num
 
 /** Height of the road surface above the ground plane: vehicles and people stand on it, not in it. */
 export const ROAD_Y = 0.08;
+/** Kerb height: footpaths and medians are raised slabs this much above the carriageway (Delhi kerbs ~15 cm). */
+export const KERB_H = 0.15;
+export const PATH_Y = ROAD_Y + KERB_H;
+/** Bare ground / lawn surface (the ground plane is at 0, park lawns are drawn at 0.02). */
+const GRASS_Y = 0.01;
+/** Inside the Parliament fence: bare ground at 0, its paths at 0.05 and lawns at 0.06 - stand between them. */
+const ESTATE_Y = 0.04;
+/** Parliament hall floors are drawn at this height. */
+const FLOOR_Y = 0.13;
+/** Flyover decks lower than this (above the road) stand on an earth fill between retaining walls; higher ones on a
+    box girder carried by piers, so traffic can pass beneath (clearance = deck - girder depth). */
+const FILL_MAX = 6;
+const GIRDER_D = 1.85;   // deck slab + box girder depth under the road surface
+const SLAB_D = 0.35;     // deck slab thickness (the cantilevered edges)
 
 /** Flat ribbon along a polyline at height y (or per-point heights ys). */
 function ribbon(out: number[], pts: P2[], hw: number, y: number, ys?: number[]) {
@@ -152,6 +170,13 @@ export class World {
   nodes: GNode[] = [];
   edges: GEdge[] = [];
   bridges: Bridge[] = [];
+  /** raised footpaths and medians (the same quads are drawn and stood on) */
+  pathGrid = new Grid<PathQuad>(40);
+  private _quads: PathQuad[] = [];
+  private _hsegs: RoadSeg[] = [];
+  private bridgeOf = new Map<RoadData, Bridge>();
+  /** inside the Parliament fence (its own lawns / paths are drawn at about road height) */
+  private estateFence: { pts: P2[]; minx: number; maxx: number; minz: number; maxz: number } | null = null;
   bounds = { minx: 0, maxx: 0, minz: 0, maxz: 0 };
   minimap!: HTMLCanvasElement;
   readonly mmScale = 3; // metres per minimap pixel
@@ -207,6 +232,7 @@ export class World {
       est.solids.forEach((s) => this.addSolid(s));
       this.zones.push(...est.zones);
       this.ceilings = est.ceilings;
+      if (est.fenceLine.length > 2) this.estateFence = { pts: est.fenceLine, ...bbox(est.fenceLine) };
       const z = est.zones[0];
       if (z) this.addCulled(est.interior, z.x, z.z, 260);
     }
@@ -269,7 +295,8 @@ export class World {
   waterPolys: { pts: P2[]; minx: number; minz: number; maxx: number; maxz: number }[] = [];
 
   private buildRoads() {
-    const walk: number[] = [], curbs: number[] = [], minor: number[] = [], major: number[] = [], paving: number[] = [], marks: number[] = [], crossings: number[] = [];
+    const minor: number[] = [], major: number[] = [], paving: number[] = [], marks: number[] = [];
+    // every road into the lookup grid first: footpaths and markings below are cut where another road crosses
     for (const r of this.map.roads) {
       const hw = r.w / 2;
       for (let i = 1; i < r.p.length; i++) {
@@ -277,34 +304,18 @@ export class World {
         const seg: RoadSeg = { ax: a[0], az: a[1], bx: b[0], bz: b[1], hw, road: r };
         this.roadGrid.insertBox(seg, Math.min(a[0], b[0]) - hw, Math.min(a[1], b[1]) - hw, Math.max(a[0], b[0]) + hw, Math.max(a[1], b[1]) + hw);
       }
-      if (r.b) { this.addBridge(r); continue; }
-      if (!r.d) { ribbon(paving, r.p, hw, 0.08); continue; }
-      const isMajor = MAJOR.has(r.k);
-      const target = isMajor ? major : minor;
-      ribbon(target, r.p, hw, 0.08);
-      disc(target, r.p[0][0], r.p[0][1], hw, 0.08);
-      disc(target, r.p[r.p.length - 1][0], r.p[r.p.length - 1][1], hw, 0.08);
-      if (r.w >= 8) {
-        ribbon(walk, r.p, hw + 2.2, 0.04);
-        ribbon(curbs, r.p, hw + 0.25, 0.06);
-      }
-      // dashed centre line on two-way roads, lane line on wide one-ways
-      if (r.w >= 8) {
-        const cum = cumulative(r.p);
-        const L = cum[cum.length - 1];
-        const s0 = { x: 0, z: 0, dx: 1, dz: 0 }, s1 = { x: 0, z: 0, dx: 1, dz: 0 };
-        for (let s = 4; s + 3 < L - 4; s += 9) {
-          sampleAt(r.p, cum, s, s0);
-          sampleAt(r.p, cum, s + 3, s1);
-          const nx = -s0.dz * 0.09, nz = s0.dx * 0.09;
-          const c = r.o ? 0xd8d8d0 : 0xf2f2ea;
-          const off = r.o ? 0 : 0;
-          const ax = s0.x + nx * off, az = s0.z + nz * off;
-          triFacing(marks, [ax + nx, 0.1, az + nz], [ax - nx, 0.1, az - nz], [s1.x + nx, 0.1, s1.z + nz], 0, 1, 0);
-          triFacing(marks, [ax - nx, 0.1, az - nz], [s1.x - nx, 0.1, s1.z - nz], [s1.x + nx, 0.1, s1.z + nz], 0, 1, 0);
-          void c;
-        }
-      }
+      if (r.b) this.addBridge(r);
+    }
+    this.finishBridges();
+    for (const r of this.map.roads) {
+      if (r.b) continue;
+      const hw = r.w / 2;
+      if (!r.d) { ribbon(paving, r.p, hw, ROAD_Y); continue; }
+      const target = MAJOR.has(r.k) ? major : minor;
+      ribbon(target, r.p, hw, ROAD_Y);
+      disc(target, r.p[0][0], r.p[0][1], hw, ROAD_Y);
+      disc(target, r.p[r.p.length - 1][0], r.p[r.p.length - 1][1], hw, ROAD_Y);
+      if (r.w >= 8) this.roadMarkings(marks, r, r.p, () => ROAD_Y);
     }
     const add = (arr: number[], color: number, offset: number, t?: TexName, scale = 0.25) => {
       const m = new Builder().tris(arr, color).mesh(roadMaterial(offset, t, scale));
@@ -313,14 +324,126 @@ export class World {
     };
     // pave texture is warm brick: tint it cool so footpaths read as grey stone, not orange
     add(paving, 0xd1efff, 3, 'pave', 0.4);
-    add(walk, 0xc6e4f4, 3, 'pave', 0.4);
-    add(curbs, 0xe2f6ff, 4, 'pave', 0.6);
     add(minor, 0xbdbdbd, 4, 'road', 0.2);
     add(major, 0xa8a8a8, 5, 'road', 0.2);
+    this.buildFootpaths();
+    this.buildBridgeMeshes(marks);
     add(marks, 0xf0efe6, 7);
-    this.finishBridges();
-    this.buildBridgeMeshes();
     this.buildMetro();
+  }
+
+  /**
+   * Lane markings painted on the asphalt (4 mm proud, never floating): solid edge lines, a dashed centre line on
+   * two-way roads, dashed lane lines on one-ways. Cut out where another road crosses (the junction box) and, on decks,
+   * following the deck height `yAt(s)`.
+   */
+  private roadMarkings(out: number[], r: RoadData, pts: P2[], yAt: (s: number) => number, deck = false) {
+    const cum = cumulative(pts), L = cum[cum.length - 1], hw = r.w / 2;
+    if (L < 6) return;
+    const s0 = { x: 0, z: 0, dx: 1, dz: 0 }, s1 = { x: 0, z: 0, dx: 1, dz: 0 };
+    const clear = (x: number, z: number) => deck || !this.carriagewayAt(x, z, r, 0.4);
+    const stripe = (off: number, a: number, b: number, half: number) => {
+      sampleAt(pts, cum, a, s0); sampleAt(pts, cum, b, s1);
+      const ax = s0.x - s0.dz * off, az = s0.z + s0.dx * off, bx = s1.x - s1.dz * off, bz = s1.z + s1.dx * off;
+      if (!clear(ax, az) || !clear(bx, bz)) return;
+      const ya = yAt(a) + 0.004, yb = yAt(b) + 0.004;
+      const nax = -s0.dz * half, naz = s0.dx * half, nbx = -s1.dz * half, nbz = s1.dx * half;
+      triFacing(out, [ax + nax, ya, az + naz], [ax - nax, ya, az - naz], [bx + nbx, yb, bz + nbz], 0, 1, 0);
+      triFacing(out, [ax - nax, ya, az - naz], [bx - nbx, yb, bz - nbz], [bx + nbx, yb, bz + nbz], 0, 1, 0);
+    };
+    // dashes: 3 m paint, 6 m gap
+    const dashed = (off: number) => { for (let s = 4; s + 3 < L - 4; s += 9) stripe(off, s, s + 3, 0.075); };
+    // solid edge lines, in 3 m pieces so they bend with the road and stop at junctions
+    const edge = deck ? hw - 0.75 : hw - 0.35;
+    for (let s = 1; s < L - 1; s += 3) { const e = Math.min(L - 1, s + 3); stripe(edge, s, e, 0.06); stripe(-edge, s, e, 0.06); }
+    if (!r.o) dashed(0);
+    else {
+      const lanes = Math.max(1, Math.round((r.w - (deck ? 1.5 : 0.7)) / 3.4));
+      for (let k = 1; k < lanes; k++) dashed(-hw + (r.w * k) / lanes);
+    }
+  }
+
+  /** On the carriageway of a drivable road other than `self` (flyover decks count only where they are low enough
+      to sit on their earth fill: under a girder deck the ground carries on). */
+  private carriagewayAt(x: number, z: number, self: RoadData | null, margin = 0): boolean {
+    for (const seg of this.roadGrid.query(x, z, 0, this._segs)) {
+      const r = seg.road;
+      if (r === self || !r.d) continue;
+      const c = closestOnSeg(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+      if (Math.hypot(x - c.x, z - c.z) >= seg.hw + margin) continue;
+      if (r.b) {
+        const b = this.bridgeOf.get(r);
+        if (b && this.deckY(b, this.bridgeS(b, x, z).s) - ROAD_Y > FILL_MAX) continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Raised footpaths: a 15 cm kerb face up from the asphalt, a paved top, and an outer face down to the ground.
+   * Each side's width adapts: where the neighbouring carriageway of a dual road is close, the two sides' paths meet
+   * and form the median; where another road crosses (a junction) the path stops with a kerb end. The same quads go
+   * into pathGrid, so heightAt() stands people and cars on exactly what is drawn.
+   */
+  private buildFootpaths() {
+    const top: number[] = [], faces: number[] = [];
+    const STEP = 2.5;
+    for (const r of this.map.roads) {
+      if (!r.d || r.b) continue;
+      const hw = r.w / 2, FW = r.w >= 8 ? 3.2 : 2.6;
+      const cum = cumulative(r.p), L = cum[cum.length - 1];
+      if (L < 1) continue;
+      const n = Math.max(1, Math.ceil(L / STEP));
+      const P: { x: number; z: number; tx: number; tz: number }[] = [];
+      const a = { x: 0, z: 0, dx: 1, dz: 0 }, b = { x: 0, z: 0, dx: 1, dz: 0 }, m = { x: 0, z: 0, dx: 1, dz: 0 };
+      for (let i = 0; i <= n; i++) {
+        const s = (L * i) / n;
+        sampleAt(r.p, cum, s, m); sampleAt(r.p, cum, Math.max(0, s - 1), a); sampleAt(r.p, cum, Math.min(L, s + 1), b);
+        let tx = b.x - a.x, tz = b.z - a.z; const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+        P.push({ x: m.x, z: m.z, tx, tz });
+      }
+      for (const sd of [1, -1]) {
+        const W: number[] = P.map((p) => {
+          const nx = -p.tz * sd, nz = p.tx * sd;
+          const at = (o: number) => this.carriagewayAt(p.x + nx * (hw + o), p.z + nz * (hw + o), r);
+          if (at(0.15)) return 0;   // junction: the crossing road's carriageway is right here
+          for (const c of [FW, 2.2, 1.4, 0.8, 0.35]) if (!at(c) && !at(c * 0.5)) return c;
+          return 0;
+        });
+        const I = (i: number) => { const p = P[i]; return [p.x - p.tz * sd * hw, p.z + p.tx * sd * hw]; };
+        const O = (i: number) => { const p = P[i], o = hw + W[i]; return [p.x - p.tz * sd * o, p.z + p.tx * sd * o]; };
+        for (let i = 0; i < n; i++) {
+          if (!W[i] || !W[i + 1]) continue;
+          const i0 = I(i), i1 = I(i + 1), o0 = O(i), o1 = O(i + 1);
+          const nx = -P[i].tz * sd, nz = P[i].tx * sd;
+          // paved top
+          triFacing(top, [i0[0], PATH_Y, i0[1]], [i1[0], PATH_Y, i1[1]], [o1[0], PATH_Y, o1[1]], 0, 1, 0);
+          triFacing(top, [i0[0], PATH_Y, i0[1]], [o1[0], PATH_Y, o1[1]], [o0[0], PATH_Y, o0[1]], 0, 1, 0);
+          // kerb face towards the road (from just under the asphalt, so no seam) and the outer edge down to the ground
+          const y0 = ROAD_Y - 0.03;
+          triFacing(faces, [i0[0], y0, i0[1]], [i1[0], y0, i1[1]], [i1[0], PATH_Y, i1[1]], -nx, 0, -nz);
+          triFacing(faces, [i0[0], y0, i0[1]], [i1[0], PATH_Y, i1[1]], [i0[0], PATH_Y, i0[1]], -nx, 0, -nz);
+          triFacing(faces, [o0[0], 0, o0[1]], [o1[0], 0, o1[1]], [o1[0], PATH_Y, o1[1]], nx, 0, nz);
+          triFacing(faces, [o0[0], 0, o0[1]], [o1[0], PATH_Y, o1[1]], [o0[0], PATH_Y, o0[1]], nx, 0, nz);
+          // kerb ends where the path stops (junction mouth / end of the street)
+          const cap = (p: number[], q: number[], fx: number, fz: number) => {
+            triFacing(faces, [p[0], y0, p[1]], [q[0], y0, q[1]], [q[0], PATH_Y, q[1]], fx, 0, fz);
+            triFacing(faces, [p[0], y0, p[1]], [q[0], PATH_Y, q[1]], [p[0], PATH_Y, p[1]], fx, 0, fz);
+          };
+          if (i === 0 || !W[i - 1]) cap(i0, o0, -P[i].tx, -P[i].tz);
+          if (i + 1 === n || !W[i + 2]) cap(i1, o1, P[i + 1].tx, P[i + 1].tz);
+          const pts: P2[] = [[i0[0], i0[1]], [i1[0], i1[1]], [o1[0], o1[1]], [o0[0], o0[1]]];
+          const q: PathQuad = { pts, ...bbox(pts) };
+          this.pathGrid.insertBox(q, q.minx, q.minz, q.maxx, q.maxz);
+        }
+      }
+    }
+    const tm = new Builder().tris(top, 0xc6e4f4).mesh(roadMaterial(3, 'pave', 0.4));
+    tm.receiveShadow = true;
+    const fm = new Builder().tris(faces, 0xd9d6cf).mesh(triMat({ tex: 'plaster2', scale: 0.5, vertexColors: true, roughness: 0.92, boost: 1.3 }));
+    fm.receiveShadow = true;
+    this.group.add(tm, fm);
   }
 
   private bridgeRoads: RoadData[] = [];
@@ -349,8 +472,27 @@ export class World {
       let rA = need(hA), rB = need(hB);
       if (rA + rB > len * 0.9) { const k = (len * 0.9) / (rA + rB); rA *= k; rB *= k; }
       const b = bbox(r.p), m = r.w / 2 + 1;
-      this.bridges.push({ pts: r.p, cum, len, hw: r.w / 2, H, hA, hB, rA, rB, minx: b.minx - m, maxx: b.maxx + m, minz: b.minz - m, maxz: b.maxz + m });
+      const br: Bridge = { pts: r.p, cum, len, hw: r.w / 2, H, hA, hB, rA, rB, minx: b.minx - m, maxx: b.maxx + m, minz: b.minz - m, maxz: b.maxz + m, road: r };
+      this.bridges.push(br);
+      this.bridgeOf.set(r, br);
     }
+  }
+
+  /** Road surface height of a flyover deck at distance s along it: meets the ground road flush at a ramp foot. */
+  deckY(b: Bridge, s: number) {
+    const p = this.bridgeProfile(b, s);
+    return p + ROAD_Y + 0.04 * clamp(p, 0, 1);
+  }
+  /** Nearest point of a flyover's centre line: distance along it (s) and sideways (d). */
+  bridgeS(b: Bridge, x: number, z: number) {
+    let d = Infinity, s = 0;
+    for (let i = 1; i < b.pts.length; i++) {
+      const a = b.pts[i - 1], c = b.pts[i];
+      const cc = closestOnSeg(x, z, a[0], a[1], c[0], c[1]);
+      const dd = Math.hypot(x - cc.x, z - cc.z);
+      if (dd < d) { d = dd; s = b.cum[i - 1] + cc.t * (b.cum[i] - b.cum[i - 1]); }
+    }
+    return { s, d };
   }
 
   bridgeProfile(b: Bridge, s: number) {
@@ -370,34 +512,103 @@ export class World {
     return false;
   }
 
-  private buildBridgeMeshes() {
-    const deck: number[] = [];
+  /**
+   * Flyovers as built structures. Every 2 m a cross-section is swept along the deck:
+   *  - low ramp ends: an earth fill between vertical retaining walls (solid: you can't drive into or under them);
+   *  - higher up: a 35 cm deck slab cantilevered over a 1.85 m box girder, carried every ~26 m by a pier (footing,
+   *    round column, hammerhead cap, bearings), with an abutment where the fill ends and the girder starts;
+   *  - both edges: New-Jersey concrete crash barriers, rising from a kerb at the ramp foot to 95 cm.
+   * The deck surface, barrier faces and solids all come from the same deckY() profile that heightAt() uses.
+   */
+  private buildBridgeMeshes(marks: number[]) {
+    const deck: number[] = [], joints: number[] = [];
+    const WALL = 0xc4bba7, BARRIER = 0xdcd7cc, SLAB = 0xb9b3a6, GIRDER = 0xaaa497, PIER = 0xb3ada1, CAP = 0xa59f92;
+    const m = { x: 0, z: 0, dx: 1, dz: 0 }, a = { x: 0, z: 0, dx: 1, dz: 0 }, c = { x: 0, z: 0, dx: 1, dz: 0 };
     for (const b of this.bridges) {
-      const pts: P2[] = [], ys: number[] = [];
-      const s = { x: 0, z: 0, dx: 1, dz: 0 };
-      for (let d = 0; d < b.len; d += 4) { sampleAt(b.pts, b.cum, d, s); pts.push([s.x, s.z]); ys.push(this.bridgeProfile(b, d) + 0.12); }
-      sampleAt(b.pts, b.cum, b.len, s); pts.push([s.x, s.z]); ys.push(this.bridgeProfile(b, b.len) + 0.12);
-      ribbon(deck, pts, b.hw, 0, ys);
-      // walls in chunks so each lands in its own tile
-      for (let i0 = 0; i0 < pts.length - 1; i0 += 10) {
-        const P = pts.slice(i0, i0 + 11), Y = ys.slice(i0, i0 + 11);
-        slab(this.tileTris(P[0][0], P[0][1], 0xb9b3a6), P, Y, b.hw, 1.3, 0.95);
+      const hw = b.hw, n = Math.max(1, Math.ceil(b.len / 2));
+      const P: { x: number; z: number; tx: number; tz: number; y: number; fill: boolean; h: number }[] = [];
+      for (let i = 0; i <= n; i++) {
+        const s = (b.len * i) / n;
+        sampleAt(b.pts, b.cum, s, m); sampleAt(b.pts, b.cum, Math.max(0, s - 1), a); sampleAt(b.pts, b.cum, Math.min(b.len, s + 1), c);
+        let tx = c.x - a.x, tz = c.z - a.z; const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+        const y = this.deckY(b, s), up = y - ROAD_Y;
+        const k = clamp((up - 0.1) / 0.5, 0, 1);
+        P.push({ x: m.x, z: m.z, tx, tz, y, fill: up < FILL_MAX && !this.groundRoadAt(m.x, m.z, 1.5), h: 0.95 * k * k * (3 - 2 * k) });
       }
-      for (let i = 1; i < pts.length; i++) {
-        const [ax, az] = pts[i - 1], [bx, bz] = pts[i];
-        const ang = Math.atan2(bz - az, bx - ax);
-        const y = (ys[i] + ys[i - 1]) / 2;
-        if (i % 7 === 0 && y > 3.5 && !this.groundRoadAt(bx, bz, 1.5)) {
-          const tb = this.tile(bx, bz).b;
-          tb.box(1.7, y - 1.2, 1.7, 0xb3ada1, bx, (y - 1.2) / 2, bz, -ang);
-          tb.box(1.4, 1.0, b.hw * 1.7, 0xa9a397, bx, y - 1.8, bz, -ang);
-          this.addSolid({ kind: 'circle', x: bx, z: bz, r: 1.2 });
+      // a point of the cross-section: q metres out from the centre line on side sd, v above the deck surface
+      const at = (i: number, sd: number, q: number, v: number) => { const p = P[i]; return [p.x - p.tz * sd * q, p.y + v, p.z + p.tx * sd * q]; };
+      /** sweep a cross-section profile [q, v][] (ordered so the outside is on the left) from sample i to i + 1 */
+      const sweep = (i: number, sd: number, prof: (j: number) => number[][], colors: number[]) => {
+        const A = prof(i), B = prof(i + 1), p = P[i], nx = -p.tz * sd, nz = p.tx * sd;
+        const tris = (col: number) => this.tileTris(p.x, p.z, col);
+        for (let k = 0; k < A.length - 1; k++) {
+          const dq = A[k + 1][0] - A[k][0], dv = A[k + 1][1] - A[k][1];
+          if (Math.abs(dq) + Math.abs(dv) < 1e-4 && Math.abs(B[k + 1][0] - B[k][0]) + Math.abs(B[k + 1][1] - B[k][1]) < 1e-4) continue;
+          const Nq = dv, Nv = -dq, out = tris(colors[k]);
+          const a0 = at(i, sd, A[k][0], A[k][1]), a1 = at(i, sd, A[k + 1][0], A[k + 1][1]);
+          const b0 = at(i + 1, sd, B[k][0], B[k][1]), b1 = at(i + 1, sd, B[k + 1][0], B[k + 1][1]);
+          triFacing(out, a0, b0, b1, Nq * nx, Nv, Nq * nz);
+          triFacing(out, a0, b1, a1, Nq * nx, Nv, Nq * nz);
+        }
+      };
+      const barrier = (h: number) => [[hw, h], [hw - 0.2, h], [hw - 0.26, 0.35 * h], [hw - 0.42, 0.08 * h], [hw - 0.45, 0]];
+      const fillProf = (j: number) => [[hw, -P[j].y], ...barrier(P[j].h)];
+      const girderProf = (j: number) => [[0, -GIRDER_D], [hw - 1.6, -GIRDER_D], [hw - 1.25, -SLAB_D], [hw, -SLAB_D], ...barrier(P[j].h)];
+      const FILL_COL = [WALL, BARRIER, BARRIER, BARRIER, BARRIER, BARRIER];
+      const GIRDER_COL = [GIRDER, GIRDER, SLAB, SLAB, BARRIER, BARRIER, BARRIER, BARRIER, BARRIER];
+      let sincePier = 13, chunk: number[] = [];
+      const flushChunk = () => {
+        if (chunk.length >= 2) {   // solid walls of the earth-filled ramp (only for things beside it, not on it)
+          const L: P2[] = [], R: P2[] = [];
+          for (const j of chunk) { const l = at(j, 1, hw + 0.05, 0), r = at(j, -1, hw + 0.05, 0); L.push([l[0], l[2]]); R.push([r[0], r[2]]); }
+          const pts = [...L, ...R.reverse()];
+          this.addSolid({ kind: 'poly', pts, ...bbox(pts), top: Math.min(...chunk.map((j) => P[j].y)), ramp: true });
+        }
+        chunk = [];
+      };
+      for (let i = 0; i < n; i++) {
+        const p0 = P[i], p1 = P[i + 1];
+        // road surface across the full width (the barrier bases sit on it)
+        const l0 = at(i, 1, hw, 0), r0 = at(i, -1, hw, 0), l1 = at(i + 1, 1, hw, 0), r1 = at(i + 1, -1, hw, 0);
+        triFacing(deck, l0, r0, l1, 0, 1, 0); triFacing(deck, r0, r1, l1, 0, 1, 0);
+        const fill = p0.fill && p1.fill;
+        for (const sd of [1, -1]) sweep(i, sd, fill ? fillProf : girderProf, fill ? FILL_COL : GIRDER_COL);
+        if (fill && Math.min(p0.y, p1.y) - ROAD_Y >= 0.5) { chunk.push(i); if (chunk.length >= 4) { chunk.push(i + 1); flushChunk(); } }
+        else { if (chunk.length) chunk.push(i); flushChunk(); }
+        const ang = Math.atan2(p1.z - p0.z, p1.x - p0.x);
+        // abutment: where the fill ends and the girder span begins, a wall across under the deck end
+        if (i > 0 && p0.fill !== P[i - 1].fill && p0.y - ROAD_Y > 1) {
+          const into = p0.fill ? 0.5 : -0.5;
+          const tb = this.tile(p0.x, p0.z).b, H = p0.y - SLAB_D;
+          tb.box(1.0, H, 2 * hw, WALL, p0.x + p0.tx * into, H / 2, p0.z + p0.tz * into, -ang);
+        }
+        sincePier += Math.hypot(p1.x - p0.x, p1.z - p0.z);
+        if (!fill && sincePier >= 26 && p1.y - GIRDER_D > 2.5 && !this.groundRoadAt(p1.x, p1.z, 1.5)) {
+          sincePier = 0;
+          const tb = this.tile(p1.x, p1.z).b, capTop = p1.y - GIRDER_D - 0.12, capH = 1.0, colH = capTop - capH;
+          tb.box(2.6, 0.3, 2.6, PIER, p1.x, 0.15, p1.z, -ang);                               // footing
+          tb.cyl(0.8, 0.85, colH, PIER, p1.x, colH / 2, p1.z, 16);                           // column
+          tb.box(2.0, capH, 2 * (hw - 1.1), CAP, p1.x, colH + capH / 2, p1.z, -ang);         // hammerhead cap
+          for (const sd of [1, -1]) {                                                        // bearings under the girder webs
+            const bx = p1.x - p1.tz * sd * (hw - 2.0), bz = p1.z + p1.tx * sd * (hw - 2.0);
+            tb.box(0.6, 0.12, 0.6, 0x55524c, bx, capTop + 0.06, bz, -ang);
+          }
+          this.addSolid({ kind: 'circle', x: p1.x, z: p1.z, r: 0.95, top: capTop });
+          // expansion joint across the deck over the pier
+          const jl = at(i + 1, 1, hw - 0.45, 0.003), jr = at(i + 1, -1, hw - 0.45, 0.003);
+          const jx = p1.tx * 0.12, jz = p1.tz * 0.12;
+          triFacing(joints, [jl[0] - jx, jl[1], jl[2] - jz], [jr[0] - jx, jr[1], jr[2] - jz], [jr[0] + jx, jr[1], jr[2] + jz], 0, 1, 0);
+          triFacing(joints, [jl[0] - jx, jl[1], jl[2] - jz], [jr[0] + jx, jr[1], jr[2] + jz], [jl[0] + jx, jl[1], jl[2] + jz], 0, 1, 0);
         }
       }
+      if (chunk.length) chunk.push(n);
+      flushChunk();
+      this.roadMarkings(marks, b.road, b.pts, (s) => this.deckY(b, s), true);
     }
     const deckMesh = new Builder().tris(deck, 0xa8a8a8).mesh(roadMaterial(5, 'road', 0.2));
     deckMesh.receiveShadow = true;
-    this.group.add(deckMesh);
+    const jointMesh = new Builder().tris(joints, 0x2e2e2e).mesh(roadMaterial(6));
+    this.group.add(deckMesh, jointMesh);
   }
 
   /** Elevated Delhi Metro viaduct: U-girder deck, track bed, single-column piers. */
@@ -959,6 +1170,7 @@ export class World {
           continue;
         }
         if (p.x < s.minx - r || p.x > s.maxx + r || p.z < s.minz - r || p.z > s.maxz + r) continue;
+        if (s.ramp && y > (s.top ?? 0) - 0.4) continue;   // up on the ramp deck, not beside its wall
         const inside = pointInPoly(p.x, p.z, s.pts);
         let bx = 0, bz = 0, bd = Infinity;
         for (let i = 0; i < s.pts.length; i++) {
@@ -1014,6 +1226,7 @@ export class World {
         best = { nx: n.x, nz: n.z, pen, px: cx + c.x, pz: cz + c.z };
       } else {
         if (cx < s.minx - R || cx > s.maxx + R || cz < s.minz - R || cz > s.maxz + R) continue;
+        if (s.ramp && y > (s.top ?? 0) - 0.4) continue;   // driving up the ramp deck, not into its side
         // the car's outline points inside the solid: pushed back out through the nearest wall
         for (const p of pts) {
           const w = toW(p.a, p.b), x = cx + w.x, z = cz + w.z;
@@ -1120,9 +1333,9 @@ export class World {
         const cc = closestOnSeg(x, z, a[0], a[1], c[0], c[1]);
         const d = Math.hypot(x - cc.x, z - cc.z);
         if (d > b.hw + 3) continue;
-        const deck = this.bridgeProfile(b, b.cum[i - 1] + cc.t * (b.cum[i] - b.cum[i - 1])) + 0.12;
+        const deck = this.deckY(b, b.cum[i - 1] + cc.t * (b.cum[i] - b.cum[i - 1]));
         if (Math.abs(deck - y) > 1.2 || deck < 0.6) continue;   // a different level (road above / below)
-        const over = d - (b.hw - 0.15 - r);   // how far past the inner face of the parapet
+        const over = d - (b.hw - 0.4 - r);   // how far past the inner face of the crash barrier (base at hw - 0.45)
         if (over < bestOver) { bestOver = over; cx = cc.x; cz = cc.z; }
       }
     }
@@ -1144,22 +1357,40 @@ export class World {
     return best < 3.2 ? 'path' : 'grass';
   }
 
-  /** Ground height: 0, or the flyover deck when the mover was already up there / climbing a ramp. */
+  /**
+   * The surface under (x, z) at ground level, from the same shapes that are drawn: carriageway (ROAD_Y), raised
+   * footpath / median (PATH_Y, kerb 15 cm), Parliament hall floors, paved walks, or bare ground / lawn.
+   */
+  groundAt(x: number, z: number): number {
+    let paved = false;
+    for (const seg of this.roadGrid.query(x, z, 0, this._hsegs)) {
+      if (seg.road.b) continue;
+      const c = closestOnSeg(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+      if (Math.hypot(x - c.x, z - c.z) >= seg.hw) continue;
+      if (seg.road.d) return ROAD_Y;
+      paved = true;
+    }
+    for (const q of this.pathGrid.query(x, z, 0, this._quads)) {
+      if (x >= q.minx && x <= q.maxx && z >= q.minz && z <= q.maxz && pointInPoly(x, z, q.pts)) return PATH_Y;
+    }
+    if (paved) return ROAD_Y;
+    if (this.ceilings.length && this.ceilingAt(x, z) < Infinity) return FLOOR_Y;
+    const e = this.estateFence;
+    if (e && x > e.minx && x < e.maxx && z > e.minz && z < e.maxz && pointInPoly(x, z, e.pts)) return ESTATE_Y;
+    return GRASS_Y;
+  }
+
+  /** Ground height under (x, z): the ground surface, or a flyover deck when the mover was already up there /
+      climbing a ramp (a deck far above or below is a different level). */
   heightAt(x: number, z: number, prevY: number): number {
-    let out = ROAD_Y;   // road surface (roads are drawn 8 cm up)
+    let out = this.groundAt(x, z);
     for (const b of this.bridges) {
       if (x < b.minx || x > b.maxx || z < b.minz || z > b.maxz) continue;
-      let best = Infinity, bs = 0;
-      for (let i = 1; i < b.pts.length; i++) {
-        const a = b.pts[i - 1], c = b.pts[i];
-        const cc = closestOnSeg(x, z, a[0], a[1], c[0], c[1]);
-        const d = Math.hypot(x - cc.x, z - cc.z);
-        if (d < best) { best = d; bs = b.cum[i - 1] + cc.t * (b.cum[i] - b.cum[i - 1]); }
-      }
-      if (best < b.hw + 0.8) {
-        const y = this.bridgeProfile(b, bs) + 0.12;   // the deck surface is drawn 12 cm above the profile
-        if (Math.abs(y - prevY) < 1.6 && y > out) out = y;
-      }
+      const { s, d } = this.bridgeS(b, x, z);
+      const y = this.deckY(b, s);
+      // at the ramp foot the deck runs into the road (a little margin so wheels don't drop off its edge); higher up
+      // the deck ends at its edge: beside the retaining wall you stay on the ground
+      if (d < b.hw + (y < 0.6 ? 0.8 : 0.05) && Math.abs(y - prevY) < 1.6 && y > out) out = y;
     }
     return out;
   }
