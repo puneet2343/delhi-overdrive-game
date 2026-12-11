@@ -87,7 +87,7 @@ try {
     await at('bench_side', [sx - fz * 4 + fx * 0.6, sy + 1.4, sz + fx * 4 + fz * 0.6], [sx, sy + 0.8, sz], 50, 2);
   }
   // security: each public porch from the front, a little to the side
-  const po = await page.evaluate(() => window.__game.world.estate.porches);
+  const po = await page.evaluate(() => window.__game.world.estate.porches.map(({ leaves, ...p }) => p));
   // let guards be posted (they appear only where unseen: look away first)
   await page.evaluate(() => { const g = window.__game; g.camera.position.set(0, 400, 0); g.camera.lookAt(0, 0, 1); for (let i = 0; i < 120; i++) g.assembly.update(1 / 30); });
   let k = 0;

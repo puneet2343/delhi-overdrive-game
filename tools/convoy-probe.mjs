@@ -6,7 +6,7 @@ const [outDir = 'out', shotDir = 'convoyshots'] = process.argv.slice(2);
 fs.mkdirSync(shotDir, { recursive: true });
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png', '.hdr': 'application/octet-stream', '.glb': 'model/gltf-binary', '.webp': 'image/webp' };
 const server = http.createServer((req, res) => { let p = decodeURIComponent(req.url.split('?')[0]); if (p.endsWith('/')) p += 'index.html'; const f = path.resolve(outDir, '.' + p); fs.readFile(f, (err, data) => { if (err) { res.writeHead(404).end(); return; } res.writeHead(200, { 'content-type': types[path.extname(f)] || 'application/octet-stream' }).end(data); }); }).listen(4354);
-const browser = await puppeteer.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, protocolTimeout: 900000, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio'] });
+const browser = await puppeteer.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, protocolTimeout: 120000, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio'] });
 try {
   const page = await browser.newPage(); const errs = [];
   page.on('pageerror', (e) => errs.push(e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
@@ -32,18 +32,21 @@ try {
     const r = await page.evaluate(() => {
       const g = window.__game, C = g.convoy, pl = g.player;
       const po = C.porch;
-      if (po) { const look = C.stage === 'inbound' && C.cars[0] ? C.cars[1].v : { x: po.x + po.dx * 4, z: po.z + po.dz * 4 }; g.camYaw = Math.atan2(look.z - pl.z, look.x - pl.x); }
+      if (C.stage === 'inbound' && C.cars[0]) { const v = C.cars[0].v; pl.x = v.x - Math.cos(v.h) * 16; pl.z = v.z - Math.sin(v.h) * 16; g.camYaw = v.h; }
+      else if (po) { const P = C.porch ?? po, side = ['unload', 'walkIn', 'load'].includes(C.stage) ? 9 : 13; pl.x = P.x + P.dx * (P.D + 15) + P.ux * side; pl.z = P.z + P.dz * (P.D + 15) + P.uz * side; const look = { x: P.x + P.dx * (P.D + 4), z: P.z + P.dz * (P.D + 4) }; g.camYaw = Math.atan2(look.z - pl.z, look.x - pl.x); }
       if (C.stage === 'inside' && C.next > 6) C.next = 6;
+      if (C.stage === 'inbound' && C.t > 45) { const v = C.cars[0].v; window.__stuck = { x: v.x, z: v.z, h: v.h, near: g.world.solids.query(v.x, v.z, 6, []).map((q) => q.kind === 'circle' ? 'c' + q.r.toFixed(1) + '@' + Math.round(Math.hypot(q.x - v.x, q.z - v.z)) : 'p' + q.pts.length + ' ' + Math.round(q.maxx - q.minx) + 'x' + Math.round(q.maxz - q.minz) + ' top' + q.top).join(' '), cars: g.traffic.vehicles.filter((o) => o !== v && Math.hypot(o.x - v.x, o.z - v.z) < 8).map((o) => o.type + '/' + o.driver).join(',') }; }
       for (let i = 0; i < 30; i++) g.step(1 / 30);
-      return { stage: C.stage, t: +C.t.toFixed(1), cars: C.cars.map((c) => `${Math.round(Math.hypot(c.v.x - C.stopAt.x, c.v.z - C.stopAt.z))}m@${c.v.speed.toFixed(1)}`).join(' '),
+      return { dbg: C.dbg, lead: C.cars[0] ? `s${C.cars[0].s.toFixed(0)}/${C.cum[C.cum.length - 1].toFixed(0)} h${C.cars[0].v.h.toFixed(2)} drv${C.cars[0].v.driver}` : '', stage: C.stage, t: +C.t.toFixed(1), cars: C.cars.map((c) => `${Math.round(Math.hypot(c.v.x - C.stopAt.x, c.v.z - C.stopAt.z))}m@${c.v.speed.toFixed(1)}`).join(' '),
         pso: C.pso.map((p) => (p.dead ? 'in' : p.task?.kind ?? 'free')).join(','), crew: C.crew.map((p) => (p.dead ? 'in' : p.task?.kind ?? 'free')).join(','),
         vip: C.vip ? (C.vip.group.visible ? 'o=' + ((C.vip.group.position.x - po.x) * po.dx + (C.vip.group.position.z - po.z) * po.dz).toFixed(1) : 'hidden') : '-', door: +C.doorOpen.toFixed(2) };
     });
     const changed = r.stage !== last;
     if (changed || s % 15 === 0) console.log(s, JSON.stringify(r));
-    if (changed || (['unload', 'walkIn', 'walkOut', 'load'].includes(r.stage) && s % 3 === 0)) await page.screenshot({ path: `${shotDir}/c${String(shot++).padStart(2, '0')}_${r.stage}.png` });
+    if (changed || (['unload', 'walkIn', 'walkOut', 'load'].includes(r.stage) && s % 3 === 0) || (r.stage === 'inbound' && s % 10 === 5)) await page.screenshot({ path: `${shotDir}/c${String(shot++).padStart(2, '0')}_${r.stage}.png` });
     last = r.stage;
     if (r.stage === 'idle' && s > 5) break;
   }
+  console.log('stuck', JSON.stringify(await page.evaluate(() => window.__stuck ?? null)));
   console.log('errors', errs.length, errs.slice(0, 5).join(' | '));
 } finally { await browser.close(); server.close(); }

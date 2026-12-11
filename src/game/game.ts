@@ -15,6 +15,7 @@ import { Vehicle, VType, vehicleFxSamples, dentWork } from './vehicles';
 import { Duties } from './duty';
 import { Assembly } from './assembly';
 import { Convoy } from './convoy';
+import { Precinct } from './precinct';
 import { Parachute } from './parachute';
 import { Human, Ped } from './people';
 import { Traffic, Police } from './traffic';
@@ -207,7 +208,7 @@ export class Game {
     this.duties = new Duties(this);
     this.duties.build(this.player.x, this.player.z, this.world.estate?.vehicleGates ?? []);
     // the Parliament at work: both Houses sitting, security at the doors
-    if (this.world.estate) { onProgress('Seating the members…'); this.assembly = new Assembly(this, this.world.estate); this.assembly.build(); this.convoy = new Convoy(this, this.world.estate); }
+    if (this.world.estate) { onProgress('Seating the members…'); this.assembly = new Assembly(this, this.world.estate); this.assembly.build(); this.convoy = new Convoy(this, this.world.estate); this.precinct = new Precinct(this, this.world.estate); this.precinct.build(); }
     const wantedPeds = this.pedTarget;
     for (let i = 0; i < 600 && this.peds.length < wantedPeds; i++) this.addPed(6, i < 300 ? 70 : 160);
     this.mm = (($('minimap') as HTMLCanvasElement | null)?.getContext('2d')) ?? null;
@@ -661,6 +662,7 @@ export class Game {
     this.duties.update(dt);
     this.assembly?.update(dt);
     this.convoy?.update(dt);
+    this.precinct?.update(dt);
     const obstacles: { x: number; z: number }[] = [{ x: pl.x, z: pl.z }];
     for (const p of this.peds) if (p.down === 0) obstacles.push(p);
     this.traffic.update(dt, pl.x, pl.z, obstacles, this.t);
@@ -728,9 +730,9 @@ export class Game {
     const l = Math.min(1, Math.hypot(mx, mz));
     const armed = this.aiming;
     // jog by default, Shift = sprint, Alt = walk; aiming = slower. Game speeds (a bit above real life, Puneet 10 Dec):
-    // walk 2.0, jog 4.4, sprint 7.2 m/s. Carrying the minigun: a heavy, slow walk.
+    // walk 2.0, sprint 7.2 m/s; Puneet 11 Dec: normal movement = sprint speed (7.2). Minigun: a heavy, slow walk.
     const heavy = this.arsenal?.current === 'minigun' ? 0.6 : 1;
-    const top = (armed ? (inp.run ? 5.2 : inp.walk ? 1.7 : 2.6) : inp.walk ? 2.0 : inp.run ? 7.2 : 4.4) * heavy;
+    const top = (armed ? (inp.run ? 5.2 : inp.walk ? 1.7 : 2.6) : inp.walk ? 2.0 : 7.2) * heavy;
     if (l > 0.1) { const k = Math.hypot(mx, mz); mx = (mx / k) * top * l; mz = (mz / k) * top * l; } else { mx = 0; mz = 0; }
     const h0 = pl.h;
     if (armed) {
@@ -941,6 +943,7 @@ export class Game {
 
   assembly: Assembly | null = null;
   convoy: Convoy | null = null;
+  precinct: Precinct | null = null;
   private copBustT = 0;
   private copStopT = new WeakMap<Vehicle, number>();
   /** what the police as a whole know: where the suspect was last seen, and when (shared over the radio) */

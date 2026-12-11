@@ -26,7 +26,7 @@ interface Host {
 }
 type Porch = Estate['porches'][number];
 type Stage = 'idle' | 'inbound' | 'unload' | 'walkIn' | 'park' | 'inside' | 'walkOut' | 'load' | 'outbound';
-interface Car { v: Vehicle; trail: number; idx: number; gap: number }
+interface Car { v: Vehicle; s: number; sp: number }
 
 const P2 = (x: number, z: number) => ({ x, z });
 export class Convoy {
@@ -45,7 +45,7 @@ export class Convoy {
   private flag: THREE.Group | null = null; private bar: THREE.Mesh[] = [];
   name = '';
   /** why the last plan failed (for tests) */
-  why = '';
+  why = ''; dbg = '';
 
   constructor(private g: Host, private estate: Estate) {}
 
@@ -57,7 +57,7 @@ export class Convoy {
   }
   /** A drivable way across the grounds from a to b (2 m grid, cars kept 1.7 m off anything solid), smoothed into
       a few straight runs. Null if there is none. */
-  gridPath(a: { x: number; z: number }, b: { x: number; z: number }, r = 1.7): { x: number; z: number }[] | null {
+  gridPath(a: { x: number; z: number }, b: { x: number; z: number }, r = 2.2): { x: number; z: number }[] | null {
     const cs = 2, m = 50;
     const minx = Math.min(a.x, b.x) - m, minz = Math.min(a.z, b.z) - m;
     const W = Math.ceil((Math.max(a.x, b.x) + m - minx) / cs), H = Math.ceil((Math.max(a.z, b.z) + m - minz) / cs);
@@ -65,10 +65,18 @@ export class Convoy {
     const blk = new Int8Array(W * H).fill(-1);
     const cell = (x: number, z: number) => Math.floor((z - minz) / cs) * W + Math.floor((x - minx) / cs);
     const s0 = cell(a.x, a.z), g0 = cell(b.x, b.z);
+    // 0 open, 1 blocked, 2 close to something (allowed, but avoided)
+    const porch = (x: number, z: number) => this.estate.porches.some((po) => {
+      const u = (x - po.x) * po.ux + (z - po.z) * po.uz, o = (x - po.x) * po.dx + (z - po.z) * po.dz;
+      return o > -1 && o < po.D + 4.5 && Math.abs(u) < po.W / 2 + po.steps * 0.6 + 4.5;
+    });
     const free = (i: number) => {
       if (i === s0 || i === g0) return true;
-      if (blk[i] < 0) blk[i] = this.g.world.solidAt(minx + ((i % W) + 0.5) * cs, minz + (Math.floor(i / W) + 0.5) * cs, r) ? 1 : 0;
-      return blk[i] === 0;
+      if (blk[i] < 0) {
+        const x = minx + ((i % W) + 0.5) * cs, z = minz + (Math.floor(i / W) + 0.5) * cs;
+        blk[i] = porch(x, z) || this.g.world.solidAt(x, z, r) ? 1 : this.g.world.solidAt(x, z, r + 3) ? 2 : 0;
+      }
+      return blk[i] !== 1;
     };
     const gx = g0 % W, gz = Math.floor(g0 / W);
     const cost = new Float32Array(W * H).fill(Infinity), from = new Int32Array(W * H).fill(-1);
@@ -87,7 +95,7 @@ export class Convoy {
         if (nx < 0 || nz < 0 || nx >= W || nz >= H) continue;
         const j = nz * W + nx;
         if (!free(j)) continue;
-        const c = cost[i] + (dx && dz ? 1.414 : 1);
+        const c = cost[i] + (dx && dz ? 1.414 : 1) * (blk[j] === 2 ? 3 : 1);
         if (c < cost[j]) { cost[j] = c; from[j] = i; push(c + Math.hypot(nx - gx, nz - gz), j); }
       }
     }
@@ -111,35 +119,62 @@ export class Convoy {
     const ex = E.porches.reduce((a, p) => a + p.x, 0) / Math.max(1, E.porches.length), ez = E.porches.reduce((a, p) => a + p.z, 0) / Math.max(1, E.porches.length);
     const porches = E.porches.filter((p) => p.big).sort(() => Math.random() - 0.5);
     for (const po of porches) for (const dir of Math.random() < 0.5 ? [1, -1] : [-1, 1]) {
-      const o = po.D + 2 + po.steps * 0.2 + 3.2;     // kerb in front of the lowest step
-      const stop = P2(po.x + po.dx * o + po.ux * dir * 1.5, po.z + po.dz * o + po.uz * dir * 1.5);
-      const run = P2(stop.x - po.ux * dir * 26, stop.z - po.uz * dir * 26);
+      const o = po.D + 2 + po.steps * 0.2 + 4.2;     // kerb in front of the lowest step
+      // the VIP's car (second) stops square in front of the steps: the pilot 11 m on, past the porch's end
+      const stop = P2(po.x + po.dx * o + po.ux * dir * 11, po.z + po.dz * o + po.uz * dir * 11);
+      const run = P2(stop.x - po.ux * dir * 40, stop.z - po.uz * dir * 40);
       const park = P2(stop.x + po.ux * dir * 34, stop.z + po.uz * dir * 34);
       if (!this.clear(run.x, run.z, stop.x, stop.z, 1.6) || !this.clear(stop.x, stop.z, park.x, park.z, 1.6)) continue;
-      const gates = [...E.vehicleGates].sort((p, q) => Math.hypot(p.x - run.x, p.z - run.z) - Math.hypot(q.x - run.x, q.z - run.z)).slice(0, 3);
+      const gates = [...E.vehicleGates].filter((g) => g.w >= 5.5 && (g.nx || g.nz)).sort((p, q) => Math.hypot(p.x - run.x, p.z - run.z) - Math.hypot(q.x - run.x, q.z - run.z)).slice(0, 3);
       for (const gt of gates) {
-        let ox = gt.x - ex, oz = gt.z - ez; const ol = Math.hypot(ox, oz) || 1; ox /= ol; oz /= ol;
-        const gOut = P2(gt.x + ox * 14, gt.z + oz * 14);
-        const inPath = this.gridPath(gOut, run);
+        // n points out of the grounds; line up 16 m out, straight through the middle of the gate (barricades and
+        // the guard stand at its edges), then across the grounds
+        const sg = (gt.x - ex) * gt.nx + (gt.z - ez) * gt.nz >= 0 ? 1 : -1;   // the gate's normal, turned to point out
+        const gp = (o: number) => P2(gt.x + gt.nx * sg * o, gt.z + gt.nz * sg * o);
+        const gOut = gp(16), gIn = gp(-8);
+        const inPath = this.gridPath(gIn, run);
         if (!inPath) continue;
-        const outPath = this.gridPath(park, gOut);
+        const outPath = this.gridPath(park, gIn);
         if (!outPath) continue;
         this.porch = po; this.stopAt = stop; this.parkAt = park;
-        // on the roads first: from a spot out of sight, 150-300 m from the gate
-        const spot = this.roadSpot(gOut.x, gOut.z, 150, 320, true);
-        if (!spot) { this.why = 'no road spot'; return false; }
-        const road = this.g.police.route(spot.x, spot.z, gOut.x, gOut.z);
-        if (!road.length) { this.why = 'no route'; return false; }
-        this.route = [...road, ...inPath, stop];
+        let road: { x: number; z: number }[] = [];
+        for (let k = 0; k < 10 && road.length < 8; k++) {
+          const spot = this.roadSpot(gOut.x, gOut.z, 150, 320, true);
+          if (!spot) continue;
+          road = this.roadPath(spot.x, spot.z, gOut.x, gOut.z);
+          const hid = this.g.traffic.hiddenAt;
+          if (hid && road.length >= 8 && [road[0], road[2], road[4]].some((p) => !hid(p.x, p.z))) { road = []; this.why = 'start in view'; }
+        }
+        if (road.length < 8) continue;
+        // the three cars on the road itself, 11 m apart, the pilot in front
+        const at = [road[4], road[2], road[0]];
+        this.route = [...road, gOut, gp(7), gp(0), ...inPath, stop];
         this.inside = road.length;
-        this.exitRoute = outPath; this.outN = outPath.length - 1;
-        return this.spawn(spot.x, spot.z, road[0]);
+        this.exitRoute = [...outPath, gp(0), gp(7), gOut]; this.outN = this.exitRoute.length - 1;
+        return this.spawn(at, road[5]);
       }
     }
     this.why = 'no drive from a gate to a porch';
     return false;
   }
   private inside = 0; private outN = 0;
+  /** the road route from a to b as points every 5.5 m along each road's own curve, in the left-hand lane */
+  private roadPath(ax: number, az: number, bx: number, bz: number) {
+    const nodes = this.g.world.nodes, pts = this.g.police.route(ax, az, bx, bz);
+    const byPos = new Map<string, number>();
+    for (const n of nodes) byPos.set(n.x + ',' + n.z, n.id);
+    const ids = pts.map((p) => byPos.get(p.x + ',' + p.z) ?? -1);
+    const out: { x: number; z: number }[] = [];
+    for (let k = 0; k + 1 < ids.length; k++) {
+      const a = ids[k], b2 = ids[k + 1];
+      const ref = a >= 0 ? nodes[a].out.find((r) => (r.forward ? r.edge.b : r.edge.a) === b2) : undefined;
+      if (!ref) { out.push(pts[k + 1]); continue; }
+      const e = ref.edge, lane = e.oneway ? 0 : e.w * 0.25;
+      for (let s = k ? 5.5 : 0; s < e.len; s += 5.5) { const q = edgePose(e, ref.forward, s, lane); out.push({ x: q.x, z: q.z }); }
+    }
+    if (pts.length) out.push(pts[pts.length - 1]);
+    return out;
+  }
   /** a point on a road minD..maxD from (x, z) (the world's picker tries only a few edges a call: ask often) */
   private roadSpot(x: number, z: number, minD: number, maxD: number, unseen: boolean) {
     for (let k = 0; k < 120; k++) {
@@ -152,18 +187,21 @@ export class Convoy {
     return null;
   }
 
-  private spawn(x: number, z: number, first: { x: number; z: number }) {
-    if (this.g.traffic.hiddenAt && !this.g.traffic.hiddenAt(x, z)) { this.why = 'spawn in view'; return false; }
-    const h = Math.atan2(first.z - z, first.x - x), fx = Math.cos(h), fz = Math.sin(h);
+  private spawn(at: { x: number; z: number }[], ahead: { x: number; z: number }) {
+    if (this.g.traffic.hiddenAt && at.some((p) => !this.g.traffic.hiddenAt!(p.x, p.z))) { this.why = 'spawn in view'; return false; }
     const models = ['fortuner', Math.random() < 0.5 ? 'rangerover' : 'sclass', 'fortuner'];
     this.cars = models.map((file, i) => {
       forceModel(file);
       const v = new Vehicle('car');
-      v.x = x - fx * i * 11; v.z = z - fz * i * 11; v.h = h; v.speed = 0;
+      const p = at[i], q = i ? at[i - 1] : ahead;
+      v.x = p.x; v.z = p.z; v.h = Math.atan2(q.z - p.z, q.x - p.x); v.speed = 0;
       v.keep = true; v.setDriver('ai'); v.ai = null; v.crewDress = 'security';
       this.g.traffic.vehicles.push(v); this.g.scene.add(v.group);
-      return { v, trail: 0, idx: 0, gap: 11 };
+      return { v, s: 0, sp: 0 };
     });
+    this.setPath(this.route);
+    this.insideS = this.cum[Math.min(this.cum.length - 1, this.project(this.route[this.inside].x, this.route[this.inside].z, true))] ?? 0;
+    for (const c of this.cars) { c.s = this.cum[this.project(c.v.x, c.v.z, true)]; }
     // the VIP's car: the national flag on the front wing; the pilot: a red-blue light bar on the roof
     const vip = this.cars[1].v, pilot = this.cars[0].v;
     this.flag = this.makeFlag(vip);
@@ -207,29 +245,81 @@ export class Convoy {
     if (v.speed < target - 0.3) throttle = clamp((target - v.speed) / 4, 0.15, 1);
     else if (v.speed > target + 0.3) brake = clamp((v.speed - target) / 5, 0.1, 1);
     if (stop && d < 0.8) { throttle = 0; brake = 1; }
-    v.drive(dt, throttle, brake, clamp(diff * 2.2, -1, 1), false, this.g.world);
+    let steer = clamp(diff * 2.2, -1, 1);
+    // stuck against something: back off for a moment with the wheel the other way, then try again
+    if (throttle > 0.1 && Math.abs(v.speed) < 0.5) v.stuckT += dt; else v.stuckT = 0;
+    if (v.stuckT > 1.5) { v.reverseT = 1.2; v.stuckT = 0; }
+    if (v.reverseT > 0) { v.reverseT -= dt; throttle = 0; brake = 1; steer = -steer; }
+    if (v === this.cars[0]?.v) this.dbg = `d${d.toFixed(0)} diff${diff.toFixed(2)} t${throttle.toFixed(2)} b${brake.toFixed(2)} tg${target.toFixed(1)}`;
+    v.drive(dt, throttle, brake, steer, false, this.g.world);
     return d;
   }
-  /** the lead follows the route; the others follow the car ahead along the same points, keeping their gap */
-  private convoyStep(dt: number, pts: { x: number; z: number }[], vmax: number) {
+  /* The convoy moves as one along a smoothed path: each car keeps 11 m behind the one ahead, eases into curves,
+     comes to a gentle stop at the end. (Driven along the path rather than by tyre physics: a convoy through a
+     narrow gate never gets caught on a pier.) */
+  private path: { x: number; z: number }[] = []; private cum: number[] = []; private insideS = 0;
+  private setPath(pts: { x: number; z: number }[]) {
+    let p = pts.filter((q, i) => i === 0 || Math.hypot(q.x - pts[i - 1].x, q.z - pts[i - 1].z) > 0.5);
+    for (let k = 0; k < 2; k++) {   // round the corners (Chaikin)
+      const q = [p[0]];
+      for (let i = 0; i + 1 < p.length; i++) { const a = p[i], b = p[i + 1]; q.push(P2(a.x * 0.75 + b.x * 0.25, a.z * 0.75 + b.z * 0.25), P2(a.x * 0.25 + b.x * 0.75, a.z * 0.25 + b.z * 0.75)); }
+      q.push(p[p.length - 1]); p = q;
+    }
+    this.path = p; this.cum = [0];
+    for (let i = 1; i < p.length; i++) this.cum.push(this.cum[i - 1] + Math.hypot(p[i].x - p[i - 1].x, p[i].z - p[i - 1].z));
+  }
+  /** index of the path point nearest (x, z) (first = search from the start) */
+  private project(x: number, z: number, _first = true) {
+    let bi = 0, bd = Infinity;
+    for (let i = 0; i < this.path.length; i++) { const d = Math.hypot(this.path[i].x - x, this.path[i].z - z); if (d < bd) { bd = d; bi = i; } }
+    return bi;
+  }
+  private sample(s: number) {
+    const c = this.cum, L = c[c.length - 1];
+    s = Math.max(0, Math.min(L, s));
+    let lo = 0, hi = c.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (c[m] <= s) lo = m; else hi = m; }
+    const f = (s - c[lo]) / Math.max(1e-6, c[hi] - c[lo]), a = this.path[lo], b = this.path[hi];
+    return P2(a.x + (b.x - a.x) * f, a.z + (b.z - a.z) * f);
+  }
+  private glide(dt: number, vmax: (s: number) => number) {
+    const L = this.cum[this.cum.length - 1];
     let arrived = true;
     this.cars.forEach((c, i) => {
       const v = c.v;
       if (v.dead || v.driver !== 'ai') return;
-      while (c.idx < pts.length - 1 && Math.hypot(pts[c.idx].x - v.x, pts[c.idx].z - v.z) < (pts.length - 1 - c.idx > 3 ? 9 : 4)) c.idx++;
-      const end = pts[pts.length - 1], last = c.idx >= pts.length - 1;
-      // where this car stops: the lead on the point, the others behind it in line
-      let tx = pts[c.idx].x, tz = pts[c.idx].z, cap = vmax;
-      if (last) { const back = Math.atan2(end.z - (pts[pts.length - 2]?.z ?? v.z), end.x - (pts[pts.length - 2]?.x ?? v.x)); tx = end.x - Math.cos(back) * (i - 1) * 10.5; tz = end.z - Math.sin(back) * (i - 1) * 10.5; }
-      if (i > 0) {
-        const a = this.cars[i - 1].v, gap = Math.hypot(a.x - v.x, a.z - v.z);
-        cap = Math.max(0, Math.min(vmax, (gap - 9) * 0.9 + Math.max(0, a.speed)));
-        if (gap < 8) cap = 0;
-      }
-      const d = this.drive(v, tx, tz, dt, cap, last);
-      if (!last || d > 1.6 || Math.abs(v.speed) > 0.4) arrived = false;
+      const goal = i === 0 ? L : Math.min(L - i * 11, this.cars[i - 1].s - 11);
+      const a = this.sample(c.s), b = this.sample(c.s + 4), d2 = this.sample(c.s + 14);
+      const turn = Math.abs(angleDiff(Math.atan2(b.z - a.z, b.x - a.x), Math.atan2(d2.z - b.z, d2.x - b.x)));
+      const lim = vmax(c.s), cap = 3.5 + (lim - 3.5) * Math.max(0, 1 - turn / 0.8);
+      const want = Math.max(0, Math.min(lim, cap, Math.sqrt(2 * 2.2 * Math.max(0, goal - c.s))));
+      c.sp += clamp(want - c.sp, -4.5 * dt, 2.4 * dt);
+      c.s = Math.min(Math.max(c.s, goal), c.s + Math.max(0, c.sp) * dt);
+      if (goal < c.s) c.s = Math.max(goal, c.s - 0);   // never runs into the car ahead
+      const p = this.sample(c.s), q0 = this.sample(c.s - 1.5), q1 = this.sample(c.s + 1.5);
+      const hd = Math.atan2(q1.z - q0.z, q1.x - q0.x), dh = angleDiff(v.h, hd);
+      v.h += dh * Math.min(1, dt * 8);
+      v.x = p.x; v.z = p.z; v.y = this.g.world.heightAt(p.x, p.z, v.y);
+      v.speed = c.sp; v.vx = Math.cos(v.h) * c.sp; v.vz = Math.sin(v.h) * c.sp;
+      v.steerVis += (clamp(dh * 4, -0.6, 0.6) - v.steerVis) * Math.min(1, dt * 5);
+      if (goal - c.s > 0.6 || c.sp > 0.15) arrived = false;
     });
     return arrived;
+  }
+  /** leaving: back across the grounds, out of the gate and on along the roads */
+  private depart() {
+    const far = this.exitRoute[this.exitRoute.length - 1];
+    const spot = this.roadSpot(far.x, far.z, 220, 360, false);
+    const road = spot ? this.roadPath(far.x, far.z, spot.x, spot.z) : [];
+    this.regroup([...this.exitRoute.slice(1), ...road]);
+    const k = this.project(far.x, far.z);
+    this.insideS = this.cum[k];
+  }
+  private hold() { for (const c of this.cars) { c.sp = 0; c.v.speed = 0; c.v.vx = 0; c.v.vz = 0; } }
+  /** a new path for the whole convoy, from where the cars are now (last car first) */
+  private regroup(ahead: { x: number; z: number }[]) {
+    this.setPath([...[...this.cars].reverse().map((c) => P2(c.v.x, c.v.z)), ...ahead]);
+    for (const c of this.cars) c.s = this.cum[this.project(c.v.x, c.v.z)];
   }
 
   /* ---------------- people ---------------- */
@@ -271,13 +361,12 @@ export class Convoy {
     const vipCar = this.cars[1].v, po = this.porch!;
     switch (this.stage) {
       case 'inbound': {
-        const vmax = this.cars[0].idx >= this.inside ? 6 : 13;
-        if (this.convoyStep(dt, this.route, vmax)) { this.stage = 'unload'; this.t = 0; }
+        if (this.glide(dt, (s) => (s > this.insideS - 25 ? 6 : 13))) { this.stage = 'unload'; this.t = 0; }
         if (this.t > 140) this.abandon();
         break;
       }
       case 'unload':
-        for (const c of this.cars) c.v.drive(dt, 0, 1, 0, false, G.world);
+        this.hold();
         if (this.t > 0.6 && !this.crew.length) {
           // escort officers out first, to stand watch at their cars
           for (const c of [this.cars[0], this.cars[2]]) {
@@ -302,25 +391,24 @@ export class Convoy {
         if (this.vip && this.t > 5.6) { this.stage = 'walkIn'; this.t = 0; this.vipPath = this.pathToDoor(); this.vipI = 0; }
         break;
       case 'walkIn':
-        for (const c of this.cars) c.v.drive(dt, 0, 1, 0, false, G.world);
+        this.hold();
         if (this.walkVip(dt, this.vipPath, true)) { this.stage = 'park'; this.t = 0; this.hideVip(); }
         break;
       case 'park': {
         // officers back in, the cars pull forward and park in line
         if (this.t < 0.1) for (const p of this.crew) { const c = this.cars.find((k) => Math.hypot(k.v.x - p.x, k.v.z - p.z) < 8) ?? this.cars[0]; G.duties.board(p, c.v, c.v.passengerDoor ?? c.v.driverDoor, false); }
-        if (this.t > 0.2 && this.crew.some((p) => !p.dead)) { for (const c of this.cars) c.v.drive(dt, 0, 1, 0, false, G.world); break; }
-        this.crew = [];
-        for (const c of this.cars) c.idx = 0;
-        if (this.convoyStep(dt, [this.parkAt], 4) || this.t > 40) { this.stage = 'inside'; this.t = 0; this.next = 70 + Math.random() * 70; }
+        if (this.t > 0.2 && this.crew.some((p) => !p.dead)) { this.hold(); break; }
+        if (this.crew.length) { this.crew = []; this.regroup([this.parkAt]); }
+        if (this.glide(dt, () => 4) || this.t > 40) { this.stage = 'inside'; this.t = 0; this.next = 70 + Math.random() * 70; }
         break;
       }
       case 'inside':
-        for (const c of this.cars) c.v.drive(dt, 0, 1, 0, false, G.world);
+        this.hold();
         this.next -= dt;
         if (this.next <= 0) { this.stage = 'walkOut'; this.t = 0; this.vipBack(); }
         break;
       case 'walkOut':
-        for (const c of this.cars) c.v.drive(dt, 0, 1, 0, false, G.world);
+        this.hold();
         if (this.vip && this.walkVip(dt, this.vipPath, false)) {
           // into the car
           vipCar.setDoor(this.vipDoor, true);
@@ -331,20 +419,12 @@ export class Convoy {
         }
         break;
       case 'load':
-        for (const c of this.cars) c.v.drive(dt, 0, 1, 0, false, G.world);
-        if (this.t > 1.5 && this.pso.every((p) => p.dead)) { this.pso = []; this.stage = 'outbound'; this.t = 0; for (const c of this.cars) c.idx = 0; }
-        if (this.t > 15) { this.pso = []; this.stage = 'outbound'; this.t = 0; }
+        this.hold();
+        if (this.t > 1.5 && this.pso.every((p) => p.dead)) { this.pso = []; this.stage = 'outbound'; this.t = 0; this.depart(); }
+        if (this.t > 15) { this.pso = []; this.stage = 'outbound'; this.t = 0; this.depart(); }
         break;
       case 'outbound': {
-        const far = this.exitRoute[this.exitRoute.length - 1];
-        this.convoyStep(dt, this.exitRoute, this.cars[0].idx >= this.outN ? 13 : 6);
-        // through the gate: on along the road, then gone once out of sight
-        if (this.cars[0].idx >= this.exitRoute.length - 1 && Math.hypot(this.cars[0].v.x - far.x, this.cars[0].v.z - far.z) < 10 && this.exitRoute.length === this.outN + 1) {
-          const road = this.roadSpot(far.x, far.z, 200, 340, false);
-          const more = road ? G.police.route(far.x, far.z, road.x, road.z) : [];
-          this.exitRoute.push(...more);
-          if (!more.length) this.exitRoute.push(P2(far.x + (far.x - this.stopAt.x) * 2, far.z + (far.z - this.stopAt.z) * 2));
-        }
+        this.glide(dt, (s) => (s < this.insideS ? 6 : 13));
         const pl = G.player, gone = this.cars.every((c) => Math.hypot(c.v.x - pl.x, c.v.z - pl.z) > 140 && (!G.traffic.hiddenAt || G.traffic.hiddenAt(c.v.x, c.v.z)));
         if ((this.t > 20 && gone) || this.t > 200) this.finish();
         break;

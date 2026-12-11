@@ -94,6 +94,53 @@ function cutEdge(a: P2, b: P2, doors: Door[]) {
   return { L, ux, uz, pieces, gaps };
 }
 
+let tricolourCache: THREE.Texture | null = null;
+function tricolourTex() {
+  if (tricolourCache) return tricolourCache;
+  const c = document.createElement('canvas'); c.width = 192; c.height = 128;
+  const t = c.getContext('2d')!;
+  t.fillStyle = '#ff9933'; t.fillRect(0, 0, 192, 43); t.fillStyle = '#ffffff'; t.fillRect(0, 43, 192, 42); t.fillStyle = '#138808'; t.fillRect(0, 85, 192, 43);
+  t.strokeStyle = '#000080'; t.lineWidth = 2; t.beginPath(); t.arc(96, 64, 17, 0, Math.PI * 2); t.stroke();
+  for (let k = 0; k < 24; k++) { const a = (k / 24) * Math.PI * 2; t.beginPath(); t.moveTo(96, 64); t.lineTo(96 + Math.cos(a) * 17, 64 + Math.sin(a) * 17); t.lineWidth = 1; t.stroke(); }
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  return (tricolourCache = tex);
+}
+/** an oil landscape for an office wall: the Himalaya at dawn, a river, fields, a small temple */
+function paintingTex(seed: number) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 320;
+  const t = c.getContext('2d')!, rnd = mulberry32(100 + seed);
+  const sky = t.createLinearGradient(0, 0, 0, 200);
+  const tones = [['#f3c98b', '#a9c4d8'], ['#f0b27a', '#c9d6e3'], ['#e9d3a8', '#9fb7cc']][seed % 3];
+  sky.addColorStop(0, tones[1]); sky.addColorStop(1, tones[0]); t.fillStyle = sky; t.fillRect(0, 0, 512, 320);
+  const ridge = (y: number, amp: number, col: string, snow: boolean) => {
+    t.beginPath(); t.moveTo(0, 320);
+    const pts: [number, number][] = [];
+    for (let x = 0; x <= 512; x += 16) pts.push([x, y - Math.abs(Math.sin(x * 0.013 + seed) * amp) - rnd() * amp * 0.35]);
+    for (const p of pts) t.lineTo(p[0], p[1]);
+    t.lineTo(512, 320); t.closePath(); t.fillStyle = col; t.fill();
+    if (snow) { t.fillStyle = 'rgba(250,250,252,0.85)'; for (const p of pts) if (p[1] < y - amp * 0.6) { t.beginPath(); t.moveTo(p[0] - 14, p[1] + 16); t.lineTo(p[0], p[1]); t.lineTo(p[0] + 14, p[1] + 16); t.fill(); } }
+  };
+  ridge(170, 90, '#7f8fa6', true); ridge(205, 45, '#5d7a5a', false); ridge(238, 25, '#4b6b3e', false);
+  t.fillStyle = '#9fc0cf'; t.beginPath(); t.moveTo(180, 320); t.bezierCurveTo(230, 280, 300, 262, 330, 240); t.lineTo(345, 240); t.bezierCurveTo(320, 270, 300, 300, 290, 320); t.fill();
+  t.fillStyle = '#c9b48a'; t.fillRect(392, 212, 26, 20); t.beginPath(); t.moveTo(388, 212); t.lineTo(405, 182); t.lineTo(422, 212); t.fill();
+  t.fillStyle = '#d64a2a'; t.fillRect(404, 172, 2, 10);
+  for (let i = 0; i < 2600; i++) { t.fillStyle = `rgba(${rnd() < 0.5 ? '255,255,255' : '0,0,0'},${0.03 + rnd() * 0.04})`; t.fillRect(rnd() * 512, rnd() * 320, 2 + rnd() * 5, 1 + rnd() * 2); }
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  return tex;
+}
+function namePlate(hi: string, en: string) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 196;
+  const t = c.getContext('2d')!;
+  const g = t.createLinearGradient(0, 0, 0, 196); g.addColorStop(0, '#d9b45a'); g.addColorStop(0.5, '#f0d68a'); g.addColorStop(1, '#b8913e');
+  t.fillStyle = g; t.fillRect(0, 0, 512, 196);
+  t.strokeStyle = '#6b4a14'; t.lineWidth = 6; t.strokeRect(8, 8, 496, 180);
+  t.fillStyle = '#2b1d08'; t.textAlign = 'center';
+  t.font = 'bold 44px "Nirmala UI", "Noto Sans Devanagari", "Mangal", sans-serif'; t.fillText(hi, 256, 82);
+  t.font = 'bold 30px Georgia, serif'; t.fillText(en.toUpperCase(), 256, 140, 470);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  return tex;
+}
+
 /* ------------------------------------------------------------------ builders */
 class Parts {
   red = new Builder(); buff = new Builder(); glass = new Builder(); plain = new Builder(); dark = new Builder(); roof = new Builder();
@@ -172,6 +219,15 @@ export class Estate {
   porches: { x: number; z: number; dx: number; dz: number; ux: number; uz: number; big: boolean; name: string; D: number; W: number; steps: number;
     /** the two bronze door leaves (big porches): hinge pivots, open = rotate by +-angle */
     leaves: THREE.Object3D[] }[] = [];
+  /** ministers' offices off the foyers: room centre, u along the foyer, n from the foyer into the room, the
+      minister's chair spot (+ facing), a staffer's spot, visitors' spots, the doorway (foyer side) and the title */
+  offices: { c: P2; u: P2; n: P2; seat: P2; face: number; staff: P2; visit: P2[]; door: P2; title: string }[] = [];
+  /** the media point by the Makar Dwar: the microphones, where the speaker stands, reporters and cameras */
+  media: { mic: P2; dx: number; dz: number; speaker: P2; reporters: { x: number; z: number; h: number }[]; cams: { x: number; z: number; h: number }[] } | null = null;
+  /** the galleries of both Houses: seat tops, facing; press = the press gallery above the chair */
+  galleries: { x: number; y: number; z: number; fx: number; fz: number; press: boolean }[] = [];
+  /** places the staff of the Secretariat walk between, inside the building */
+  staffSpots: { p: P2; kind: 'foyer' | 'hall' | 'lobby' | 'office' }[] = [];
   /** Areas where the generic city builder must not put buildings / random trees. */
   noBuild: P2[][] = [];
   noTrees: P2[][] = [];
@@ -250,6 +306,7 @@ export class Estate {
     }
     const foyerDoorsOut: Door[] = foyers.map((f) => ({ x: f.f[0], z: f.f[1], w: f.w - 0.6, h: 7.5 }));
     const foyerDoorsIn: Door[] = foyers.map((f) => ({ x: f.a[0], z: f.a[1], w: f.w - 0.6, h: 7.5 }));
+    const offs = this.officeRooms(foyers, outer, zone);
 
     // ---------- office ring: walls, facades, roof, collision
     const fac: number[] = [], facIn: number[] = [];
@@ -257,22 +314,26 @@ export class Estate {
     P.facade(facIn, zone, 0, H, true, foyerDoorsIn);
     P.buff.tris(fac, BUFF).tris(facIn, BUFF);
     P.roof.add(this.roofFlat(outer, [zone], H, true), 0xe4dccb);
-    ringSolids(outer, [zone], foyers.map((f) => f.rect), P.solids);
+    ringSolids(outer, [zone], [...foyers.map((f) => f.rect), ...offs.map((o) => o.cut)], P.solids);
     this.facadeDetail(P, outer, false, H, foyerDoorsOut);
     this.facadeDetail(P, zone, true, H, foyerDoorsIn, true);
-    for (const f of foyers) {
+    foyers.forEach((f, fi) => {
       const L = Math.hypot(f.f[0] - f.a[0], f.f[1] - f.a[1]);
       const ring: P2[] = rectPts((f.f[0] + f.a[0]) / 2, (f.f[1] + f.a[1]) / 2, f.dir[0], f.dir[1], L / 2, f.w / 2);
-      // side walls only (the two long edges): edges 1 and 3 of rectPts run along the normal, 0 and 2 along u
-      P.walls(P.buff, [ring[0], ring[1]], 0, 7.5, 0.8, 0xf3e2c0, [], true, false);
-      P.walls(P.buff, [ring[2], ring[3]], 0, 7.5, 0.8, 0xf3e2c0, [], true, false);
+      // side walls only (the two long edges): edges 1 and 3 of rectPts run along the normal, 0 and 2 along u;
+      // the office doors are cut into them
+      const dd = (s: number): Door[] => offs.filter((o) => o.fi === fi && o.s === s).map((o) => ({ x: o.door[0], z: o.door[1], w: 1.5, h: 2.7 }));
+      P.walls(P.buff, [ring[0], ring[1]], 0, 7.5, 0.8, 0xf3e2c0, dd(-1), true, false);
+      P.walls(P.buff, [ring[2], ring[3]], 0, 7.5, 0.8, 0xf3e2c0, dd(1), true, false);
+      this.staffSpots.push({ p: [f.f[0] - f.dir[0] * 3, f.f[1] - f.dir[1] * 3], kind: 'foyer' }, { p: [f.a[0] - f.dir[0] * 5, f.a[1] - f.dir[1] * 5], kind: 'hall' });
       // inner end wall with the arm-width door; outer end open
       P.walls(P.plain, [ring[3], ring[0]], 0, 7.5, 0.8, CREAM, [{ x: f.a[0], z: f.a[1], w: 5.2, h: 6 }], true, false);
       P.plain.add(flat(ring, [], 7.5, false), 0xf4eee2);
       this.floor(ring, marbleTex(), 4);
       this.addCeiling(ring, 7.5);
       this.lightStrips(f.a, f.f, 7.4);
-    }
+    });
+    offs.forEach((o, i) => this.office(P, o, i));
 
     // ---------- porches + guardian statues: ceremonial at the corners (named gates), public at the foyers
     const gateNames = this.d.gates.filter((g) => pointInPoly(g.x, g.z, this.expand(outer, 4)) || Math.hypot(g.x - C[0], g.z - C[1]) < 120);
@@ -288,6 +349,8 @@ export class Estate {
       const kind: Guardian = dx < -0.7 ? 'makar' : dz < 0 ? 'hamsa' : 'shardula';
       this.porch(P, f.f[0], f.f[1], dx, dz, kind, false, '');
     }
+    const makar = this.porches.filter((p) => !p.big).sort((p, q) => p.dx - q.dx)[0];
+    if (makar) this.mediaPoint(P, makar);
 
     // ---------- inner zone: open courts (lawns), with the roofed rooms cut out
     this.lawnB.add(flat(zone, [hall, lok, rajya, lokLobby, rajyaLobby, hexOuter].map((r) => this.expand(r, -0.3)), 0.02, true), LAWN);
@@ -382,6 +445,7 @@ export class Estate {
       this.addCeiling(lb, 8);
       const c = cen(lb);
       this.lightStrips([c[0] - 6, c[1]], [c[0] + 6, c[1]], 7.9);
+      this.staffSpots.push({ p: c, kind: 'lobby' });
     }
     // ---------- the two chambers
     this.chamber(P, lok, lokLobby, 'lok', allDoors);
@@ -489,8 +553,23 @@ export class Estate {
           triFacing(out, [p0[0], y0, p0[1]], [p1[0], y0, p1[1]], [p1[0], y1, p1[1]], nx, 0, nz);
           triFacing(out, [p0[0], y0, p0[1]], [p1[0], y1, p1[1]], [p0[0], y1, p0[1]], nx, 0, nz);
         };
-        quad(1.8, 5.0, 0.25, ww * 0.6, win);                                                  // ground-floor openings
-        for (const y of [6.8, 10.6]) quad(y, y + 3.0, 0.03, ww / 2, win);                     // upper windows (jali)
+        void quad;
+        // windows set deep in the stone: glass (bronze mullions, sky reflection, curtains or lamplight inside)
+        // with a buff sandstone surround: jambs, sill and lintel standing proud of the wall
+        const opening = (y0: number, y1: number, half: number, depth: number) => {
+          const g0 = at(s - half, depth + 0.01), g1 = at(s + half, depth + 0.01);
+          const cell = Math.floor(this.winSeed() * 4), cu = (cell % 2) * 0.5, cv = Math.floor(cell / 2) * 0.5;
+          this.winPos.push(g0[0], y0, g0[1], g1[0], y0, g1[1], g1[0], y1, g1[1], g0[0], y0, g0[1], g1[0], y1, g1[1], g0[0], y1, g0[1]);
+          this.winUv.push(cu, cv, cu + 0.5, cv, cu + 0.5, cv + 0.5, cu, cv, cu + 0.5, cv + 0.5, cu, cv + 0.5);
+          this.winN.push(nx, nz);
+          const fo = 0.25 + 0.16;   // frame stands proud of the wall line
+          for (const sd of [-1, 1]) { const j = at(s + sd * (half + 0.13), fo / 2); P.buff.box(0.26, y1 - y0 + 0.2, fo, CREAM, j[0], (y0 + y1) / 2, j[1], ang); }
+          const sl = at(s, fo / 2 + 0.05); P.buff.box(half * 2 + 0.6, 0.16, fo + 0.1, CREAM, sl[0], y0 - 0.08, sl[1], ang);
+          const ln = at(s, fo / 2); P.buff.box(half * 2 + 0.52, 0.28, fo, CREAM, ln[0], y1 + 0.14, ln[1], ang);
+          if (!inner) { const rv = at(s, 0.13); P.red.box(half * 2, 0.06, 0.26, DARKRED, rv[0], y0 + 0.03, rv[1], ang); }
+        };
+        opening(1.8, 5.0, ww * 0.6, 0.25);                                                     // ground-floor openings
+        for (const y of [6.8, 10.6]) opening(y, y + 3.0, ww / 2, 0.03);                        // upper windows
         const sp = at(s, 0.08);
         P.red.box(ww + 0.3, 0.35, 0.18, RED, sp[0], 10.1, sp[1], ang);                        // spandrel band
         if (H > 15) {
@@ -507,6 +586,9 @@ export class Estate {
     P.glass.tris(win, GLASS);
   }
   private jaliQuads: number[] = [];
+  private winPos: number[] = []; private winUv: number[] = []; private winN: number[] = [];
+  private wSeed = 7;
+  private winSeed() { this.wSeed = (this.wSeed * 16807) % 2147483647; return this.wSeed / 2147483647; }
 
   /** Ceremonial (big, 6 columns, wide steps) or public (4 columns) porch with a pair of guardian statues. */
   private porch(P: Parts, x: number, z: number, dx: number, dz: number, kind: Guardian, big: boolean, name: string) {
@@ -672,6 +754,25 @@ export class Estate {
       const p: P2 = [M[0] + ux * s * 10 + nx * 0.5, M[1] + uz * s * 10 + nz * 0.5];
       P.dark.box(5, 2.8, 0.15, 0x0e1418, p[0], 6.2, p[1], ang);
     }
+    // the press gallery, above and behind the chair as in both Houses: a balcony along the flat wall, two rows
+    {
+      const el = 17, y0 = 10.6, pm: P2 = [M[0] + nx * 1.9, M[1] + nz * 1.9];
+      P.dark.box(el, 0.45, 3.6, WOOD, pm[0], y0, pm[1], ang);
+      P.dark.box(el + 0.3, 1.55, 0.18, WOOD, pm[0] + nx * 1.8, y0 + 0.2, pm[1] + nz * 1.8, ang);          // carved front
+      P.dark.box(el + 0.4, 0.12, 0.3, GOLD, pm[0] + nx * 1.8, y0 + 1.0, pm[1] + nz * 1.8, ang);           // brass rail
+      P.dark.box(el + 0.3, 0.1, 0.22, GOLD, pm[0] + nx * 1.85, y0 - 0.5, pm[1] + nz * 1.85, ang);
+      for (let k = 0; k <= 6; k++) {   // corbels under the balcony
+        const t = -el / 2 + 0.4 + k * ((el - 0.8) / 6), cx = pm[0] + ux * t + nx * 1.0, cz = pm[1] + uz * t + nz * 1.0;
+        P.dark.box(0.35, 0.9, 1.6, 0x4a2c16, cx, y0 - 0.65, cz, ang);
+      }
+      P.dark.box(el, 0.35, 1.3, WOOD, pm[0] - nx * 0.9, y0 + 0.4, pm[1] - nz * 0.9, ang);   // the back row is raised
+      for (let r = 0; r < 2; r++) for (let k = 0; k < 15; k++) {
+        const t = -7.4 + k * (14.8 / 14), q = r ? -0.9 : 0.55, yy = y0 + 0.22 + (r ? 0.35 : 0);
+        const x = pm[0] + ux * t + nx * q, z = pm[1] + uz * t + nz * q;
+        P.dark.box(0.5, 0.45, 0.5, seatCol, x, yy + 0.22, z, ang);
+        this.galleries.push({ x, y: yy + 0.45, z, fx: nx, fz: nz, press: true });
+      }
+    }
     if (lok) {   // Sengol in its glass case, to the right of the Speaker's chair
       const rx = -nz, rz = nx;   // right of someone facing +n
       const p: P2 = [M[0] + nx * 2.2 + rx * 3.2, M[1] + nz * 2.2 + rz * 3.2];
@@ -693,6 +794,7 @@ export class Estate {
       for (let k = 0; k < Math.floor(el / 0.8); k++) {
         const t = (k + 0.5) / Math.floor(el / 0.8) - 0.5;
         P.dark.box(0.5, 0.5, 0.5, seatCol, m[0] + (b[0] - a[0]) * t, 7.9, m[1] + (b[1] - a[1]) * t, ga);
+        this.galleries.push({ x: m[0] + (b[0] - a[0]) * t - gx * 0.3, y: 8.15, z: m[1] + (b[1] - a[1]) * t - gz * 0.3, fx: gx, fz: gz, press: false });
       }
     }
     // ceiling light ring
@@ -700,6 +802,180 @@ export class Estate {
     this.lights.push(...lr);
   }
   private lights: number[] = [];
+
+  /** two offices either side of each foyer, where the office ring is deep enough (cut out of its solid block) */
+  private officeRooms(foyers: { a: P2; f: P2; dir: P2; w: number }[], outer: P2[], zone: P2[]) {
+    const TITLES = [['Minister of Parliamentary Affairs', 'संसदीय कार्य मंत्री'], ['Leader of the Opposition', 'विपक्ष के नेता'],
+      ['Minister of Finance', 'वित्त मंत्री'], ['Minister of Home Affairs', 'गृह मंत्री'], ['Minister of External Affairs', 'विदेश मंत्री'],
+      ['Minister of Defence', 'रक्षा मंत्री'], ['Minister of Law and Justice', 'विधि एवं न्याय मंत्री'], ['Minister of Railways', 'रेल मंत्री']];
+    const out: { fi: number; s: number; c: P2; u: P2; n: P2; Lo: number; D: number; door: P2; cut: P2[]; title: string[] }[] = [];
+    foyers.forEach((f, fi) => {
+      const L = Math.hypot(f.f[0] - f.a[0], f.f[1] - f.a[1]);
+      const Lo = Math.min(9, L - 3.5), D = 6.5;
+      if (Lo < 6) return;
+      const mid: P2 = [(f.f[0] + f.a[0]) / 2, (f.f[1] + f.a[1]) / 2], nx = -f.dir[1], nz = f.dir[0];
+      for (const s of [-1, 1]) {
+        const off = f.w / 2 + 0.4 + D / 2, c: P2 = [mid[0] + nx * s * off, mid[1] + nz * s * off];
+        const probe = rectPts(c[0], c[1], f.dir[0], f.dir[1], Lo / 2 + 0.8, D / 2 + 0.8);
+        if (!probe.every((p) => pointInPoly(p[0], p[1], outer) && !pointInPoly(p[0], p[1], zone))) continue;
+        const t = -(Lo / 2 - 1.5);
+        const door: P2 = [mid[0] + f.dir[0] * t + nx * s * (f.w / 2), mid[1] + f.dir[1] * t + nz * s * (f.w / 2)];
+        out.push({ fi, s, c, u: f.dir, n: [nx * s, nz * s], Lo, D, door, cut: rectPts(c[0], c[1], f.dir[0], f.dir[1], Lo / 2, D / 2 + 0.45), title: TITLES[out.length % TITLES.length] });
+      }
+    });
+    return out;
+  }
+
+  /** A minister's office: panelled walls, carpet, desk and high-backed chair, flag, bookcase, sofa set, a painting,
+      and a brass nameplate on the foyer wall by the door. */
+  private office(P: Parts, o: { s: number; c: P2; u: P2; n: P2; Lo: number; D: number; door: P2; title: string[] }, idx: number) {
+    const { c, u, n, Lo, D } = o;
+    const at = (t: number, q: number): P2 => [c[0] + u[0] * t + n[0] * q, c[1] + u[1] * t + n[1] * q];
+    const angU = Math.atan2(-u[1], u[0]), angN = Math.atan2(-n[1], n[0]);
+    const rect = rectPts(c[0], c[1], u[0], u[1], Lo / 2, D / 2);
+    // rectPts: corners 0,1 on the -normal side; the normal of rectPts is (-u.z, u.x) = n*s, so the foyer side is
+    // the -normal edge (0-1) when s = +1 and the +normal edge (2-3) when s = -1
+    const open: P2[] = o.s > 0 ? [rect[1], rect[2], rect[3], rect[0]] : [rect[3], rect[0], rect[1], rect[2]];
+    P.walls(P.plain, open, 0, 3.6, 0.3, 0xefe4cf, [], true, false);
+    P.walls(P.dark, open, 0.13, 1.15, 0.36, WOOD, [], false, false);          // teak dado
+    P.walls(P.dark, open, 3.3, 3.6, 0.36, 0x8a6a44, [], false, false);         // cornice
+    // the foyer wall seen from inside: plastered and panelled like the others (the stone face stays in the foyer)
+    const fe: P2[] = (o.s > 0 ? [rect[0], rect[1]] : [rect[2], rect[3]]).map((p) => [p[0] + n[0] * 0.07, p[1] + n[1] * 0.07] as P2);
+    const dr: Door[] = [{ x: o.door[0], z: o.door[1], w: 1.5, h: 2.7 }];
+    P.walls(P.plain, fe, 0, 3.6, 0.1, 0xefe4cf, dr, false, false);
+    P.walls(P.dark, fe, 0.13, 1.15, 0.16, WOOD, dr, false, false);
+    P.walls(P.dark, fe, 3.3, 3.6, 0.16, 0x8a6a44, dr, false, false);
+    this.floor(rect, carpetTex(['#5b2328', '#1f4a45', '#3a3358'][idx % 3], '#c9a24e'), 3);
+    P.plain.add(flat(rect, [], 3.6, false), 0xf6f1e6);
+    this.addCeiling(rect, 3.6);
+    this.lightStrips(at(-Lo / 2 + 1, 0), at(Lo / 2 - 1, 0), 3.55);
+    // doorway: teak architrave on the room side
+    const dIn: P2 = [o.door[0] + n[0] * 0.42, o.door[1] + n[1] * 0.42];
+    for (const sd of [-0.8, 0.8]) P.dark.box(0.12, 2.75, 0.14, WOOD, dIn[0] + u[0] * sd, 0.13 + 1.37, dIn[1] + u[1] * sd, angU);
+    P.dark.box(1.75, 0.14, 0.14, WOOD, dIn[0], 2.85, dIn[1], angU);
+    // desk, chair, visitors' chairs
+    const dk = at(0.7, 1.35);
+    P.dark.box(2.3, 0.07, 1.05, 0x4a2c16, dk[0], 0.86, dk[1], angU);
+    for (const sd of [-0.85, 0.85]) { const p = at(0.7 + sd, 1.35); P.dark.box(0.5, 0.7, 0.95, WOOD, p[0], 0.48, p[1], angU); }
+    const fr = at(0.7, 0.88); P.dark.box(1.3, 0.55, 0.05, WOOD, fr[0], 0.55, fr[1], angU);
+    P.solids.push(polySolid(rectPts(dk[0], dk[1], u[0], u[1], 1.2, 0.55), 0.9));
+    const ch = at(0.7, 2.2);
+    P.dark.box(0.62, 0.14, 0.6, 0x2a1a12, ch[0], 0.62, ch[1], angU);
+    const cb = at(0.7, 2.5); P.dark.box(0.66, 1.25, 0.14, 0x2a1a12, cb[0], 1.28, cb[1], angU);
+    P.dark.cyl(0.04, 0.04, 0.42, 0x222222, ch[0], 0.34, ch[1], 6);
+    for (const sd of [-0.75, 0.75]) {
+      const v = at(0.7 + sd, 0.15); P.dark.box(0.52, 0.1, 0.5, 0x6d1f2a, v[0], 0.58, v[1], angU);
+      const vb = at(0.7 + sd, -0.08); P.dark.box(0.52, 0.6, 0.08, 0x6d1f2a, vb[0], 0.9, vb[1], angU);
+      for (const lx of [-0.2, 0.2]) for (const lz of [-0.2, 0.2]) { const l = at(0.7 + sd + lx, 0.15 + lz); P.dark.box(0.04, 0.48, 0.04, 0x3b2716, l[0], 0.37, l[1]); }
+    }
+    // on the desk: monitor (facing the chair), files, nameplate, telephone, a desk flag
+    const mo = at(1.35, 1.55); P.dark.box(0.55, 0.36, 0.04, 0x15181c, mo[0], 1.13, mo[1], angU + 0.35);
+    P.dark.box(0.32, 0.12, 0.42, 0xd9cfb5, dk[0] - u[0] * 0.5, 0.96, dk[1] - u[1] * 0.5, angU + 0.1);
+    P.dark.box(0.3, 0.05, 0.4, 0x7a2430, dk[0] - u[0] * 0.15, 0.92, dk[1] - u[1] * 0.15, angU - 0.2);
+    const np = at(0.7, 1.0); P.dark.box(0.45, 0.1, 0.04, GOLD, np[0], 0.95, np[1], angU);
+    const ph = at(1.6, 1.25); P.dark.box(0.2, 0.08, 0.22, 0x1b1b1b, ph[0], 0.94, ph[1], angU);
+    const df = at(-0.2, 1.05); P.dark.cyl(0.008, 0.008, 0.35, 0xdddddd, df[0], 1.07, df[1], 4);
+    // the tricolour on a stand behind the chair
+    const fs = at(-0.9, 2.75);
+    P.dark.cyl(0.11, 0.14, 0.06, 0x8a6a2a, fs[0], 0.16, fs[1], 10);
+    P.plain.cyl(0.02, 0.02, 2.3, 0xd9c27a, fs[0], 1.28, fs[1], 6);
+    const fl = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.6), new THREE.MeshStandardMaterial({ map: tricolourTex(), side: THREE.DoubleSide, roughness: 0.8 }));
+    fl.position.set(fs[0] + u[0] * 0.46, 2.05, fs[1] + u[1] * 0.46); fl.rotation.y = Math.atan2(n[0], n[1]);
+    fl.rotation.z = -0.05; this.interior.add(fl);
+    // a painting above the chair, on the back wall
+    const pt = at(0.7, D / 2 - 0.17);
+    const pm = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.05), new THREE.MeshStandardMaterial({ map: paintingTex(idx), roughness: 0.8 }));
+    pm.position.set(pt[0], 2.35, pt[1]); pm.rotation.y = Math.atan2(-n[0], -n[1]); this.interior.add(pm);
+    const pf = at(0.7, D / 2 - 0.13); P.dark.box(1.85, 1.2, 0.04, GOLD, pf[0], 2.35, pf[1], angU);
+    // bookcase along the end wall by the desk, full of books
+    const bk = at(Lo / 2 - 0.3, 0.6), rnd = mulberry32(31 + idx);
+    P.dark.box(0.4, 2.3, 3.2, WOOD, bk[0], 0.13 + 1.15, bk[1], angU);
+    P.solids.push(polySolid(rectPts(bk[0], bk[1], u[0], u[1], 0.25, 1.65), 2.4));
+    for (let r = 0; r < 4; r++) for (let q = -1.45; q < 1.4;) {
+      const w = 0.04 + rnd() * 0.05, h = 0.26 + rnd() * 0.12, p = at(Lo / 2 - 0.52, 0.6 + q + w / 2);
+      P.dark.box(0.22, h, w, [0x7a2430, 0x2c4a6e, 0x2f5a3a, 0xc9a24e, 0x5a3a1c, 0xe8dcc0][Math.floor(rnd() * 6)], p[0], 0.35 + r * 0.52 + h / 2, p[1], angU);
+      q += w + 0.004;
+    }
+    // sofa set by the other end wall, a low table
+    const sf = at(-Lo / 2 + 0.6, 1.2);
+    P.dark.box(0.85, 0.45, 2.2, 0xe8dcc0, sf[0], 0.36, sf[1], angU);
+    const sb = at(-Lo / 2 + 0.25, 1.2); P.dark.box(0.2, 0.85, 2.2, 0xe8dcc0, sb[0], 0.55, sb[1], angU);
+    const tb = at(-Lo / 2 + 1.75, 1.2); P.dark.box(0.7, 0.42, 1.2, 0x4a2c16, tb[0], 0.34, tb[1], angU);
+    P.solids.push(polySolid(rectPts(sf[0] + u[0] * 0.5, sf[1] + u[1] * 0.5, u[0], u[1], 0.95, 1.15), 0.7));
+    // brass nameplate on the foyer wall beside the door, Hindi and English
+    const ns = [o.door[0] - u[0] * 1.45 - n[0] * 0.42, o.door[1] - u[1] * 1.45 - n[1] * 0.42];
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.42), new THREE.MeshStandardMaterial({ map: namePlate(o.title[1], o.title[0]), roughness: 0.35, metalness: 0.5 }));
+    plate.position.set(ns[0], 1.75, ns[1]); plate.rotation.y = Math.atan2(-n[0], -n[1]); this.interior.add(plate);
+    this.offices.push({ c, u, n, seat: ch, face: -Math.atan2(-n[1], -n[0]), staff: at(-0.6, 1.9), visit: [at(0.7 - 0.75, 0.15), at(0.7 + 0.75, 0.15)],
+      door: [o.door[0] - n[0] * 1.2, o.door[1] - n[1] * 1.2], title: o.title[0] });
+    this.staffSpots.push({ p: at(-0.8, -0.6), kind: 'office' });
+    void angN;
+  }
+
+  /** The media point outside the Makar Dwar: a bank of channel microphones, a steel barricade, cameras on tripods and
+      an outside-broadcast van with its dish. */
+  private mediaPoint(P: Parts, po: { x: number; z: number; dx: number; dz: number; ux: number; uz: number; D: number; W: number }) {
+    const at = (s: number, o: number): P2 => [po.x + po.ux * s + po.dx * o, po.z + po.uz * s + po.dz * o];
+    const ang = Math.atan2(-po.uz, po.ux), S0 = po.W / 2 + 7.5, O0 = po.D + 4.5;
+    const mic = at(S0, O0);
+    // the microphone stand: a pole with a cluster of channel mics and their coloured flags
+    P.dark.cyl(0.18, 0.22, 0.05, 0x222222, mic[0], 0.03, mic[1], 10);
+    P.dark.cyl(0.025, 0.025, 1.45, 0x2a2a2a, mic[0], 0.75, mic[1], 6);
+    const flags = [0xd32f2f, 0x1565c0, 0xf9a825, 0x2e7d32, 0x6a1b9a, 0xef6c00, 0x00838f, 0xffffff, 0xc2185b];
+    for (let k = 0; k < 9; k++) {
+      const a = (k / 9) * Math.PI - Math.PI / 2, r = 0.09 + (k % 2) * 0.05;
+      const p = [mic[0] + po.ux * Math.sin(a) * r * 1.8 + po.dx * 0.05, mic[1] + po.uz * Math.sin(a) * r * 1.8 + po.dz * 0.05];
+      const y = 1.45 + Math.cos(a) * r * 0.9;
+      P.dark.cyl(0.018, 0.022, 0.26, 0x1a1a1a, p[0] - po.dx * 0.1, y, p[1] - po.dz * 0.1, 6, 0, Math.PI / 2, Math.atan2(-po.dz, po.dx));
+      P.plain.box(0.075, 0.075, 0.075, flags[k], p[0] - po.dx * 0.16, y, p[1] - po.dz * 0.16, ang);
+    }
+    // steel barricade in front of the reporters (between them and the speaker)
+    for (let s = -3; s <= 3; s += 2) {
+      const b = at(S0 + s, O0 + 1.1);
+      P.plain.box(1.9, 0.05, 0.05, 0xb8bcc0, b[0], 1.0, b[1], ang).box(1.9, 0.05, 0.05, 0xb8bcc0, b[0], 0.35, b[1], ang);
+      for (const e of [-0.9, 0.9]) {
+        const l = [b[0] + po.ux * e, b[1] + po.uz * e];
+        P.plain.box(0.05, 1.0, 0.05, 0xb8bcc0, l[0], 0.5, l[1], ang).box(0.05, 0.05, 0.6, 0xb8bcc0, l[0], 0.03, l[1], ang);
+      }
+      for (let k = 0; k < 8; k++) { const v = [b[0] + po.ux * (-0.8 + k * 0.23), b[1] + po.uz * (-0.8 + k * 0.23)]; P.plain.box(0.02, 0.62, 0.02, 0xb8bcc0, v[0], 0.67, v[1], ang); }
+    }
+    P.solids.push(polySolid(rectPts(at(S0, O0 + 1.1)[0], at(S0, O0 + 1.1)[1], po.ux, po.uz, 4, 0.2), 1.0));
+    // cameras on tripods, a wider arc behind the reporters
+    const cams: { x: number; z: number; h: number }[] = [];
+    for (const s of [-3.2, -1.1, 1.1, 3.2]) {
+      const p = at(S0 + s, O0 + 4.2 + Math.abs(s) * 0.15), tx = mic[0] - p[0], tz = mic[1] - p[1], h = Math.atan2(tz, tx);
+      for (let k = 0; k < 3; k++) {
+        const a = (k / 3) * Math.PI * 2;
+        P.dark.cyl(0.012, 0.016, 1.45, 0x1a1a1a, p[0] + Math.cos(a) * 0.2, 0.7, p[1] + Math.sin(a) * 0.2, 4, Math.sin(a) * 0.15, -Math.cos(a) * 0.15);
+      }
+      P.dark.box(0.42, 0.24, 0.18, 0x202224, p[0], 1.52, p[1], -h);
+      P.dark.cyl(0.06, 0.07, 0.22, 0x0d0d0d, p[0] + Math.cos(h) * 0.3, 1.52, p[1] + Math.sin(h) * 0.3, 10, 0, Math.PI / 2, -h);
+      P.plain.box(0.18, 0.08, 0.12, 0xdcdcdc, p[0], 1.69, p[1], -h);
+      this.solids.push({ kind: 'circle', x: p[0], z: p[1], r: 0.3, top: 1.8 });
+      cams.push({ x: p[0] - Math.cos(h) * 0.55, z: p[1] - Math.sin(h) * 0.55, h });
+    }
+    // reporters behind the barricade, facing the microphones
+    const reporters: { x: number; z: number; h: number }[] = [];
+    for (const s of [-2.6, -1.6, -0.6, 0.5, 1.5, 2.5]) {
+      const p = at(S0 + s, O0 + 1.6 + (Math.abs(s) > 2 ? 0.3 : 0));
+      reporters.push({ x: p[0], z: p[1], h: Math.atan2(mic[1] - p[1], mic[0] - p[0]) });
+    }
+    // the outside-broadcast van: white body, cab, a satellite dish and a mast on the roof
+    const vn = at(S0 + 6, O0 + 13), va = ang;
+    P.plain.box(5.6, 2.3, 2.3, 0xf3f3f0, vn[0], 1.55, vn[1], va);
+    const cab = at(S0 + 9.2, O0 + 13); P.plain.box(1.6, 1.8, 2.25, 0xf3f3f0, cab[0], 1.3, cab[1], va);
+    P.glass.box(0.05, 0.8, 2.0, 0x26313a, cab[0] + po.ux * 0.8, 1.75, cab[1] + po.uz * 0.8, va);
+    P.plain.box(5.6, 0.3, 2.32, 0x1565c0, vn[0], 1.2, vn[1], va);
+    for (const w of [-1.9, 1.6, 3.2]) for (const sd of [-1.05, 1.05]) {
+      const p = at(S0 + 6 + w, O0 + 13 + sd);
+      P.dark.cyl(0.42, 0.42, 0.3, 0x141414, p[0], 0.42, p[1], 12, 0, Math.PI / 2, Math.atan2(-po.dz, po.dx));
+    }
+    P.plain.cyl(0.9, 0.9, 0.08, 0xeeeeee, vn[0], 3.3, vn[1], 18, 0, 0.9, Math.atan2(-po.uz, po.ux));
+    P.dark.cyl(0.04, 0.04, 0.9, 0x666666, vn[0], 2.9, vn[1], 6);
+    const ms = at(S0 + 4, O0 + 13); P.plain.cyl(0.05, 0.07, 4, 0xcccccc, ms[0], 4.7, ms[1], 6);
+    this.solids.push(polySolid(rectPts(at(S0 + 6.8, O0 + 13)[0], at(S0 + 6.8, O0 + 13)[1], po.ux, po.uz, 3.7, 1.25), 3.2));
+    this.media = { mic, dx: po.dx, dz: po.dz, speaker: at(S0, O0 - 0.55), reporters, cams };
+  }
 
   private glassBox(x: number, y: number, z: number, w: number, h: number, d: number) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: 0xcfe6f0, transparent: true, opacity: 0.25, roughness: 0.05, metalness: 0.1, depthWrite: false }));
@@ -719,7 +995,7 @@ export class Estate {
       const s = L / 2, cx = a[0] + ux * s + nx * 0.46, cz = a[1] + uz * s + nz * 0.46;
       if (doors.some((d) => Math.hypot(d.x - cx, d.z - cz) < d.w / 2 + 4.5)) continue;
       const w = Math.min(10, L - 4), h = w / 2;
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: muralTex(seed++), roughness: 0.8 }));
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: paintingTex(seed++), roughness: 0.8 }));
       m.position.set(cx, 2.6 + h / 2, cz);
       m.rotation.y = Math.atan2(nx, nz);
       this.interior.add(m);
@@ -1105,6 +1381,17 @@ export class Estate {
     };
     add(P.red, M.red); add(P.buff, M.buff); add(P.roof, M.roof, false); add(P.glass, M.glass, false); add(P.plain, M.plain); add(P.dark, M.dark);
     add(this.lawnB, M.lawn, false); add(this.paveB, M.pave, false); add(this.pathB, M.path, false);
+    if (this.winPos.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(this.winPos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(this.winUv, 2));
+      g.computeVertexNormals();
+      const tex = windowAtlas();
+      const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.18, metalness: 0.35, envMapIntensity: 1.3, emissiveMap: tex, emissive: 0x2a2116, side: THREE.DoubleSide }));
+      m.receiveShadow = true;
+      into.add(m);
+      this.winPos = []; this.winUv = []; this.winN = [];
+    }
     if (this.jaliQuads.length) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(this.jaliQuads, 3));
@@ -1202,4 +1489,39 @@ function clearOfRoads(fence: P2[], roads: { p: P2[]; w: number; b: 0 | 1; d?: 0 
     if (Math.abs(cross) / L > 0.08) out.push(b);
   }
   return out.length > 2 ? out : pts;
+}
+
+/** Four kinds of window in one texture: bronze frame with two mullions and a transom; the glass reflects the sky
+    (light at the top, darker low down, a soft diagonal sheen); behind it nothing, cream curtains, blinds, or a
+    lamplit room. */
+let winTex: THREE.Texture | null = null;
+function windowAtlas(): THREE.Texture {
+  if (winTex) return winTex;
+  const S = 512, H = S / 2, cv = document.createElement('canvas'); cv.width = cv.height = S;
+  const c = cv.getContext('2d')!;
+  for (let k = 0; k < 4; k++) {
+    const ox = (k % 2) * H, oy = Math.floor(k / 2) * H, f = 12, w = H - 2 * f;
+    c.fillStyle = '#3a2c1e'; c.fillRect(ox, oy, H, H);
+    // glass: sky reflection
+    const gr = c.createLinearGradient(0, oy + f, 0, oy + H - f);
+    gr.addColorStop(0, '#b9cad6'); gr.addColorStop(0.45, '#7d94a5'); gr.addColorStop(1, '#3c4b57');
+    c.fillStyle = gr; c.fillRect(ox + f, oy + f, w, w);
+    // what is behind it
+    if (k === 1) { for (const sd of [0, 1]) { const g2 = c.createLinearGradient(ox + f + sd * w * 0.68, 0, ox + f + sd * w * 0.68 + w * 0.32, 0); g2.addColorStop(0, '#e9dfc9'); g2.addColorStop(0.5, '#cfc2a6'); g2.addColorStop(1, '#e9dfc9'); c.globalAlpha = 0.85; c.fillStyle = g2; c.fillRect(ox + f + sd * w * 0.68, oy + f, w * 0.32, w); } }
+    if (k === 2) { c.globalAlpha = 0.7; for (let y = oy + f; y < oy + f + w * 0.55; y += 7) { c.fillStyle = '#d8d2c2'; c.fillRect(ox + f, y, w, 4); } }
+    if (k === 3) { const g3 = c.createRadialGradient(ox + H / 2, oy + H * 0.7, 4, ox + H / 2, oy + H * 0.7, w * 0.7); g3.addColorStop(0, '#f6d58f'); g3.addColorStop(1, 'rgba(160,110,50,0.2)'); c.globalAlpha = 0.75; c.fillStyle = g3; c.fillRect(ox + f, oy + f, w, w); }
+    c.globalAlpha = 1;
+    // sheen
+    c.save(); c.beginPath(); c.rect(ox + f, oy + f, w, w); c.clip();
+    c.globalAlpha = 0.18; c.fillStyle = '#ffffff'; c.beginPath(); c.moveTo(ox + f + w * 0.1, oy + H - f); c.lineTo(ox + f + w * 0.45, oy + f); c.lineTo(ox + f + w * 0.62, oy + f); c.lineTo(ox + f + w * 0.27, oy + H - f); c.fill();
+    c.restore(); c.globalAlpha = 1;
+    // mullions and transom
+    c.fillStyle = '#2e2216';
+    for (const t of [1 / 3, 2 / 3]) c.fillRect(ox + f + w * t - 3, oy + f, 6, w);
+    c.fillRect(ox + f, oy + f + w * 0.28 - 3, w, 6);
+    c.strokeStyle = '#5a4630'; c.lineWidth = 3; c.strokeRect(ox + f - 1.5, oy + f - 1.5, w + 3, w + 3);
+  }
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  winTex = t;
+  return t;
 }

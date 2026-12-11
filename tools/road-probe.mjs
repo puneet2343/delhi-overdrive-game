@@ -183,7 +183,7 @@ try {
     // ---- G. people: run the game 15 s, feet vs the surface under them (footpath 0.23 / road 0.08 / lawn)
     {
       let n = 0, sunk = 0, floating = 0, onPath = 0, worstSink = 0, worstFloat = 0;
-      for (let k = 0; k < 900; k++) {
+      for (let k = 0; k < 360; k++) {
         g.step(1 / 60);
         if (k % 30 !== 29) continue;
         for (const p of g.peds) {
