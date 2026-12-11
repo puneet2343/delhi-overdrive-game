@@ -34,6 +34,8 @@ interface Variant {
   parts?: Record<string, RegExp>;
   /** the steering wheel's parts (name of the part or a parent): turned with the front wheels */
   steerRe?: RegExp;
+  /** the steering wheel is modelled into one mesh with the dashboard: the mesh (name of it or a parent) to cut it out of */
+  steerRing?: RegExp;
   /** dial needles: [test for the needle's own node (its origin is the hub), calibration: [reading (km/h or rpm),
    *  degrees clockwise from the needle's modelled position, as the driver sees it], ascending] */
   needles?: { speedo?: [RegExp, [number, number][]]; tacho?: [RegExp, [number, number][]] };
@@ -58,7 +60,7 @@ const VARIANTS: Record<VType, Variant[]> = {
     { file: 'wagonr', name: 'Maruti Suzuki WagonR', length: 3.6, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i, steerRe: /^steering_ok$/i },
     { file: 'polo', name: 'Volkswagen Polo', length: 3.97, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i, steerRe: /^steering_ok$/i, needles: { speedo: [/^speedook$/i, [[0, 0], [40, 60], [90, 120], [160, 180], [230, 240], [245, 255]]] } },
     { file: 'superb', name: 'Skoda Superb', length: 4.86, flip: true, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
-    { file: 'fortuner', name: 'Toyota Fortuner', length: 4.8, flip: true, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
+    { file: 'fortuner', name: 'Toyota Fortuner', length: 4.8, flip: true, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i, steerRing: /(^|\s)(painel|interior)/i },
     { file: 'endeavour', name: 'Ford Endeavour', length: 4.9, flip: true, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i, steerRe: /^volante$/i },
   ],
   police: [{ file: 'dpolice', name: 'Police Car', length: 4.9, wheelRe: /^Object_(29|31|33|35)$/, doors: 4, flip: true }],   // Delhi PCR-style car
@@ -166,6 +168,7 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
       for (let i = 0; o && i < 8; i++, o = o.parent) chain += o.name + ' ';
       if (v.doorRe.test(chain)) mesh.userData.doorPart = true;
     }
+    if (v.steerRing && !mesh.userData.wheel) { let chain = ''; for (let o: THREE.Object3D | null = m, i = 0; o && i < 4; i++, o = o.parent) chain += o.name + ' '; if (v.steerRing.test(chain)) mesh.userData.ringSrc = true; }
     for (const [k, re] of Object.entries(v.parts ?? {})) if (re.test(m.name)) mesh.userData.part = k;
     mesh.castShadow = true; mesh.receiveShadow = false;
     g.add(mesh);
@@ -206,6 +209,7 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
   for (const w of parts) g.remove(w);
   const named = g.children.filter((c) => c.userData.part) as THREE.Mesh[];
   for (const m of named) g.remove(m);
+  if (v.steerRing) for (const m of cutSteeringRing(g)) g.add(m);
   const steerParts = g.children.filter((c) => c.userData.steerPart) as THREE.Mesh[];
   for (const m of steerParts) g.remove(m);
   const needleParts = g.children.filter((c) => c.userData.needle) as THREE.Mesh[];
@@ -319,6 +323,82 @@ function thinAxis(pts: THREE.Vector3[], flip: boolean): THREE.Vector3 {
  *  least, from their covariance), its centre (the middle of the rim's extent in that plane, so a heavy bottom
  *  spoke does not pull it off) and radius. Everything else lying inside that disc (airbag / hub, spokes, buttons,
  *  badge) turns with it; the column and the dashboard behind it stay. The axis points back at the driver. */
+/** A steering wheel modelled into one mesh with the dashboard: split that mesh into its connected pieces, find the
+ *  ring the size of a steering wheel at hand height, and take it out together with every piece inside its disc (hub,
+ *  spokes, badge), as the wheel's own parts. */
+function cutSteeringRing(g: THREE.Group): THREE.Mesh[] {
+  const out: THREE.Mesh[] = [];
+  const srcs = g.children.filter((c) => (c as THREE.Mesh).isMesh && c.userData.ringSrc) as THREE.Mesh[];
+  type Comp = { m: THREE.Mesh; tris: number[]; c: THREE.Vector3; n: THREE.Vector3; R: number; ring: boolean };
+  const comps: Comp[] = [];
+  for (const m of srcs) {
+    const geo = m.geometry, pos = geo.attributes.position, nv = pos.count;
+    const index = geo.index ? geo.index.array : null, nt = (index ? index.length : nv) / 3;
+    const vi = (t: number, j: number) => (index ? index[t * 3 + j] : t * 3 + j);
+    const par = new Int32Array(nv); for (let i = 0; i < nv; i++) par[i] = i;
+    const find = (i: number) => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
+    const uni = (a: number, b: number) => { a = find(a); b = find(b); if (a !== b) par[a] = b; };
+    const at = new Map<string, number>();
+    for (let i = 0; i < nv; i++) { const k = `${Math.round(pos.getX(i) * 2e3)},${Math.round(pos.getY(i) * 2e3)},${Math.round(pos.getZ(i) * 2e3)}`; const o = at.get(k); if (o === undefined) at.set(k, i); else uni(i, o); }
+    for (let t = 0; t < nt; t++) { uni(vi(t, 0), vi(t, 1)); uni(vi(t, 0), vi(t, 2)); }
+    const byRoot = new Map<number, number[]>();
+    for (let t = 0; t < nt; t++) { const r = find(vi(t, 0)); let l = byRoot.get(r); if (!l) byRoot.set(r, l = []); l.push(t); }
+    for (const tris of byRoot.values()) {
+      const pts: THREE.Vector3[] = [];
+      const step = Math.max(1, Math.floor(tris.length / 300));
+      for (let i = 0; i < tris.length; i += step) for (let j = 0; j < 3; j++) pts.push(new THREE.Vector3().fromBufferAttribute(pos, vi(tris[i], j)));
+      const bb = new THREE.Box3().setFromPoints(pts), sz = bb.getSize(new THREE.Vector3());
+      const c = bb.getCenter(new THREE.Vector3());
+      let n = new THREE.Vector3(1, 0, 0), R = 0, ring = false;
+      if (sz.length() < 0.8 && sz.length() > 0.25 && pts.length >= 24) {
+        const C = [0, 0, 0, 0, 0, 0];
+        for (const p of pts) { const x = p.x - c.x, y = p.y - c.y, z = p.z - c.z; C[0] += x * x; C[1] += x * y; C[2] += x * z; C[3] += y * y; C[4] += y * z; C[5] += z * z; }
+        const tr = C[0] + C[3] + C[5];
+        for (let i = 0; i < 60; i++) n = new THREE.Vector3((tr - C[0]) * n.x - C[1] * n.y - C[2] * n.z, -C[1] * n.x + (tr - C[3]) * n.y - C[4] * n.z, -C[2] * n.x - C[4] * n.y + (tr - C[5]) * n.z).normalize();
+        let thick = 0, inner = 0;
+        for (const p of pts) { const d = p.clone().sub(c), ax = d.dot(n); thick = Math.max(thick, Math.abs(ax)); R = Math.max(R, Math.sqrt(Math.max(0, d.lengthSq() - ax * ax))); }
+        for (const p of pts) { const d = p.clone().sub(c), ax = d.dot(n); if (Math.sqrt(Math.max(0, d.lengthSq() - ax * ax)) < R * 0.6) inner++; }
+        // a rim: 30-52 cm across, thin, round (no points in the middle), at hand height, tilted towards the driver
+        ring = R > 0.15 && R < 0.26 && thick < 0.07 && inner < pts.length * 0.12 && c.y > 0.6 && c.y < 1.4 && Math.abs(n.x) > 0.5;
+      }
+      comps.push({ m, tris, c, n, R, ring });
+    }
+  }
+  const rings = comps.filter((q) => q.ring);
+  if (!rings.length) { console.warn('steering ring not found', srcs.map((m) => m.name)); return out; }
+  // the driver's: the largest ring (a horn pad or a speaker grille is smaller)
+  const rim = rings.sort((a, b) => b.R - a.R)[0];
+  const take = new Map<THREE.Mesh, Set<number>>();
+  for (const q of comps) {
+    let inside = q === rim;
+    if (!inside) {
+      const pos = q.m.geometry.attributes.position, idx = q.m.geometry.index?.array;
+      let ok = 0, all = 0;
+      for (let i = 0; i < q.tris.length; i += Math.max(1, Math.floor(q.tris.length / 100))) for (let j = 0; j < 3; j++) {
+        const p = new THREE.Vector3().fromBufferAttribute(pos, idx ? idx[q.tris[i] * 3 + j] : q.tris[i] * 3 + j).sub(rim.c);
+        const ax = p.dot(rim.n), rad = Math.sqrt(Math.max(0, p.lengthSq() - ax * ax)); all++;
+        if (rad <= rim.R * 1.03 && Math.abs(ax) < 0.09) ok++;
+      }
+      inside = all > 0 && ok >= all * 0.97;
+    }
+    if (inside) { let s = take.get(q.m); if (!s) take.set(q.m, s = new Set()); for (const t of q.tris) s.add(t); }
+  }
+  for (const [m, tset] of take) {
+    const geo = m.geometry, idx = geo.index?.array, nt = (idx ? idx.length : geo.attributes.position.count) / 3;
+    const keep: number[] = [], got: number[] = [];
+    for (let t = 0; t < nt; t++) for (let j = 0; j < 3; j++) (tset.has(t) ? got : keep).push(idx ? idx[t * 3 + j] : t * 3 + j);
+    const part = new THREE.BufferGeometry();
+    for (const name of Object.keys(geo.attributes)) {
+      const a = geo.attributes[name] as THREE.BufferAttribute, k = a.itemSize, arr = new Float32Array(got.length * k);
+      got.forEach((v, i) => { for (let q = 0; q < k; q++) arr[i * k + q] = a.getComponent(v, q); });
+      part.setAttribute(name, new THREE.BufferAttribute(arr, k));
+    }
+    geo.setIndex(keep);
+    const pm = new THREE.Mesh(part, m.material); pm.userData.steerPart = true; out.push(pm);
+  }
+  return out;
+}
+
 function steeringPivot(rim: THREE.Mesh[], g: THREE.Group, flip: boolean): THREE.Object3D | null {
   const pts: THREE.Vector3[] = [];
   const sample = (m: THREE.Mesh, max: number, out: THREE.Vector3[]) => {

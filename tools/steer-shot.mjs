@@ -5,7 +5,7 @@ const [outDir = 'out', shotDir = 'steershots', list = 'ciaz,wagonr,polo,endeavou
 fs.mkdirSync(shotDir, { recursive: true });
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png', '.glb': 'model/gltf-binary', '.webp': 'image/webp' };
 const server = http.createServer((req, res) => { let p = decodeURIComponent(req.url.split('?')[0]); if (p.endsWith('/')) p += 'index.html'; const f = path.resolve(outDir, '.' + p); fs.readFile(f, (err, data) => { if (err) { res.writeHead(404).end(); return; } res.writeHead(200, { 'content-type': types[path.extname(f)] || 'application/octet-stream' }).end(data); }); }).listen(4396);
-const browser = await puppeteer.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, protocolTimeout: 600000, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio'] });
+const browser = await puppeteer.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, protocolTimeout: 600000, args: [...(process.env.CPU ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--use-angle=d3d11', '--enable-gpu']), '--ignore-gpu-blocklist', '--mute-audio'] });
 try {
   const page = await browser.newPage();
   const errs = []; page.on('pageerror', (e) => errs.push(e.message));
@@ -29,7 +29,7 @@ try {
     }, model);
     console.log(JSON.stringify(info));
     if (info.err) continue;
-    for (const [tag, s] of [['L', -1], ['C', 0], ['R', 1], ['H', 0]]) {
+    for (const [tag, s] of [['C', 0], ['L', -1], ['R', 1], ['H', 0]]) {
       await page.evaluate((s, hide) => {
         const g = window.__game, v = window.__sv;
         const { Vehicle } = window.__dbg;

@@ -12,7 +12,7 @@ const browser = await puppeteer.launch({ executablePath: 'C:/Program Files/Googl
 try {
   const page = await browser.newPage();
   const errs = []; page.on('pageerror', (e) => errs.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errs.push(m.type() + ': ' + m.text()); });
+  page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning' || m.type() === 'warn') errs.push(m.type() + ': ' + m.text()); });
   await page.setViewport({ width: 900, height: 560 });
   await page.evaluateOnNewDocument(() => { localStorage.setItem('do_hud_off', '1'); });
   await page.goto(`http://localhost:${port}/`, { waitUntil: 'load' });
@@ -67,5 +67,5 @@ try {
     }
     await page.evaluate(() => { const g = window.__game; g.scene.remove(window.__mv.group); });
   }
-  console.log('errors', errs.length ? errs.slice(0, 6) : 'none');
+  console.log('errors', errs.length ? errs.slice(0, 12) : 'none');
 } finally { await browser.close(); server.close(); }
