@@ -383,6 +383,8 @@ export class Vehicle {
   aggr = Math.random() < 0.25 ? 0.7 + Math.random() * 0.3 : Math.random() * 0.4;
   /** police car stopped, officers out on foot */
   deployed = false;
+  /** police crew out on foot: nobody sits in it (no seated driver drawn) */
+  crewOut = false;
   stuckT = 0; reverseT = 0;
   path: { x: number; z: number }[] = []; pathT = 0;
   lastImpact = 0;
@@ -1236,7 +1238,7 @@ export class Vehicle {
   }
   /** A real person at the wheel while someone drives it (created lazily, only near the camera). */
   private updateSeat() {
-    const want = this.realModel && !this.wrecked && !this.flipped && (this.driver === 'ai' || this.driver === 'police' || this.driver === 'player' || this.occDead);
+    const want = this.realModel && !this.wrecked && !this.flipped && !this.crewOut && (this.driver === 'ai' || this.driver === 'police' || this.driver === 'player' || this.occDead);
     const dCam = Math.hypot(this.x - Vehicle.cam.x, this.z - Vehicle.cam.z), near = dCam < 45;
     if (!want || !near) {
       if (this.seat) this.seat.visible = false;

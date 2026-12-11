@@ -64,6 +64,7 @@ export class Human {
 
   constructor(look: Look = pick(['man', 'man', 'kurta', 'sari'] as Look[])) {
     this.real = humanModel(look === 'player');
+    if (look === 'player') { this.stride = 1; this.posture = 0; this.idleRate = 1; }   // tuned to the player's speeds
     if (this.real) {
       // realistic rigged model; the box limbs below are unused placeholders
       this.legL = this.legR = this.armL = this.armR = new THREE.Mesh();
@@ -149,18 +150,22 @@ export class Human {
       this.animTick = 0; dt = this.animAcc; this.animAcc = 0;
       this.poseNo++;
       if (this.dying) { r.mixer.update(dt); return; }
-      // idle <-> walk <-> run blended by ground speed; each cycle plays at a rate matching the speed
-      const move = Math.min(1, speed / 0.45);
+      // idle <-> walk <-> run blended by ground speed. Each cycle plays at exactly the rate this person's own
+      // stride needs for that speed (feet planted, no sliding): a slow shuffle is a slow cycle, not a fast one
+      // that skates. Everyone has their own stride, so a crowd never steps in time.
+      const sw = r.walkSpeed * this.stride, sr = r.runSpeed * this.stride;
+      const m0 = Math.min(1, speed / 0.7), move = m0 * m0 * (3 - 2 * m0);
       // walk up to ~2 m/s, all jog/run from ~2.8 (no fast-forwarded walk cycle mixed into a jog: that looked robotic)
       const runW = r.run ? Math.min(1, Math.max(0, (speed - 1.9) / 0.9)) : 0;
       const walkW = move * (1 - runW);
-      if (r.walk) { r.walk.setEffectiveWeight(walkW); r.walk.timeScale = Math.max(0.55, Math.min(r.run ? 1.5 : 2.4, speed / r.walkSpeed)); }
+      if (r.walk) { r.walk.setEffectiveWeight(walkW); r.walk.timeScale = Math.max(0.3, Math.min(r.run ? 1.6 : 2.4, speed / sw)); }
       // faster running = longer strides as well as quicker steps, so the cycle speeds up less than the body
-      if (r.run) { r.run.setEffectiveWeight(runW); r.run.timeScale = Math.max(0.72, Math.min(1.3, Math.pow(Math.max(speed, 0.1) / r.runSpeed, 0.75))); }
-      if (r.idle) r.idle.setEffectiveWeight(1 - move);
+      if (r.run) { r.run.setEffectiveWeight(runW); r.run.timeScale = Math.max(0.72, Math.min(1.35, Math.pow(Math.max(speed, 0.1) / sr, 0.75))); }
+      if (r.idle) { r.idle.setEffectiveWeight(1 - move); r.idle.timeScale = this.idleRate; }
       else if (r.walk && move < 0.05) { r.walk.setEffectiveWeight(1); r.walk.timeScale = 0; }
-      // lean into turns and forward when running
+      // bank into turns; own posture (upright / stooped), leaning forward into a run, a jolt back when hit
       this.body.rotation.x = this.lean;
+      this.body.rotation.z = -(this.posture + runW * 0.09) + this.flinch;
       r.mixer.update(dt);
       return;
     }
@@ -172,6 +177,8 @@ export class Human {
   }
   dying = false;
   lean = 0;
+  /** this person's stride (x walk/run cycle length), idle sway rate, forward stoop (rad) and hit jolt (rad) */
+  stride = 0.88 + Math.random() * 0.24; idleRate = 0.8 + Math.random() * 0.4; posture = (Math.random() - 0.4) * 0.07; flinch = 0;
   private fallAxis = new THREE.Vector3(0, 0, -1);
   /** Play the death animation (shot). Returns false if this model has none. */
   die(): boolean {
@@ -300,6 +307,19 @@ export class Ped {
   post: { x: number; z: number; h: number } | null = null;
   /** shown under the name tag instead of the role (e.g. 'Zomato delivery partner') */
   job = '';
+  /** own running pace (m/s): an uncle-ji can't sprint like a jogger */
+  runSp = 3.9 + Math.random() * 1.1;
+  /** heard gunfire: reacts after a short, personal delay (s), in its own way */
+  reactIn = 0; private reactKind: 'flee' | 'cover' | 'freeze' = 'flee'; reactX = 0; reactZ = 0;
+  /** hiding from a shooter behind something solid: the spot, seconds left, crouched there with hands over the head */
+  coverT = 0; coverX = 0; coverZ = 0; cowering = false;
+  /** a small side-step to pass someone on the footpath (world offset, fades) */
+  nudgeX = 0; nudgeZ = 0;
+  /** Police on foot. copState: getting out / behind the car / moving up / walking up to arrest / searching / going back.
+      seeT: how long they have had you in sight; lostT: since they last saw you; lastX/Z: where that was (all they know);
+      aimT: reaction before the first shot; burst: shots left in this burst; recoil: gun kick (0-1). */
+  copState: '' | 'exit' | 'cover' | 'engage' | 'approach' | 'search' | 'return' = '';
+  seeT = 0; lostT = 0; lastX = 0; lastZ = 0; aimT = 1; burst = 0; recoil = 0; searchT = 0; copDriver = false;
   get roleLabel() { return this.job || (this.cop ? 'Delhi Police officer' : ROLES[this.role].label); }
   get maxHp() { return this.cop ? 150 : ROLES[this.role].hp; }
   /** Give this person a name and a job (sets speed, habits, courage, weapon, health). */
@@ -315,6 +335,75 @@ export class Ped {
     this.hp = d.hp;
     this.keepDist = this.armed ? 9 + Math.random() * 4 : 1.15;
     this.nextPause = (6 + Math.random() * 25) / d.pause;
+    const run: Partial<Record<RoleId, [number, number]>> = { elder: [2.3, 2.9], jogger: [5.0, 5.6], tourist: [3.3, 4.1], business: [3.5, 4.3], labourer: [4.4, 5.2], vendor: [3.6, 4.4] };
+    const rr = run[role] ?? [3.9, 5.0];
+    this.runSp = rr[0] + Math.random() * (rr[1] - rr[0]);
+    if (role === 'elder') this.human.posture = 0.08 + Math.random() * 0.06;   // a little stooped
+    else if (role === 'jogger' || role === 'business') this.human.posture = -0.02 + Math.random() * 0.03;   // upright
+  }
+
+  /** Heard gunfire from (x, z), d metres away (seen: had a clear view of it). The body reacts first (stop, turn
+      to the noise), then each person does their own thing: runs, ducks behind something solid, or stands
+      frozen a moment longer before running. Nearer = quicker and more likely to dive for cover. */
+  hearShot(x: number, z: number, d: number, seen: boolean) {
+    if (this.down > 0 || this.angryT > 0 || this.cop) return;
+    if (this.coverT > 0) { this.coverT = Math.max(this.coverT, 2.5 + Math.random() * 2); return; }   // stays down
+    if (this.fleeT > 0 || this.runT > 0 || this.reactIn > 0) return;
+    this.reactX = x; this.reactZ = z;
+    const r = Math.random();
+    if (this.armed && d < 30) this.reactKind = 'flee';   // panic() turns an armed one round to fight
+    else if (d < 9) this.reactKind = r < 0.6 ? 'flee' : r < 0.85 ? 'cover' : 'freeze';
+    else if (d < 28) this.reactKind = r < 0.42 ? 'cover' : r < 0.82 ? 'flee' : 'freeze';
+    else this.reactKind = r < 0.45 ? 'freeze' : r < 0.8 ? 'flee' : 'cover';
+    // startle (~0.2 s) + working out what and where it was (longer far away, or when they didn't see it)
+    this.reactIn = 0.12 + Math.random() * 0.25 + d * 0.01 + (seen ? 0 : 0.3)
+      + (this.reactKind === 'freeze' ? 0.8 + Math.random() * 1.8 : 0);
+    // stop and look towards the noise at once
+    this.watchX = x; this.watchZ = z; this.watchT = Math.max(this.watchT, this.reactIn);
+    this.pauseT = Math.max(this.pauseT, this.reactIn); this.chatWith = null;
+  }
+  /** cars standing still right now (set by the game each frame): they make good cover too */
+  static parked: { x: number; z: number; r: number }[] = [];
+  /** Something solid between them and the shooter, a few metres away: a tree, a pillar, a wall corner, a parked car. */
+  findCover(world: World, sx: number, sz: number): boolean {
+    const near = Ped.parked.filter((c) => Math.abs(c.x - this.x) < 14 && Math.abs(c.z - this.z) < 14);
+    const c = world.coverSpot(this.x, this.z, sx, sz, 11, near);
+    if (!c) return false;
+    this.coverX = c.x; this.coverZ = c.z;
+    this.coverT = 4 + Math.random() * 5; this.cowering = false; this.fleeT = 0; this.runT = 0; this.chatWith = null; this.pauseT = 0;
+    return true;
+  }
+
+  /** A police officer on foot moving to (gx, gz) at up to `want` m/s, facing (fx, fz) when walking or standing
+      (gun on the suspect) and the way they run when running. Human turn rate, eased speed, walls in the way. */
+  copStep(dt: number, world: World, gx: number, gz: number, fx: number, fz: number, want: number) {
+    this.reactCool -= dt; this.hitCool -= dt;
+    const dx = gx - this.x, dz = gz - this.z, l = Math.hypot(dx, dz);
+    const sp = l > 0.35 ? Math.min(want, l * 2.2) : 0;
+    this.curSpd += (sp - this.curSpd) * Math.min(1, dt * (sp > this.curSpd ? 3.2 : 6));
+    let mx = l > 1e-3 ? dx / l : 0, mz = l > 1e-3 ? dz / l : 0;
+    if (this.detourT > 0) { const k = this.detourSign, ox = mx; mx = mx * 0.25 - mz * k; mz = mz * 0.25 + ox * k; const ml = Math.hypot(mx, mz) || 1; mx /= ml; mz /= ml; }
+    this.x += mx * this.curSpd * dt; this.z += mz * this.curSpd * dt;
+    const p = { x: this.x, z: this.z };
+    if (world.resolveCircle(p, 0.3).hit && this.detourT <= 0) { this.detourSign = Math.random() < 0.5 ? 1 : -1; this.detourT = 0.8; }
+    this.detourT -= dt;
+    this.x = p.x; this.z = p.z;
+    const th = this.curSpd > 2.6 ? Math.atan2(mz, mx) : Math.atan2(fz - this.z, fx - this.x);
+    this.turnTo(th, dt, 5);
+    this.human.flinch *= Math.exp(-dt * 7);
+    this.human.animate(dt, this.curSpd);
+    this.sync();
+  }
+  /** turn towards heading th at a human rate (rad/s), banking a little into the turn */
+  private turnTo(th: number, dt: number, rate: number) {
+    let d = th - this.h;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    this.turnErr = d;
+    const step = Math.max(-rate * dt, Math.min(rate * dt, d * Math.min(1, dt * 6)));
+    this.h += step;
+    const bank = Math.max(-0.1, Math.min(0.1, (step / Math.max(dt, 1e-3)) * this.curSpd * 0.025));
+    this.human.lean += (bank - this.human.lean) * Math.min(1, dt * 6);
   }
   /** Someone pointed a gun at them: most freeze with their hands up, a few brave ones charge. */
   aimedAt(fromX: number, fromZ: number) {
@@ -325,7 +414,7 @@ export class Ped {
     this.fleeX = fromX; this.fleeZ = fromZ;   // remembered, to face and then run from
   }
 
-  spawn(world: World, px: number, pz: number, minD: number, maxD: number, rnd = Math.random): boolean {
+  spawn(world: World, px: number, pz: number, minD: number, maxD: number, rnd = Math.random, ok?: (x: number, z: number) => boolean): boolean {
     roadGrid(world);   // built once, during loading
     const roads = world.map.roads;
     for (let tries = 0; tries < 300; tries++) {
@@ -343,6 +432,7 @@ export class Ped {
       const dd = Math.hypot(x - px, z - pz);
       if (dd < minD || dd > maxD) continue;
       if (world.solidAt(x, z, 0.4)) continue;
+      if (ok && !ok(x, z)) continue;   // never pops up where you are looking
       this.road = r; this.cum = cum; this.s = s; this.side = side; this.dir = rnd() < 0.5 ? 1 : -1;
       this.offset = off;
       this.speed = 1.0 + rnd() * 0.7;
@@ -454,7 +544,22 @@ export class Ped {
     }
     let mvx: number, mvz: number, spd = this.speed;
     this.reactCool -= dt;
-    if (this.surrenderT > 0) {   // hands up, facing the gun; then run
+    this.human.flinch *= Math.exp(-dt * 7);
+    // gunfire heard a moment ago: now they act on it
+    if (this.reactIn > 0 && (this.reactIn -= dt) <= 0) {
+      if (!(this.reactKind === 'cover' && !this.armed && this.findCover(world, this.reactX, this.reactZ))) this.panic(this.reactX, this.reactZ);
+    }
+    if (this.coverT > 0 && this.surrenderT <= 0 && this.angryT <= 0) {   // to the cover spot, then crouch there
+      this.coverT -= dt; this.away = true; this.pauseT = 0;
+      const dx = this.coverX - this.x, dz = this.coverZ - this.z, l = Math.hypot(dx, dz);
+      if (l < 0.45) this.cowering = true;
+      const want = this.cowering ? 0 : Math.min(this.runSp, 1 + l * 3);
+      this.curSpd += (want - this.curSpd) * Math.min(1, dt * 6);
+      if (l > 0.01) { this.x += (dx / l) * Math.min(l, this.curSpd * dt); this.z += (dz / l) * Math.min(l, this.curSpd * dt); }
+      // crouched facing the wall (back to the danger is the instinct); running there: face the way they run
+      if (this.cowering) { mvx = this.coverX - this.reactX; mvz = this.coverZ - this.reactZ; } else { mvx = dx; mvz = dz; }
+      if (this.coverT <= 0) { this.cowering = false; this.panic(this.reactX, this.reactZ); }   // a lull: now run for it
+    } else if (this.surrenderT > 0) {   // hands up, facing the gun; then run
       this.surrenderT -= dt;
       this.curSpd += (0 - this.curSpd) * Math.min(1, dt * 8);
       mvx = this.fleeX - this.x; mvz = this.fleeZ - this.z;
@@ -466,7 +571,7 @@ export class Ped {
       const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
       this.pushIn -= dt;
       const kd = this.pushIn > 0 ? Math.min(this.keepDist, 3) : this.keepDist;   // no clear shot: close in
-      let want = l > kd ? (l > kd + 4 ? 4.6 : 2.2) : 0, mx = dx, mz = dz;
+      let want = l > kd ? (l > kd + 4 ? this.runSp : 2.2) : 0, mx = dx, mz = dz;
       // armed and in range: side-step now and then instead of standing like a post
       if (this.armed && l < kd + 3) {
         this.strafeT -= dt;
@@ -481,7 +586,7 @@ export class Ped {
       if (l > (this.cop ? 120 : 60)) this.angryT = 0;
     } else if (this.fleeT > 0) {   // sprinting straight away (dodging a car, scattering from close danger)
       this.fleeT -= dt; this.away = true;
-      mvx = this.fleeX; mvz = this.fleeZ; spd = 4.5;
+      mvx = this.fleeX; mvz = this.fleeZ; spd = this.runSp * 1.05;
       if (this.detourT > 0) { const k = this.detourSign, ox = mvx; mvx = mvx * 0.3 - mvz * k; mvz = mvz * 0.3 + ox * k; const ml = Math.hypot(mvx, mvz) || 1; mvx /= ml; mvz /= ml; }
       this.curSpd += (spd - this.curSpd) * Math.min(1, dt * 5);
       this.x += mvx * this.curSpd * dt; this.z += mvz * this.curSpd * dt;
@@ -492,7 +597,7 @@ export class Ped {
       if (running) { this.runT -= dt; this.pauseT = 0; this.chatWith = null; }
       const L = this.cum[this.cum.length - 1];
       // stop now and then (look around, wait, chat), then walk on; scared: run along the footpath
-      let target = running ? 4.6 : this.speed;
+      let target = running ? this.runSp : this.speed;
       if (running) { /* no stopping */ }
       else if (this.pauseT > 0) { this.pauseT -= dt; target = 0; }
       else if ((this.nextPause -= dt) < 0) {
@@ -514,7 +619,9 @@ export class Ped {
       }
       const smp = sampleAt(this.road.p as P2[], this.cum, this.s);
       const sd = this.side || 1;
-      const tx = smp.x - smp.dz * this.offset * sd, tz = smp.z + smp.dx * this.offset * sd;
+      // a side-step to pass someone fades out again
+      const nk = Math.exp(-dt * 1.4); this.nudgeX *= nk; this.nudgeZ *= nk;
+      const tx = smp.x - smp.dz * this.offset * sd + this.nudgeX, tz = smp.z + smp.dx * this.offset * sd + this.nudgeZ;
       mvx = tx - this.x; mvz = tz - this.z;
       const l = Math.hypot(mvx, mvz) || 1;
       const step = Math.min(l, Math.max(spd, 0.2) * dt * 1.6);
@@ -533,15 +640,9 @@ export class Ped {
     }
     this.blockT -= dt; this.detourT -= dt;
     this.x = p.x; this.z = p.z;
-    const th = Math.atan2(mvz, mvx);
-    let d = th - this.h;
-    while (d > Math.PI) d -= Math.PI * 2;
-    while (d < -Math.PI) d += Math.PI * 2;
-    this.turnErr = d;
-    // human turn speed: quick for small corrections, ~3 rad/s when turning round
-    const maxTurn = (this.fleeT > 0 || this.angryT > 0 || this.surrenderT > 0 || this.runT > 0 ? 7 : 3.2) * dt;
-    this.h += Math.max(-maxTurn, Math.min(maxTurn, d * Math.min(1, dt * 6)));
-    this.human.animate(dt, this.fleeT > 0 ? this.curSpd : this.curSpd);
+    // human turn speed: quick for small corrections, ~3 rad/s when turning round; banking into the turn
+    this.turnTo(Math.atan2(mvz, mvx), dt, this.fleeT > 0 || this.angryT > 0 || this.surrenderT > 0 || this.runT > 0 || this.coverT > 0 ? 7 : 3.2);
+    this.human.animate(dt, this.curSpd);
     this.sync();
   }
 
@@ -550,6 +651,11 @@ export class Ped {
     if (this.killed) return false;
     this.hp -= dmg;
     if (this.hp > 0) {
+      // the hit: a jolt back, half a step pushed, legs slow for a moment
+      this.human.flinch = 0.2 + Math.min(0.2, dmg * 0.006);
+      const dl = Math.hypot(dx, dz) || 1; this.x += (dx / dl) * 0.18; this.z += (dz / dl) * 0.18; this.curSpd *= 0.35;
+      this.coverT = 0; this.cowering = false; this.reactIn = 0;
+      if (this.cop) return false;   // trained: keeps going
       // wounded: most run, the brave ones come for you
       if (this.brave && this.hp > 40) { this.angryT = 14; this.fleeT = 0; this.surrenderT = 0; }
       else this.panic(this.x - dx, this.z - dz);

@@ -33,6 +33,58 @@ export const ORDER: WeaponId[] = ['pistol', 'ak', 'sniper', 'rpg', 'grenade', 'u
 export const WHEEL: WeaponId[] = ['pistol', 'uzi', 'shotgun', 'ak', 'm416', 'sniper', 'minigun', 'rpg', 'grenade', 'sticky'];
 const THROWN = (id: WeaponId | null) => id === 'grenade' || id === 'sticky';
 const smooth = (t: number) => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t); };
+/** inverse of smooth (so a half-done draw can turn into a holster from the same spot) */
+const invSmooth = (k: number) => 0.5 - Math.sin(Math.asin(Math.min(1, Math.max(-1, 1 - 2 * k))) / 3);
+/** 1 between a and b with soft edges (e seconds / fraction) */
+const win = (f: number, a: number, b: number, e = 0.12) => smooth((f - a) / e) * (1 - smooth((f - b) / e));
+/** piecewise smooth path through keyframes [fraction, point] */
+const path = (f: number, kf: [number, THREE.Vector3][]) => {
+  if (f <= kf[0][0]) return kf[0][1].clone();
+  for (let i = 1; i < kf.length; i++) if (f <= kf[i][0]) { const [f0, a] = kf[i - 1], [f1, b] = kf[i]; return a.clone().lerp(b, smooth((f - f0) / Math.max(1e-4, f1 - f0))); }
+  return kf[kf.length - 1][1].clone();
+};
+
+/** Weapon types: each handles differently (posture, draw, aim speed, recoil, reload). */
+export type Cat = 'pistol' | 'smg' | 'rifle' | 'shotgun' | 'sniper' | 'heavy' | 'launcher' | 'thrown';
+export const CAT: Record<WeaponId, Cat> = { pistol: 'pistol', uzi: 'smg', ak: 'rifle', m416: 'rifle', shotgun: 'shotgun', sniper: 'sniper', minigun: 'heavy', rpg: 'launcher', grenade: 'thrown', sticky: 'thrown' };
+export interface Handling {
+  /** seconds to draw / put away */
+  draw: number; holster: number;
+  /** aim blend rates in / out (1/s): light guns snap up, heavy ones come up slowly */
+  aimIn: number; aimOut: number;
+  /** lowered: muzzle angle below level (rad; negative = tipped up, the RPG resting on the shoulder) */
+  lower: number;
+  /** recoil impulse: back (m), muzzle climb (rad), random side (rad), random roll (rad) */
+  back: number; climb: number; side: number; roll: number;
+  /** recoil spring: stiffness, damping (stiff + well damped = quick, clean recovery) */
+  stiff: number; damp: number;
+  /** how much of the kick the upper body takes; sway / lag with the steps and turns (weight) */
+  torso: number; sway: number; lag: number;
+  /** how fast you can swing round carrying it (1 = empty hands) */
+  turn: number;
+}
+export const HANDLING: Record<Cat, Handling> = {
+  pistol: { draw: 0.32, holster: 0.24, aimIn: 16, aimOut: 7, lower: 1.05, back: 0.045, climb: 0.2, side: 0.04, roll: 0.03, stiff: 170, damp: 19, torso: 0.15, sway: 1, lag: 0.6, turn: 0.9 },
+  smg: { draw: 0.36, holster: 0.26, aimIn: 15, aimOut: 7, lower: 0.9, back: 0.022, climb: 0.055, side: 0.045, roll: 0.02, stiff: 230, damp: 24, torso: 0.1, sway: 0.9, lag: 0.7, turn: 0.9 },
+  rifle: { draw: 0.5, holster: 0.34, aimIn: 12, aimOut: 7, lower: 0.55, back: 0.032, climb: 0.065, side: 0.028, roll: 0.015, stiff: 180, damp: 21, torso: 0.2, sway: 0.8, lag: 1, turn: 0.72 },
+  shotgun: { draw: 0.52, holster: 0.36, aimIn: 11, aimOut: 7, lower: 0.55, back: 0.085, climb: 0.2, side: 0.03, roll: 0.035, stiff: 110, damp: 15, torso: 0.45, sway: 0.8, lag: 1, turn: 0.72 },
+  sniper: { draw: 0.62, holster: 0.4, aimIn: 9, aimOut: 6, lower: 0.6, back: 0.06, climb: 0.14, side: 0.012, roll: 0.01, stiff: 140, damp: 19, torso: 0.3, sway: 1.3, lag: 1.2, turn: 0.68 },
+  heavy: { draw: 0.85, holster: 0.55, aimIn: 6, aimOut: 5, lower: 0.12, back: 0.01, climb: 0.012, side: 0.018, roll: 0.008, stiff: 260, damp: 26, torso: 0.05, sway: 0.5, lag: 1.6, turn: 0.5 },
+  launcher: { draw: 0.75, holster: 0.45, aimIn: 7, aimOut: 5, lower: -0.3, back: 0.1, climb: 0.12, side: 0.02, roll: 0.02, stiff: 90, damp: 13, torso: 0.5, sway: 0.6, lag: 1.4, turn: 0.6 },
+  thrown: { draw: 0.25, holster: 0.18, aimIn: 12, aimOut: 8, lower: 0, back: 0, climb: 0, side: 0, roll: 0, stiff: 100, damp: 20, torso: 0, sway: 0.7, lag: 0.6, turn: 0.95 },
+};
+/** per-gun recoil inside its type (the AK kicks more than the M416) */
+const KICK: Partial<Record<WeaponId, number>> = { ak: 1.25, m416: 0.85 };
+/** how each gun reloads: grip = magazine in the pistol grip (+ slide), mag = rifle magazine (+ bolt / charging
+ *  handle), box = minigun ammo box, tube = rocket into the front, none = shotgun shells / grenades (own code) */
+const RMODE: Record<WeaponId, 'grip' | 'mag' | 'box' | 'tube' | 'none'> = { pistol: 'grip', uzi: 'grip', ak: 'mag', m416: 'mag', sniper: 'mag', minigun: 'box', rpg: 'tube', shotgun: 'none', grenade: 'none', sticky: 'none' };
+/** reload moments (fraction of the full reload): old mag out, new one in (the ammo counts here), slide / bolt */
+const REVENTS: Record<string, { out: number; commit: number; rack: number }> = {
+  grip: { out: 0.14, commit: 0.62, rack: 0.79 }, mag: { out: 0.18, commit: 0.64, rack: 0.81 },
+  box: { out: 0.22, commit: 0.74, rack: 1 }, tube: { out: 1, commit: 0.7, rack: 1 }, none: { out: 1, commit: 1, rack: 1 },
+};
+/** shotgun shell reload: lift to the port, per shell, pump (only if it was empty), hand back */
+const SG = { tin: 0.25, per: 0.38, pump: 0.45, tout: 0.2 };
 const GRENADE_FUSE = 2.8;
 
 const WOOD = 0x5e3a20;
@@ -99,7 +151,7 @@ export function npcGun(id: 'pistol' | 'ak'): THREE.Object3D {
 
 export interface Ctx {
   world: World; effects: Effects; peds: Ped[]; vehicles: Vehicle[];
-  sound: { shot(kind: WeaponId): void; spin(on: number): void; boom(dist: number): void; click(): void; pop(): void; magOut(): void; magIn(): void; tink(k?: number): void };
+  sound: { shot(kind: WeaponId): void; spin(on: number): void; boom(dist: number): void; click(): void; pop(): void; magOut(): void; magIn(): void; tink(k?: number): void; equip(cat: string): void; rack(): void; shell(): void };
   onKill(kind: 'ped' | 'cop' | 'vehicle', x: number, z: number): void;
   onShot(x: number, z: number): void;
   hurtPlayer(dmg: number, fromX: number, fromZ: number): void;
@@ -135,13 +187,11 @@ export class Arsenal {
   /** sniper scope field of view, mouse wheel / + - zoom it (degrees) */
   scopeFov = 11;
   private cool = 0;
-  reloadT = 0;
   gun = new THREE.Group();
   private gunModels = new Map<WeaponId, THREE.Object3D>();
   private rockets: Rocket[] = [];
   private rocketGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.7, 8).rotateZ(Math.PI / 2);
   private rocketMat = new THREE.MeshStandardMaterial({ color: 0x4a5030, roughness: 0.6 });
-  recoil = 0;
   shots = 0;
 
   constructor(private scene: THREE.Scene, private ctx: Ctx) {
@@ -180,56 +230,158 @@ export class Arsenal {
   private ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.75, 24), new THREE.MeshBasicMaterial({ color: 0xff5040, transparent: true, opacity: 0.6, depthWrite: false }));
   private throwT = 9;
   private reloadStage = 0;
-  /** 0..1 through the reload, or -1 when not reloading. */
-  get reloadFrac() { const d = this.def; return d && this.reloadT > 0 ? 1 - this.reloadT / d.reload : -1; }
 
   get def() { return this.current ? WEAPONS[this.current] : null; }
 
-  select(id: WeaponId | null) {
-    if (this.current === id) id = null;
-    this.current = id;
-    this.reloadT = 0;
-    for (const [k, m] of this.gunModels) m.visible = k === id;
+  // ---------------------------------------------------------------- equip / holster / switch
+  /** 'draw' = coming out of the holster (or off the back), 'holster' = going away (then `next` comes out) */
+  phase: 'ready' | 'draw' | 'holster' = 'ready';
+  private phaseT = 0;
+  private next: WeaponId | null | undefined = undefined;
+  /** where the choice is heading: the weapon being drawn / switched to (null = fists) */
+  get target(): WeaponId | null { return this.next !== undefined ? this.next : this.current; }
+  get handling(): Handling { return HANDLING[CAT[this.current ?? 'pistol']]; }
+  /** 0 = in the holster / slung on the back, 1 = in the hands */
+  get drawK() {
+    if (!this.current) return 0;
+    const h = this.handling;
+    return this.phase === 'draw' ? smooth(this.phaseT / h.draw) : this.phase === 'holster' ? 1 - smooth(this.phaseT / h.holster) : 1;
+  }
+  /** up and able to shoot / aim (the last fifth of a draw counts: the gun is already on target) */
+  get ready() { return !!this.current && (this.phase === 'ready' || (this.phase === 'draw' && this.phaseT > this.handling.draw * 0.8)); }
+  private showModel() { for (const [k, m] of this.gunModels) m.visible = k === this.current; }
+
+  /** Take out a weapon (null = fists); asking for the one already coming out puts it away. Every change goes
+   *  through a holster + draw (weapon-type timing); `instant` skips that (getting into a vehicle, dying). */
+  select(id: WeaponId | null, instant = false) {
+    if (!instant && id !== null && this.target === id) id = null;
+    if (instant) { this.cancelReload(); this.current = id; this.next = undefined; this.phase = 'ready'; this.phaseT = 0; this.showModel(); return; }
+    if (id === this.target) return;
+    this.cancelReload();
+    if (!this.current) {   // empty hands: straight into the draw
+      this.current = id; this.next = undefined; this.phase = 'draw'; this.phaseT = 0; this.showModel();
+      if (id) this.ctx.sound.equip(CAT[id]);
+      return;
+    }
+    const h = this.handling, k = this.drawK;
+    if (id === this.current) {   // changed our mind half way through putting it away: bring it back from there
+      this.next = undefined; this.phase = 'draw'; this.phaseT = invSmooth(k) * h.draw;
+      return;
+    }
+    this.next = id;
+    if (this.phase !== 'holster') {
+      this.phaseT = invSmooth(1 - k) * h.holster; this.phase = 'holster';
+      this.ctx.sound.equip(CAT[this.current]);
+    }
   }
   cycle(dir: number) {
-    const i = this.current ? WHEEL.indexOf(this.current) : -1;
+    const t = this.target, i = t ? WHEEL.indexOf(t) : -1;
     const n = (i + dir + WHEEL.length + 1) % (WHEEL.length + 1);
     this.select(n === WHEEL.length ? null : WHEEL[n]);
   }
-  reload() {
-    const d = this.def;
-    if (!d || this.reloadT > 0 || this.ammo[this.current!] >= d.mag) return;
-    this.reloadT = d.reload;
-    this.reloadStage = 0;
+  private stepPhase(dt: number) {
+    if (!this.current) { this.phase = 'ready'; return; }
+    if (this.phase === 'ready') return;
+    this.phaseT += dt;
+    const h = this.handling;
+    if (this.phase === 'holster' && this.phaseT >= h.holster) {
+      this.current = this.next ?? null; this.next = undefined; this.phaseT = 0;
+      this.phase = this.current ? 'draw' : 'ready';
+      for (const m of this.gunModels.values()) m.visible = false;   // place() shows it once it is in the hands
+      if (this.current) this.ctx.sound.equip(CAT[this.current]);
+    } else if (this.phase === 'draw' && this.phaseT >= h.draw) this.phase = 'ready';
   }
 
-  /** Put the gun's centre at `center`, barrel along yaw/pitch (pitch > 0 = down). */
-  place(center: THREE.Vector3, yaw: number, pitch: number) {
+  // ---------------------------------------------------------------- reload
+  /** seconds left of the reload in progress (0 = not reloading) */
+  reloadT = 0;
+  private reloadDur = 0;
+  private reloadEmpty = false;
+  private shellsTotal = 0; private shellsIn = 0; private racked = false;
+  /** hand / gun offsets of an unfinished reload, eased out so a cut-short reload never snaps */
+  private rlK = 0; private rlDelta = new THREE.Vector3(); private rlTilt = 0;
+  /** 0..1: the gun brought up in front of the chest to reload (it would be awkward down by the leg) */
+  reloadCarry = 0;
+  reload() {
+    const d = this.def, id = this.current;
+    if (!d || !id || this.reloadT > 0 || !this.ready || this.ammo[id] >= d.mag) return;
+    this.reloadEmpty = this.ammo[id] === 0;
+    this.reloadStage = 0; this.racked = false; this.shellsIn = 0;
+    if (id === 'shotgun') {
+      this.shellsTotal = d.mag - this.ammo[id];
+      this.reloadDur = SG.tin + this.shellsTotal * SG.per + (this.reloadEmpty ? SG.pump : 0) + SG.tout;
+    } else {
+      const m = RMODE[id];
+      // a magazine change with a round still in the chamber skips the slide / bolt: quicker
+      this.reloadDur = d.reload * ((m === 'grip' || m === 'mag') && !this.reloadEmpty ? 0.86 : 1);
+    }
+    this.reloadT = this.reloadDur;
+  }
+  /** Stop a reload part way (weapon change, a shot during a shell reload). Rounds already in stay in; a magazine
+   *  that had not reached the gun yet never counted. */
+  private cancelReload() { this.reloadT = 0; this.shellsTotal = 0; }
+  get reloading() { return this.reloadT > 0; }
+
+  // ---------------------------------------------------------------- recoil
+  /** recoil as a damped spring per axis: back (m), up (rad), side (rad), roll (rad) */
+  rc = { back: 0, up: 0, side: 0, roll: 0 };
+  private rv = { back: 0, up: 0, side: 0, roll: 0 };
+  get recoil() { return this.rc.up; }
+  private kick(id: WeaponId) {
+    const h = HANDLING[CAT[id]], m = KICK[id] ?? 1, w = Math.sqrt(h.stiff) * 2.6, r = () => 0.85 + Math.random() * 0.3;
+    this.rv.back += h.back * m * r() * w;
+    this.rv.up += h.climb * m * r() * w;
+    this.rv.side += (Math.random() - 0.5) * 2 * h.side * m * w;
+    this.rv.roll += (Math.random() - 0.5) * 2 * h.roll * m * w;
+  }
+  private stepRecoil(dt: number) {
+    const h = this.handling, n = 3, s = dt / n;
+    for (const k of ['back', 'up', 'side', 'roll'] as const) {
+      for (let i = 0; i < n; i++) { this.rv[k] += (-h.stiff * this.rc[k] - h.damp * this.rv[k]) * s; this.rc[k] += this.rv[k] * s; }
+    }
+    this.rc.up = Math.min(this.rc.up, 0.5);
+  }
+  /** pump-action: time since the last shotgun shot (the pump runs back and forward in the gap) */
+  private pumpT = 9;
+  get pumpK() { const t = this.pumpT; return t > 0.18 && t < 0.6 ? Math.sin(Math.PI * (t - 0.18) / 0.42) : 0; }
+
+  /** Put the gun's centre at `center`, barrel along `gd`; `roll` turns it about the barrel (reloads). The wrist
+   *  takes the last part of the recoil (the arms took the rest, see holdPose). */
+  private gunDir = new THREE.Vector3(1, 0, 0); private gunRight = new THREE.Vector3(0, 0, 1);
+  place(center: THREE.Vector3, gd?: THREE.Vector3, roll = 0) {
     this.gun.visible = !!this.current;
-    if (!this.current) return;
+    if (!this.current || !gd) return;
     this.gun.position.copy(center);
-    // magazine change: the gun rolls over to show the mag well, then comes back
-    const f = this.reloadFrac, tilt = f >= 0 && !THROWN(this.current) ? Math.sin(Math.PI * smooth(f)) * (this.current === 'rpg' || this.current === 'minigun' ? 0.15 : 0.55) : 0;
-    this.gun.rotation.set(tilt, -yaw, -pitch + this.recoil - tilt * 0.3, 'YZX');
+    this.showModel();
+    const yaw = Math.atan2(gd.z, gd.x), pitch = -Math.asin(Math.max(-1, Math.min(1, gd.y)));
+    this.gun.rotation.set(roll + this.rc.roll, -(yaw - this.rc.side * 0.35), -pitch + this.rc.up * 0.35, 'YZX');
+    this.gunDir.copy(gd); this.gunRight.set(-Math.sin(yaw), 0, Math.cos(yaw));
     // the grenade leaves the hand when thrown; a new one comes out of the pocket
     if (THROWN(this.current)) this.gunModels.get(this.current!)!.visible = this.throwT > 0.45 && this.ammo[this.current!] > 0 && this.reloadT <= 0;
   }
 
-  /** Where the gun and both hands go, and how the hands are turned.
-      shR/shL = shoulder joints, d = barrel direction, right = body right. Rifles: butt in the right
-      shoulder pocket, right hand on the pistol grip, left hand under the fore-end. Pistol: two-hand grip
-      at arm's length. RPG: tube on the right shoulder. */
-  holdPose(shR: THREE.Vector3, shL: THREE.Vector3, d: THREE.Vector3, right: THREE.Vector3, aimK = 0) {
-    const id = this.current!, L = WEAPONS[id].len;
-    const up = new THREE.Vector3().crossVectors(right, d).normalize();   // up relative to the barrel
-    const center = new THREE.Vector3(), rh = new THREE.Vector3(), lh = new THREE.Vector3();
-    const kick = this.recoil * 0.25;
-    const V = () => new THREE.Vector3();
-    let rPalm: THREE.Vector3, lPalm: THREE.Vector3, rDir: THREE.Vector3, lDir: THREE.Vector3;
-    const WUP = new THREE.Vector3(0, 1, 0);
+  /** Where the gun and both hands go, how the hands are turned, how much the left hand is on the gun (lw), the
+   *  gun's direction (gd) and roll. shR/shL = shoulder joints, dIn = wanted barrel direction (already lowered /
+   *  aimed / swaying), rightIn = barrel right, fwdB = body forward, aimK 0 lowered .. 1 aimed, sprintK 0..1.
+   *  Handguns: right hand only while lowered (arm down the side), two-hand grip when aimed. Rifles / shotgun /
+   *  sniper: butt in the shoulder pocket, right hand on the grip, left under the fore-end; low ready while
+   *  moving, across the chest at a sprint. Minigun at the hip, RPG on the shoulder. */
+  holdPose(shR: THREE.Vector3, shL: THREE.Vector3, dIn: THREE.Vector3, rightIn: THREE.Vector3, aimK: number, fwdB: THREE.Vector3, sprintK = 0, reach?: { r: number; l: number }) {
+    const id = this.current!, L = WEAPONS[id].len, cat = CAT[id];
+    const V = () => new THREE.Vector3(), WUP = new THREE.Vector3(0, 1, 0);
+    // recoil: the arms ride up / back / aside with the gun
+    const d = dIn.clone(), right = rightIn.clone();
+    if (this.rc.up || this.rc.side) {
+      d.applyAxisAngle(right, this.rc.up * 0.65).applyAxisAngle(WUP, this.rc.side * 0.65).normalize();
+      right.set(-d.z, 0, d.x).normalize();
+    }
+    const up = V().crossVectors(right, d).normalize();   // up relative to the barrel
+    const center = V(), rh = V(), lh = V();
+    const back = this.rc.back;
+    const chest = V().addVectors(shR, shL).multiplyScalar(0.5);
+    let rPalm: THREE.Vector3, lPalm: THREE.Vector3, rDir: THREE.Vector3, lDir: THREE.Vector3, lw = 1;
     if (THROWN(id)) {
       // ready: grenade at the chest; aiming: arm cocked back beside the head; just thrown: arm follows through
-      const chest = V().addVectors(shR, shL).multiplyScalar(0.5);
       const ready = V().copy(chest).addScaledVector(d, 0.3).addScaledVector(WUP, -0.12).addScaledVector(right, 0.08);
       const cocked = V().copy(shR).addScaledVector(d, -0.16).addScaledVector(WUP, 0.16).addScaledVector(right, 0.1);
       const thrown = V().copy(shR).addScaledVector(d, 0.55).addScaledVector(WUP, -0.12).addScaledVector(right, -0.08);
@@ -239,54 +391,159 @@ export class Arsenal {
       lh.copy(chest).addScaledVector(d, 0.32 + 0.12 * aimK).addScaledVector(WUP, -0.12 + 0.2 * aimK).addScaledVector(right, -0.12);
       rPalm = right.clone().negate(); rDir = V().copy(d).addScaledVector(WUP, 0.6).normalize();
       lPalm = right.clone(); lDir = V().copy(d).addScaledVector(WUP, 0.3).normalize();
-      return { center, rh, lh, rPalm, lPalm, rDir, lDir };
-    }
-    if (id === 'pistol' || id === 'uzi') {
-      const chest = V().addVectors(shR, shL).multiplyScalar(0.5);
-      const grip = chest.addScaledVector(d, 0.48 - kick).addScaledVector(up, -0.02).addScaledVector(right, 0.03);
-      center.copy(grip).addScaledVector(d, 0.03).addScaledVector(up, 0.045);
+      lw = Math.max(0.35, aimK);
+    } else if (cat === 'pistol' || cat === 'smg') {
+      // aimed: two-hand grip at arm's length; lowered: right hand only, arm down the side a little bent,
+      // muzzle down in front; sprinting: tucked in by the chest
+      const aimGrip = V().copy(chest).addScaledVector(d, 0.48 - back).addScaledVector(up, -0.02).addScaledVector(right, 0.03);
+      const lowGrip = V().copy(shR).addScaledVector(WUP, -0.46).addScaledVector(fwdB, cat === 'smg' ? 0.26 : 0.2).addScaledVector(right, 0.05);
+      const tuck = V().copy(shR).addScaledVector(WUP, -0.32).addScaledVector(fwdB, 0.24).addScaledVector(right, -0.06);
+      lowGrip.lerp(tuck, sprintK);
+      // reloading: up in front of the chest where both hands can work
+      lowGrip.lerp(V().copy(chest).addScaledVector(fwdB, 0.3).addScaledVector(WUP, -0.14).addScaledVector(right, 0.02), smooth(this.reloadCarry));
+      const grip = lowGrip.lerp(aimGrip, smooth(aimK));
+      center.copy(grip).addScaledVector(d, cat === 'smg' ? 0.06 : 0.03).addScaledVector(up, 0.045);
       rh.copy(grip).addScaledVector(d, -0.07);
       lh.copy(grip).addScaledVector(d, -0.06).addScaledVector(right, -0.045).addScaledVector(up, -0.025);
       rPalm = right.clone().negate(); rDir = V().copy(d).addScaledVector(up, -0.45).normalize();
       lPalm = V().copy(right).addScaledVector(up, 0.3).normalize(); lDir = V().copy(d).addScaledVector(up, -0.5).addScaledVector(right, 0.2).normalize();
-    } else if (id === 'rpg') {
-      center.copy(shR).addScaledVector(up, 0.1).addScaledVector(right, -0.04).addScaledVector(d, 0.12 - kick);
+      lw = smooth((aimK - 0.25) / 0.6);
+    } else if (cat === 'launcher') {
+      center.copy(shR).addScaledVector(up, 0.1).addScaledVector(right, -0.04).addScaledVector(d, 0.12 - back);
       rh.copy(center).addScaledVector(d, 0.1).addScaledVector(up, -0.2).addScaledVector(right, 0.02);
       lh.copy(center).addScaledVector(d, 0.3).addScaledVector(up, -0.16).addScaledVector(right, -0.02);
       rPalm = right.clone().negate(); rDir = V().copy(d).addScaledVector(up, -0.6).normalize();
       lPalm = V().copy(right).addScaledVector(up, 0.4).normalize(); lDir = V().copy(d).addScaledVector(up, -0.5).normalize();
     } else {
-      // butt in the shoulder pocket (a little in from the shoulder joint), sights up near the eye line
-      // (minigun: carried low at the hip, not shouldered)
-      const hip = id === 'minigun';
-      const pocket = V().copy(shR).addScaledVector(right, hip ? 0.02 : -0.07).addScaledVector(up, hip ? -0.42 : -0.03).addScaledVector(d, (hip ? 0.12 : 0.02) - kick);
+      // butt in the shoulder pocket (a little in from the shoulder joint), sights up near the eye line.
+      // Lowered (low ready): the butt drops under the armpit. Sprinting: across the chest, butt by the right hip.
+      // Minigun: carried low at the hip, never shouldered.
+      const hip = cat === 'heavy';
+      const pocket = V().copy(shR).addScaledVector(right, hip ? 0.02 : -0.07).addScaledVector(up, hip ? -0.42 : -0.03).addScaledVector(d, (hip ? 0.12 : 0.02) - back);
+      if (!hip) {
+        pocket.addScaledVector(WUP, -0.08 * (1 - aimK) * (1 - this.reloadCarry)).addScaledVector(right, 0.03 * (1 - aimK));
+        if (sprintK > 0) pocket.lerp(V().copy(shR).addScaledVector(WUP, -0.4).addScaledVector(fwdB, 0.16).addScaledVector(right, -0.03), sprintK);
+      }
       center.copy(pocket).addScaledVector(d, L * (hip ? 0.38 : 0.5)).addScaledVector(up, hip ? 0.02 : -0.035);
-      const gripAt = id === 'sniper' ? 0.36 : hip ? 0.1 : 0.28, foreAt = id === 'sniper' ? 0.58 : hip ? 0.42 : id === 'shotgun' ? 0.56 : 0.5;
+      const gripAt = cat === 'sniper' ? 0.36 : hip ? 0.1 : 0.28, foreAt = cat === 'sniper' ? 0.58 : hip ? 0.42 : cat === 'shotgun' ? 0.56 : 0.5;
       rh.copy(pocket).addScaledVector(d, gripAt - 0.05).addScaledVector(up, -0.08).addScaledVector(right, 0.01);
-      lh.copy(pocket).addScaledVector(d, foreAt - 0.07).addScaledVector(up, -0.025).addScaledVector(right, -0.04);
+      lh.copy(pocket).addScaledVector(d, foreAt - 0.07 - (cat === 'shotgun' ? this.pumpK * 0.1 : 0)).addScaledVector(up, -0.025).addScaledVector(right, -0.04);
       rPalm = right.clone().negate(); rDir = V().copy(d).addScaledVector(up, -0.7).normalize();
       lPalm = V().copy(up).addScaledVector(right, 0.5).normalize(); lDir = V().copy(d).addScaledVector(right, 0.55).normalize();
     }
-    // magazine change: left hand to the mag well (old mag drops), down to the belt for a fresh one, back in
-    const f = this.reloadFrac;
+
+    // ---- reload: weapon-type hand work; the ammo counts the moment the hand gets the rounds into the gun
     this.handItem.visible = false;
-    if (f >= 0) {
-      const well = V().copy(center).addScaledVector(up, id === 'rpg' ? 0.05 : -0.1).addScaledVector(d, id === 'pistol' || id === 'uzi' ? -0.04 : id === 'rpg' ? L * 0.45 : L * 0.05);
-      const belt = V().copy(shL).addScaledVector(WUP, -0.55).addScaledVector(d, 0.12).addScaledVector(right, 0.05);
-      const home = lh.clone();
-      if (f < 0.2) lh.copy(home).lerp(well, smooth(f / 0.2));
-      else if (f < 0.5) lh.copy(well).lerp(belt, smooth((f - 0.2) / 0.3));
-      else if (f < 0.8) lh.copy(belt).lerp(well, smooth((f - 0.5) / 0.3));
-      else lh.copy(well).lerp(home, smooth((f - 0.8) / 0.2));
-      if (f > 0.38 && f < 0.8) {   // fresh mag in the left hand
-        this.handItem.geometry = this.magGeo[id];
-        this.handItem.position.copy(lh).addScaledVector(WUP, id === 'rpg' ? 0 : 0.06);
+    let tilt = 0;
+    if (this.reloadT > 0 && !THROWN(id)) {
+      const el = this.reloadDur - this.reloadT, home = lh.clone(), mode = RMODE[id];
+      const belt = V().copy(shL).addScaledVector(WUP, -0.55).addScaledVector(fwdB, 0.1).addScaledVector(right, 0.06);
+      const item = (at: THREE.Vector3, geo: THREE.BufferGeometry, along = false) => {
+        this.handItem.geometry = geo;
+        this.handItem.position.copy(at).addScaledVector(WUP, along ? 0 : 0.05);
         this.handItem.rotation.set(0, -Math.atan2(d.z, d.x), 0);
         this.handItem.visible = true;
+      };
+      if (id === 'shotgun') {
+        // gun rolled to show the loading port; one shell at a time from the belt; pump to chamber if it was empty
+        const port = V().copy(center).addScaledVector(up, -0.07).addScaledVector(d, -L * 0.12), n = this.shellsTotal;
+        const loadEnd = SG.tin + n * SG.per;
+        if (el < SG.tin) lh.copy(home).lerp(port, smooth(el / SG.tin));
+        else if (el < loadEnd) {
+          const i = Math.floor((el - SG.tin) / SG.per), u = (el - SG.tin - i * SG.per) / SG.per;
+          if (u < 0.45) lh.copy(port).lerp(belt, smooth(u / 0.45)); else lh.copy(belt).lerp(port, smooth((u - 0.45) / 0.4));
+          if (u > 0.3 && u < 0.85) item(lh, this.magGeo.shotgun);
+        } else {
+          const e2 = el - loadEnd;
+          if (this.reloadEmpty && e2 < SG.pump) {
+            const u = e2 / SG.pump, pumpBack = V().copy(home).addScaledVector(d, -0.1);
+            if (u < 0.35) lh.copy(port).lerp(home, smooth(u / 0.35));
+            else if (u < 0.6) lh.copy(home).lerp(pumpBack, smooth((u - 0.35) / 0.25));
+            else lh.copy(pumpBack).lerp(home, smooth((u - 0.6) / 0.4));
+          } else if (!this.reloadEmpty) lh.copy(port).lerp(home, smooth(e2 / SG.tout));
+        }
+        tilt = win(el, 0.04, loadEnd, 0.18) * 0.55;
+      } else {
+        const f = el / WEAPONS[id].reload, full = this.reloadEmpty;
+        let kf: [number, THREE.Vector3][];
+        let itemFrom = 0.38, itemTo = 0.64, along = false;
+        if (mode === 'grip') {
+          const well = V().copy(rh).addScaledVector(up, -0.1).addScaledVector(d, 0.02);
+          const slide = V().copy(center).addScaledVector(up, 0.05).addScaledVector(d, -0.02).addScaledVector(right, -0.02);
+          kf = [[0, home], [0.14, well], [0.4, belt], [0.62, well]];
+          if (full) kf.push([0.72, slide], [0.8, V().copy(slide).addScaledVector(d, -0.05)], [1, home]); else kf.push([0.86, home]);
+          itemTo = 0.62; tilt = win(f, 0.03, full ? 0.9 : 0.78) * 0.4;
+        } else if (mode === 'mag') {
+          const well = V().copy(center).addScaledVector(up, -0.11).addScaledVector(d, L * 0.02);
+          const bolt = id === 'm416' ? V().copy(center).addScaledVector(up, 0.07).addScaledVector(d, -L * 0.22)
+            : V().copy(center).addScaledVector(right, 0.05).addScaledVector(up, 0.03).addScaledVector(d, id === 'sniper' ? -L * 0.05 : L * 0.08);
+          kf = [[0, home], [0.16, well], [0.42, belt], [0.64, well]];
+          if (full) kf.push([0.74, bolt], [0.82, V().copy(bolt).addScaledVector(d, -0.07)], [1, home]); else kf.push([0.86, home]);
+          tilt = win(f, 0.03, full ? 0.9 : 0.78) * 0.55;
+        } else if (mode === 'box') {
+          const box = V().copy(center).addScaledVector(right, -0.13).addScaledVector(up, -0.1).addScaledVector(d, -0.05);
+          kf = [[0, home], [0.2, box], [0.48, V().copy(belt).addScaledVector(WUP, -0.05)], [0.74, box], [1, home]];
+          itemFrom = 0.46; itemTo = 0.74; tilt = win(f, 0.05, 0.85) * 0.12;
+        } else {   // tube: a fresh rocket from over the shoulder into the front of the tube
+          const over = V().copy(shR).addScaledVector(WUP, 0.12).addScaledVector(fwdB, -0.28).addScaledVector(right, 0.05);
+          const front = V().copy(center).addScaledVector(d, L * 0.5 + 0.1).addScaledVector(up, 0.02);
+          kf = [[0, home], [0.3, over], [0.7, front], [1, home]];
+          itemFrom = 0.28; itemTo = 0.7; along = true;
+        }
+        lh.copy(path(f, kf));
+        if (f > itemFrom && f < itemTo) item(lh, this.magGeo[id], along);
       }
+      this.rlDelta.copy(lh).sub(home); this.rlTilt = tilt; this.rlK = 1;
       lPalm = V().copy(up).addScaledVector(right, 0.3).normalize();
+      lw = 1;   // handguns: the left hand works the reload even when lowered
+    } else if (this.rlK > 0) {   // cut short: the hand eases back instead of jumping
+      lh.addScaledVector(this.rlDelta, this.rlK); tilt = this.rlTilt * this.rlK;
+      lw = Math.max(lw, this.rlK);
     }
-    return { center, rh, lh, rPalm, lPalm, rDir, lDir };
+
+    // ---- draw / holster: hip holster (handguns, grenades) or slung across the back (long guns), along an arc
+    // through the front of the chest; the hands stay on the gun the whole way, the left hand joins late
+    const k = this.drawK;
+    const gd = d.clone();
+    if (k < 0.999) {
+      const slung = cat !== 'pistol' && cat !== 'smg' && cat !== 'thrown';
+      const anchor = slung
+        ? V().copy(shR).addScaledVector(WUP, 0.02).addScaledVector(fwdB, -0.2).addScaledVector(right, -0.12)
+        : V().copy(shR).addScaledVector(WUP, -0.6).addScaledVector(right, 0.07).addScaledVector(fwdB, -0.02);
+      const aDir = slung ? V().copy(WUP).multiplyScalar(-0.75).addScaledVector(right, -0.6).addScaledVector(fwdB, -0.2).normalize()
+        : V().set(0, -1, 0).addScaledVector(fwdB, 0.15).normalize();
+      const front = V().copy(chest).addScaledVector(fwdB, 0.28).addScaledVector(WUP, slung ? 0.05 : -0.12);
+      const p1 = V().copy(anchor).lerp(front, k), p2 = V().copy(front).lerp(center, k);
+      const nc = p1.lerp(p2, k);
+      gd.copy(aDir).lerp(d, smooth((k - 0.15) / 0.85)).normalize();
+      const q = new THREE.Quaternion().setFromUnitVectors(d, gd);
+      const moveHand = (hp: THREE.Vector3) => hp.sub(center).applyQuaternion(q).add(nc);
+      moveHand(rh); moveHand(lh);
+      for (const v of [rPalm, lPalm, rDir, lDir]) v.applyQuaternion(q);
+      center.copy(nc);
+      if (cat !== 'thrown') lw *= smooth((k - 0.5) / 0.4);
+    }
+    // ---- arm's length: the hands never fall short of the gun. Right hand: the whole gun comes in towards the
+    // shoulder. Left hand: handguns bring the two-hand grip in a little, long guns slide the support hand back
+    // along the handguard; anything else (the reload pouch) is pulled in to arm's length.
+    if (reach) {
+      const R = reach.r * 0.97, Lr = reach.l * 0.97;
+      let ex = rh.distanceTo(shR) - R;
+      if (ex > 0) { const m = V().copy(shR).sub(rh).normalize().multiplyScalar(ex); center.add(m); rh.add(m); lh.add(m); }
+      ex = lh.distanceTo(shL) - Lr;
+      if (ex > 0 && lw > 0.01) {
+        if ((cat === 'pistol' || cat === 'smg') && this.reloadT <= 0) {
+          const m = V().copy(gd).multiplyScalar(-Math.min(0.2, ex * 1.15)); center.add(m); rh.add(m); lh.add(m);
+        } else if (this.reloadT <= 0 && cat !== 'thrown') {
+          const w = V().copy(lh).sub(shL), b = w.dot(gd), c = w.lengthSq() - Lr * Lr, disc = b * b - c;
+          const t = disc >= 0 ? b - Math.sqrt(disc) : b;
+          lh.addScaledVector(gd, -Math.min(Math.max(0, t), 0.4));
+        }
+        ex = lh.distanceTo(shL) - Lr;
+        if (ex > 0) lh.sub(shL).multiplyScalar(Lr / lh.length()).add(shL);
+      }
+    }
+    return { center, rh, lh, rPalm, lPalm, rDir, lDir, lw, gd, roll: tilt };
   }
   muzzle(out: THREE.Vector3) {
     const d = this.def!; const e = this.gun.matrixWorld.elements;
@@ -296,7 +553,13 @@ export class Arsenal {
   /** Per frame. `ray` = camera ray through the crosshair. */
   update(dt: number, fireHeld: boolean, firePressed: boolean, aiming: boolean, ray: THREE.Ray) {
     this.cool -= dt;
-    this.recoil = Math.max(0, this.recoil - dt * (this.current === 'sniper' ? 6 : 3));   // the sniper settles fast
+    this.stepPhase(dt);
+    this.stepRecoil(dt);
+    if (this.reloadT <= 0) this.rlK = Math.max(0, this.rlK - dt * 7);
+    const carry = this.reloadT > 0 && !!this.current && !THROWN(this.current) && CAT[this.current] !== 'heavy' && CAT[this.current] !== 'launcher';
+    this.reloadCarry += ((carry ? 1 : 0) - this.reloadCarry) * Math.min(1, dt * 9);
+    const pt0 = this.pumpT; this.pumpT += dt;
+    if (this.current === 'shotgun' && pt0 < 0.32 && this.pumpT >= 0.32) { this.ctx.sound.rack(); this.eject(true); }
     this.updateRockets(dt);
     this.updateBodies(dt);
     this.updateStickies(dt);
@@ -304,19 +567,32 @@ export class Arsenal {
     const id = this.current;
     this.arc.visible = this.ring.visible = false;
     // minigun barrels wind up while the trigger is held, run down when let go
-    const spinning = id === 'minigun' && fireHeld && this.reloadT <= 0;
+    const spinning = id === 'minigun' && fireHeld && this.reloadT <= 0 && this.ready;
     this.spin = Math.max(0, Math.min(1, this.spin + (spinning ? dt / WEAPONS.minigun.spinUp! : -dt / 0.9)));
     this.ctx.sound.spin(id === 'minigun' ? this.spin : 0);
     if (!id) return;
     const d = WEAPONS[id];
-    if (this.reloadT > 0) {   // unlimited spare magazines: only the time to change one
-      this.reloadT -= dt;
-      const f = this.reloadFrac;
-      if (this.reloadStage === 0 && f > 0.18) { this.reloadStage = 1; if (id !== 'rpg' && !THROWN(id) && id !== 'shotgun') { this.dropMag(id); this.ctx.sound.magOut(); } }
-      if (this.reloadStage === 1 && f > 0.78) { this.reloadStage = 2; this.ctx.sound.magIn(); }
-      if (this.reloadT <= 0) { this.ammo[id] = d.mag; this.reloadT = 0; }
-      return;
+    if (this.reloadT > 0) {
+      // a shell-by-shell reload stops as soon as you fire (with at least one shell in)
+      if (id === 'shotgun' && firePressed && this.ammo[id] > 0) this.cancelReload();
+      else {
+        this.reloadT -= dt;
+        const el = this.reloadDur - this.reloadT;
+        if (id === 'shotgun') {
+          const n = Math.max(0, Math.min(this.shellsTotal, Math.floor((el - SG.tin) / SG.per - 0.85) + 1));
+          while (this.shellsIn < n) { this.shellsIn++; this.ammo[id] = Math.min(d.mag, this.ammo[id] + 1); this.ctx.sound.shell(); }
+          if (this.reloadEmpty && !this.racked && el > SG.tin + this.shellsTotal * SG.per + SG.pump * 0.55) { this.racked = true; this.ctx.sound.rack(); this.eject(true); }
+        } else {
+          const f = el / d.reload, E = REVENTS[RMODE[id]];
+          if (this.reloadStage === 0 && f > E.out) { this.reloadStage = 1; if (E.out < 1) { this.dropMag(id); this.ctx.sound.magOut(); } }
+          if (this.reloadStage === 1 && f > E.commit) { this.reloadStage = 2; this.ammo[id] = d.mag; if (E.commit < 1) this.ctx.sound.magIn(); }
+          if (this.reloadStage === 2 && this.reloadEmpty && E.rack < 1 && f > E.rack) { this.reloadStage = 3; this.ctx.sound.rack(); }
+        }
+        if (this.reloadT <= 0) { if (id !== 'shotgun') this.ammo[id] = d.mag; this.reloadT = 0; }
+        return;
+      }
     }
+    if (!this.ready) return;
     if (THROWN(id) && aiming) this.previewArc(ray);
     const want = d.auto ? fireHeld : firePressed;
     if (!want || this.cool > 0) return;
@@ -326,7 +602,8 @@ export class Arsenal {
     this.ammo[id]--;
     this.shots++;
     if (THROWN(id)) { this.throwNade(ray, id === 'sticky'); if (this.ammo[id] <= 0) this.reload(); return; }
-    this.recoil = { pistol: 0.12, uzi: 0.05, shotgun: 0.3, ak: 0.06, m416: 0.045, sniper: 0.12, minigun: 0.02, rpg: 0.25, grenade: 0, sticky: 0 }[id];
+    this.kick(id);
+    if (id === 'shotgun' && this.ammo[id] > 0) this.pumpT = 0;
     this.gun.updateMatrixWorld(true);
     const mz = this.muzzle(new THREE.Vector3());
     // the shotgun's spread stays wide even when aimed (it is a cone of pellets)
@@ -352,8 +629,25 @@ export class Arsenal {
       return;
     }
     this.ctx.effects.muzzle(mz.x, mz.y, mz.z, dir.x, dir.y, dir.z, id === 'sniper' || id === 'shotgun');
+    // spent brass out of the ejection port (the shotgun throws its hull out when it is pumped)
+    if (id !== 'shotgun' && (id !== 'minigun' || this.shots % 3 === 0)) this.eject(false);
     const n = d.pellets ?? 1;
     for (let i = 0; i < n; i++) this.bullet(id, mz, ray.origin, i ? aimDir() : dir, i === 0 || i % 3 === 0);
+  }
+
+  private casings: Body[] = [];
+  private brassGeo = new THREE.CylinderGeometry(0.0045, 0.0045, 0.022, 6).rotateZ(Math.PI / 2);
+  private hullGeo = new THREE.CylinderGeometry(0.0095, 0.0095, 0.06, 8).rotateZ(Math.PI / 2);
+  private brassMat = new THREE.MeshStandardMaterial({ color: 0xc9a046, metalness: 0.85, roughness: 0.3 });
+  private hullMat = new THREE.MeshStandardMaterial({ color: 0xa3241e, roughness: 0.6 });
+  private eject(hull: boolean) {
+    if (!this.gun.visible) return;
+    const mesh = new THREE.Mesh(hull ? this.hullGeo : this.brassGeo, hull ? this.hullMat : this.brassMat);
+    this.scene.add(mesh);
+    const p = this.gun.position, d = this.gunDir, r = this.gunRight, s = 1.4 + Math.random() * 1.2;
+    this.casings.push({ mesh, x: p.x + r.x * 0.03, y: p.y + 0.04, z: p.z + r.z * 0.03,
+      vx: r.x * s - d.x * 0.3 + (Math.random() - 0.5) * 0.4, vy: 1.3 + Math.random(), vz: r.z * s - d.z * 0.3 + (Math.random() - 0.5) * 0.4, t: 0, spin: 18 + Math.random() * 10 });
+    if (this.casings.length > 36) this.scene.remove(this.casings.shift()!.mesh);
   }
 
   /** One bullet / pellet from the crosshair ray: people, vehicles (paint, glass, tyres, driver), walls. */
@@ -580,6 +874,13 @@ export class Arsenal {
       b.mesh.rotation.z += b.spin * dt * (b.vy === 0 ? 0 : 1);
     }
     while (this.dropped.length && this.dropped[0].t > 25) this.scene.remove(this.dropped.shift()!.mesh);
+    for (const b of this.casings) {
+      b.t += dt;
+      if (b.t < 2.5) { const hit = this.stepBody(b, dt, false); if (hit > 1.2 && Math.random() < 0.25) this.ctx.sound.tink(0.12); }
+      b.mesh.position.set(b.x, b.y, b.z);
+      if (b.vy !== 0) { b.mesh.rotation.y += b.spin * dt; b.mesh.rotation.x += b.spin * 0.6 * dt; }
+    }
+    while (this.casings.length && this.casings[0].t > 8) this.scene.remove(this.casings.shift()!.mesh);
     for (const g of this.nades) {
       g.t += dt;
       const sub = 3;

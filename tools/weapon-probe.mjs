@@ -37,7 +37,7 @@ try {
     const got = [];
     for (const [k, id] of keys) {
       await page.keyboard.press(k); await sleep(400);
-      got.push(await page.evaluate(() => window.__game.arsenal.current + (window.__game.wheelOn ? '(wheel)' : '') + (window.__game.downT >= 0 ? '(down)' : '')));
+      got.push(await page.evaluate(() => window.__game.arsenal.target + (window.__game.wheelOn ? '(wheel)' : '') + (window.__game.downT >= 0 ? '(down)' : '')));
       // side view of the hold: turn the camera 70 deg so the gun shows in profile
       await page.evaluate(() => { const g = window.__game; g.camYaw = g.player.h - 1.2; });
       await sleep(500);

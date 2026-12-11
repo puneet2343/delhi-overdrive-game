@@ -16,6 +16,9 @@ export function edgePose(e: GEdge, forward: boolean, s: number, lane: number) {
 
 export class Traffic {
   vehicles: Vehicle[] = [];
+  /** set by the game: true when (x, z) is out of the player's sight (behind the camera, behind a building or far
+      off). New traffic and police only appear there, so nothing pops into view. */
+  hiddenAt: ((x: number, z: number) => boolean) | null = null;
   constructor(private world: World, private scene: THREE.Scene, public target = 34) {}
 
   laneFor(e: GEdge, type: VType) {
@@ -24,7 +27,7 @@ export class Traffic {
     return type === 'bike' || type === 'auto' ? base + Math.min(1.2, e.w * 0.08) : base;
   }
 
-  spawnOne(px: number, pz: number, minD: number, maxD: number, type?: VType): Vehicle | null {
+  spawnOne(px: number, pz: number, minD: number, maxD: number, type?: VType, unseen = false, gap = 12): Vehicle | null {
     const spot = this.world.randomRoadSpot(px, pz, minD, maxD, Math.random, 0.6);
     if (!spot) return null;
     const t = type ?? pick(TRAFFIC_MIX);
@@ -33,7 +36,8 @@ export class Traffic {
     const ref: GRef = { edge: spot.edge, forward: spot.forward };
     v.ai = { ref, s: spot.s, lane: this.laneFor(spot.edge, t), target: 0, pushX: 0, pushZ: 0, wait: 0 };
     const pose = edgePose(spot.edge, spot.forward, spot.s, v.ai.lane);
-    if (this.vehicles.some((o) => Math.hypot(o.x - pose.x, o.z - pose.z) < 12)) return null;
+    if (this.vehicles.some((o) => Math.hypot(o.x - pose.x, o.z - pose.z) < (o.type === 'police' && t === 'police' ? gap : 12))) return null;
+    if (unseen && this.hiddenAt && !this.hiddenAt(pose.x, pose.z)) return null;
     v.x = pose.x; v.z = pose.z; v.h = pose.h;
     v.speed = 6;
     v.setDriver(t === 'police' ? 'police' : 'ai');
@@ -223,7 +227,7 @@ export class Traffic {
     }
     this.vehicles = this.vehicles.filter((v) => !v.dead);
     const ambient = this.vehicles.filter((v) => v.ai && v.driver === 'ai').length;
-    for (let i = 0; i < 3 && ambient + i < this.target; i++) this.spawnOne(px, pz, 160, 380);
+    for (let i = 0; i < 3 && ambient + i < this.target; i++) this.spawnOne(px, pz, 160, 380, undefined, true);
   }
 
   /** Fill the streets at start (closer spawns allowed). */
@@ -240,6 +244,8 @@ export class Police {
   bustT = 0;
   chasers: Vehicle[] = [];
   private pathTimer = 0;
+  /** each chaser's best distance to you lately and how long since it last got closer */
+  private progress = new WeakMap<Vehicle, { d: number; t: number }>();
 
   constructor(private world: World, private traffic: Traffic) {}
 
@@ -260,9 +266,12 @@ export class Police {
     else if (this.respondT > 0) this.respondT = Math.min(this.respondT, wait);
   }
 
+  /** police cars done with the chase: taken away once nobody can see them (never vanish in front of you) */
+  leaving: Vehicle[] = [];
   clear() {
     this.stars = 0;
-    for (const v of this.chasers) { v.setDriver('ai'); v.driver = null; }
+    // a car with its crew out stays put: the officers walk back and get in first (the game runs that)
+    for (const v of this.chasers) { if (!v.deployed) { v.setDriver('ai'); v.driver = null; } this.leaving.push(v); }
     this.chasers = [];
   }
 
@@ -330,19 +339,39 @@ export class Police {
     this.chasers = this.chasers.filter((v) => !v.dead && v.driver === 'police');
     if (this.respondT <= 0) this.huntT += dt;
     if (this.respondT <= 0 && this.chasers.length < want && Math.random() < dt * (this.chasers.length ? 0.35 : 1.5)) {
-      const v = this.traffic.spawnOne(px, pz, this.chasers.length ? 140 : 110, this.chasers.length ? 260 : 300, 'police');
-      if (v) { v.setDriver('police'); v.ai = null; this.chasers.push(v); }
+      // they come from somewhere: a road out of your sight, a fair way off, never on top of another police car
+      const v = this.traffic.spawnOne(px, pz, this.chasers.length ? 150 : 120, this.chasers.length ? 280 : 300, 'police', true, 70);
+      if (v) {
+        // only from a road that actually leads to you (some service roads are cut off from the rest)
+        const path = this.route(v.x, v.z, px, pz);
+        const last = path[path.length - 1];
+        if (!path.length || Math.hypot(last.x - px, last.z - pz) > 80) this.traffic.remove(v);
+        else { v.setDriver('police'); v.ai = null; v.path = path; this.chasers.push(v); this.progress.set(v, { d: Math.hypot(v.x - px, v.z - pz), t: 0 }); }
+      }
     }
     this.pathTimer -= dt;
     const replan = this.pathTimer <= 0;
     if (replan) this.pathTimer = 1.2;
-    let closest = Infinity;
+    let closest = Infinity, n = 0;
+    const onFoot = playerSpeed >= 99;
     for (const v of this.chasers) {
       const d = Math.hypot(px - v.x, pz - v.z);
       closest = Math.min(closest, d);
       if (d > 650) { this.traffic.remove(v); continue; }
-      if (v.deployed) { v.drive(dt, 0, 1, 0, false, world, true); continue; }   // parked, officers out
-      this.pursue(v, px, pz, dt, replan);
+      // no headway for 18 s (wedged somewhere) and out of your sight: taken off; a fresh car comes instead
+      const pr = this.progress.get(v) ?? { d, t: 0 };
+      if (v.deployed || d < pr.d - 15) { pr.d = d; pr.t = 0; } else pr.t += dt;
+      this.progress.set(v, pr);
+      if (pr.t > 18 && d > 60 && this.traffic.hiddenAt?.(v.x, v.z)) { this.traffic.remove(v); v.dead = true; continue; }
+      if (v.deployed) { v.drive(dt, 0, 1, 0, false, world, true); n++; continue; }   // parked, officers out
+      // a suspect on foot: each car pulls up at its own distance and a little to one side (they don't stack up
+      // in one spot or drive into you); a suspect in a car is followed close
+      if (onFoot && d < 90) {
+        const side = n % 2 ? 1 : -1, ox = -(pz - v.z) / (d || 1), oz = (px - v.x) / (d || 1);
+        const k = Math.min(1, d / 40) * (3 + n * 2) * side;
+        this.pursue(v, px + ox * k, pz + oz * k, dt, replan, false, 15 + n * 6);
+      } else this.pursue(v, px, pz, dt, replan);
+      n++;
     }
     // bust when a cop is right next to a (nearly) stopped player
     if (closest < 8 && playerSpeed < 2.2) {
@@ -359,7 +388,7 @@ export class Police {
   }
 
   /** Drive a free vehicle after a target: straight at it when close / in view, else along the road route. */
-  pursue(v: Vehicle, px: number, pz: number, dt: number, replan: boolean, ram = false) {
+  pursue(v: Vehicle, px: number, pz: number, dt: number, replan: boolean, ram = false, stopAt = 13) {
     const world = this.world;
     {
       const d = Math.hypot(px - v.x, pz - v.z);
@@ -373,8 +402,8 @@ export class Police {
       const want = Math.atan2(tz - v.z, tx - v.x);
       const diff = angleDiff(v.h, want);
       let throttle = 1, brake = 0, steer = clamp(diff * 2.2, -1, 1);
-      // police keep their distance (no ramming): ease off inside 30 m, stop at 13 m
-      const vsp = Math.hypot(v.vx, v.vz), sd = 13 + (vsp * vsp) / (2 * v.spec.brake * 0.8);   // stopping distance
+      // police keep their distance (no ramming): ease off, then a firm stop at `stopAt` m
+      const vsp = Math.hypot(v.vx, v.vz), sd = stopAt + (vsp * vsp) / (2 * v.spec.brake * 0.8);   // stopping distance
       if (!ram && d < sd) { throttle = 0; brake = 1; }
       else if (!ram && d < sd + 17) throttle = (d - sd) / 17;
       else {

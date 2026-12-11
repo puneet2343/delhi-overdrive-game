@@ -942,7 +942,7 @@ export function aimArms(rig: ArmRig, dir: THREE.Vector3, twoHand: boolean, gunLe
 
 
 /* --- seated drivers: a person posed once (no animation running) to sit at the wheel or on a scooter --- */
-export type SeatKind = 'car' | 'bike' | 'auto';
+export type SeatKind = 'car' | 'bike' | 'auto' | 'desk';
 export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?: string): THREE.Object3D | null {
   const hm = humanModel(player, name);
   if (!hm) return null;
@@ -965,8 +965,10 @@ export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?:
     point(`${side}upleg`, `${side}leg`, bike ? V(0.75, -0.35, sz * 0.22) : V(1, 0.16, sz * 0.08));
     point(`${side}leg`, `${side}foot`, bike ? V(0.05, -1, sz * 0.05) : V(0.8, -0.62, 0));   // feet forward on the pedals, above the floor
     point(`${side}foot`, `${side}toebase`, V(1, -0.15, 0));
-    point(`${side}arm`, `${side}forearm`, bike ? V(0.75, -0.45, sz * 0.28) : V(0.55, -0.6, sz * 0.1));
-    point(`${side}forearm`, `${side}hand`, bike ? V(1, -0.2, sz * 0.05) : V(1, 0.18, -sz * 0.18));
+    // at a desk: elbows in at the sides, forearms resting on the desk top, hands towards each other
+    const desk = kind === 'desk';
+    point(`${side}arm`, `${side}forearm`, bike ? V(0.75, -0.45, sz * 0.28) : desk ? V(0.3, -1, sz * 0.12) : V(0.55, -0.6, sz * 0.1));
+    point(`${side}forearm`, `${side}hand`, bike ? V(1, -0.2, sz * 0.05) : desk ? V(1, 0.02, -sz * 0.32) : V(1, 0.18, -sz * 0.18));
   }
   root.updateMatrixWorld(true);
   const hips = B('hips');
@@ -979,8 +981,15 @@ export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?:
 }
 
 /* ================= uniforms: the same real people, dressed for the job ================= */
-export type Dress = 'police' | 'zomato' | 'swiggy' | 'rapido';
-const DRESS: Record<Dress, { top: number; bottom: number | null; hat: 'cap' | 'helmet'; hatCol: number }> = {
+export type Dress = 'police' | 'zomato' | 'swiggy' | 'rapido' | 'security' | 'staff' | 'mp_white' | 'mp_cream' | 'mp_saffron' | 'mp_suit' | 'mp_jacket';
+const DRESS: Record<Dress, { top: number; bottom: number | null; hat: 'cap' | 'helmet' | 'none'; hatCol: number }> = {
+  security: { top: 0x1e2638, bottom: 0x1b2131, hat: 'none', hatCol: 0 },        // Parliament security: dark safari suit
+  staff: { top: 0xf1f1ee, bottom: 0x1c1c20, hat: 'none', hatCol: 0 },           // white shirt, black trousers
+  mp_white: { top: 0xf4f1e8, bottom: 0xf0ece2, hat: 'none', hatCol: 0 },        // white kurta-pyjama
+  mp_cream: { top: 0xe9dcc0, bottom: 0xf0ece2, hat: 'none', hatCol: 0 },        // khadi cream
+  mp_saffron: { top: 0xe0892e, bottom: 0xf0ece2, hat: 'none', hatCol: 0 },      // saffron kurta / stole
+  mp_suit: { top: 0x23272f, bottom: 0x23272f, hat: 'none', hatCol: 0 },         // dark bandhgala / suit
+  mp_jacket: { top: 0x4a5160, bottom: 0xf0ece2, hat: 'none', hatCol: 0 },       // grey Nehru jacket over a white kurta
   police: { top: 0xb39a6c, bottom: 0xa48c60, hat: 'cap', hatCol: 0xa88f62 },     // Delhi Police khaki, peaked cap
   zomato: { top: 0xcb202d, bottom: null, hat: 'helmet', hatCol: 0xcb202d },     // red tee, red helmet
   swiggy: { top: 0xfc8019, bottom: null, hat: 'helmet', hatCol: 0xfc8019 },     // orange tee, orange helmet
@@ -1074,7 +1083,8 @@ const hatMat = (c: number, rough = 0.55, metal = 0.05) => { let m = hatMats.get(
 /** A peaked police cap (khaki, red band, black peak, badge) or a rider's helmet in the brand colour. Origin = top of the head. */
 export function makeHat(d: Dress): THREE.Group {
   const D = DRESS[d], g = new THREE.Group();
-  if (D.hat === 'cap') {
+  if (D.hat === 'none') { /* bare-headed */ }
+  else if (D.hat === 'cap') {
     const crown = new THREE.Mesh(hatGeo.crown, hatMat(D.hatCol, 0.8)); crown.position.y = -0.005;
     const band = new THREE.Mesh(hatGeo.band, hatMat(0x8c1c1c, 0.7)); band.position.y = -0.035;
     const brim = new THREE.Mesh(hatGeo.brim, hatMat(0x111111, 0.3, 0.2)); brim.position.set(0.06, -0.05, 0); brim.rotation.z = -0.2;
@@ -1093,4 +1103,50 @@ export function headBone(root: THREE.Object3D): THREE.Object3D | null {
   let best: THREE.Object3D | null = null;
   root.traverse((o) => { if (!best && (o as THREE.Bone).isBone && /head$|_head$|^head/i.test(o.name.replace(/_\d+$/, '')) && !/end|top|nub/i.test(o.name)) best = o; });
   return best;
+}
+
+/* ================= people seated in rows (a chamber full of members) ================= */
+export interface SeatPart { geo: THREE.BufferGeometry; far: THREE.BufferGeometry; src: THREE.Mesh; mat: THREE.MeshStandardMaterial }
+const seatBakes = new Map<string, SeatPart[]>();
+/** The RenderPeople names that can be used for crowds (each a different person). */
+export function crowdNames(): string[] { return humanTemplates.filter((t) => t.family === 'rp').map((t) => t.name); }
+/** A real person (template `name`) posed sitting at a desk, baked once into plain static meshes (+x forward,
+    hips at hipY, feet on the floor), so hundreds can be drawn as instances. `far`: a ~12% triangle copy for
+    seats away from the camera. Materials are dressed per call. */
+export function seatedParts(name: string, dress: Dress | null, hipY = 0.58): { geo: THREE.BufferGeometry; far: THREE.BufferGeometry; mat: THREE.Material }[] {
+  let parts = seatBakes.get(name);
+  if (!parts) {
+    parts = [];
+    const h = seatedHuman('desk', hipY, false, name);
+    if (h) {
+      h.updateMatrixWorld(true);
+      const v = new THREE.Vector3();
+      h.traverse((o) => {
+        const m = o as THREE.SkinnedMesh;
+        if (!m.isMesh) return;
+        const g0 = m.geometry, pa = g0.attributes.position, n = pa.count, pos = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) {
+          v.fromBufferAttribute(pa, i);
+          if (m.isSkinnedMesh) m.applyBoneTransform(i, v);
+          v.applyMatrix4(m.matrixWorld);
+          pos[i * 3] = v.x; pos[i * 3 + 1] = v.y; pos[i * 3 + 2] = v.z;
+        }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        if (g0.attributes.uv) g.setAttribute('uv', g0.attributes.uv);
+        if (g0.index) g.setIndex(g0.index);
+        g.computeVertexNormals(); g.computeBoundingSphere();
+        let far = g;
+        if (MeshoptSimplifier.supported && g.index) {
+          const idx = new Uint32Array(g.index.array), tris = idx.length / 3;
+          const [cut] = MeshoptSimplifier.simplify(idx, pos, 3, Math.max(120, Math.floor(tris * 0.07)) * 3, 0.06, []);
+          if (cut.length >= 3) { far = g.clone(); far.setIndex(new THREE.BufferAttribute(cut, 1)); far.computeVertexNormals(); }
+        }
+        const src = (m.userData.srcMesh as THREE.Mesh | undefined) ?? m;
+        parts!.push({ geo: g, far, src, mat: (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial });
+      });
+    }
+    seatBakes.set(name, parts);
+  }
+  return parts.map((p) => ({ geo: p.geo, far: p.far, mat: dress ? dressMaterial(p.src, p.mat, dress) : p.mat }));
 }

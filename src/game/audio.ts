@@ -167,4 +167,14 @@ export class Sound {
   magOut() { this.burst(0.08, 2600, 0.5); }
   magIn() { this.burst(0.06, 1800, 0.7); setTimeout(() => this.burst(0.05, 3200, 0.45), 90); }
   tink(k = 1) { this.burst(0.07, 3800, 0.35 * k); }
+  /** gun out of the holster / off the sling: cloth rustle, then a metal clack (heavier for long guns) */
+  equip(cat: string) {
+    const big = cat !== 'pistol' && cat !== 'smg' && cat !== 'thrown';
+    this.burst(0.14, big ? 800 : 1300, 0.22, 'lowpass');
+    if (cat !== 'thrown') setTimeout(() => this.burst(0.045, big ? 2200 : 3000, big ? 0.42 : 0.3), big ? 170 : 120);
+  }
+  /** slide / charging handle / pump: back, then forward */
+  rack() { this.burst(0.05, 1500, 0.6); setTimeout(() => this.burst(0.06, 2500, 0.55), 110); }
+  /** a shotgun shell pushed into the tube */
+  shell() { this.burst(0.04, 2100, 0.35); setTimeout(() => this.burst(0.03, 3400, 0.2), 40); }
 }

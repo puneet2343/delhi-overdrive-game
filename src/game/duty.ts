@@ -200,9 +200,9 @@ export class Duties {
   }
   private show(p: Ped) { p.dead = false; p.down = 0; if (!this.g.peds.includes(p)) this.g.peds.push(p); this.g.scene.add(p.human.group); p.human.group.visible = true; }
   private hide(p: Ped) { p.dead = true; this.g.scene.remove(p.human.group); if (p.gun) p.gun.visible = false; }
-  private after(s: number, fn: () => void) { this.timers.push({ t: this.g.t + s, fn }); }
+  after(s: number, fn: () => void) { this.timers.push({ t: this.g.t + s, fn }); }
   /** busy with something more urgent (scared, fighting, hurt): the job waits */
-  free(p: Ped) { return p.down === 0 && p.fleeT <= 0 && p.runT <= 0 && p.surrenderT <= 0 && p.angryT <= 0; }
+  free(p: Ped) { return p.down === 0 && p.fleeT <= 0 && p.runT <= 0 && p.surrenderT <= 0 && p.angryT <= 0 && p.reactIn <= 0 && p.coverT <= 0; }
 
   /** Walk to a car door, open it, climb in; then the car has its person (driver or passenger). */
   board(p: Ped, v: Vehicle, door: string | null, asDriver: boolean, then?: () => void) {

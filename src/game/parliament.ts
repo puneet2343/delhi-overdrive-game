@@ -163,6 +163,11 @@ export class Estate {
   zones: Zone[] = [];
   /** gates in the estate fence (centre, width, outward normal, along-fence direction): police posts go here */
   vehicleGates: { x: number; z: number; w: number; nx: number; nz: number; ux: number; uz: number }[] = [];
+  /** the two houses: every seat (row, matrix: local +x faces the chair), the chair (M on the flat wall, n into the
+      room, u along it), and the room outline — used to seat the members and run the sittings */
+  chambers: { kind: 'lok' | 'rajya'; room: P2[]; seats: { row: number; m: THREE.Matrix4 }[]; M: P2; nx: number; nz: number; ux: number; uz: number; S: P2; ceilY: number }[] = [];
+  /** the porches: centre, outward normal d, along-facade u, big (ceremonial, named) or public */
+  porches: { x: number; z: number; dx: number; dz: number; ux: number; uz: number; big: boolean; name: string; D: number; W: number }[] = [];
   /** Areas where the generic city builder must not put buildings / random trees. */
   noBuild: P2[][] = [];
   noTrees: P2[][] = [];
@@ -503,6 +508,7 @@ export class Estate {
   private porch(P: Parts, x: number, z: number, dx: number, dz: number, kind: Guardian, big: boolean, name: string) {
     const ux = -dz, uz = dx, ang = Math.atan2(-uz, ux);   // u runs along the facade
     const W = big ? 22 : 14, D = big ? 10 : 7, colH = big ? 15 : 10.5, nCol = big ? 6 : 4;
+    this.porches.push({ x, z, dx, dz, ux, uz, big, name, D, W });
     const at = (s: number, o: number): [number, number] => [x + ux * s + dx * o, z + uz * s + dz * o];
     // stepped red platform
     const steps = big ? 7 : 4;
@@ -580,7 +586,7 @@ export class Estate {
     seatB.box(0.55, 0.12, 0.5, seatCol, 0, 0.45, 0).box(0.1, 0.65, 0.5, seatCol, -0.27, 0.8, 0).box(0.4, 0.06, 0.52, 0x3b2716, 0.45, 0.78, 0).box(0.06, 0.4, 0.5, 0x3b2716, 0.62, 0.55, 0);
     const seatGeo = seatB.geometry();
     const inner = this.expand(room, -1.6);
-    const mats: THREE.Matrix4[] = [], tiers: THREE.Matrix4[] = [];
+    const mats: THREE.Matrix4[] = [], tiers: THREE.Matrix4[] = [], rowOf: number[] = [];
     const r0 = lok ? 8.5 : 9, rows = lok ? 14 : 11, dr = lok ? 1.25 : 1.4, amax = (lok ? 72 : 68) * Math.PI / 180;
     const q = new THREE.Quaternion(), e = new THREE.Euler(), one = new THREE.Vector3(1, 1, 1);
     const base = Math.atan2(nz, nx);
@@ -594,7 +600,7 @@ export class Estate {
         if (!pointInPoly(x, z, inner)) continue;
         const face = Math.atan2(-(S[1] - z), S[0] - x);   // local +x towards S
         e.set(0, face, 0); q.setFromEuler(e);
-        mats.push(new THREE.Matrix4().compose(new THREE.Vector3(x, 0.1 + y, z), q, one));
+        mats.push(new THREE.Matrix4().compose(new THREE.Vector3(x, 0.1 + y, z), q, one)); rowOf.push(i);
         if (y > 0) tiers.push(new THREE.Matrix4().compose(new THREE.Vector3(x, 0.1 + y / 2, z), q, new THREE.Vector3(dr + 0.02, y, 0.8)));
       }
     }
@@ -605,6 +611,22 @@ export class Estate {
     tierMesh.count = tiers.length;
     seats.receiveShadow = tierMesh.receiveShadow = true;
     this.interior.add(seats, tierMesh);
+    this.chambers.push({ kind, room, seats: mats.map((m, i) => ({ row: rowOf[i], m })), M, nx, nz, ux, uz, S, ceilY });
+    // on every desk: a gooseneck microphone, a nameplate, papers and a tablet (the House went paperless-ish)
+    const deskKit: [THREE.BufferGeometry, number, THREE.Matrix4][] = [
+      [new THREE.CylinderGeometry(0.006, 0.006, 0.34, 5), 0x1b1b1b, new THREE.Matrix4().compose(new THREE.Vector3(0.56, 0.98, -0.16), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0.5)), one)],
+      [new THREE.CylinderGeometry(0.014, 0.012, 0.05, 6), 0x101010, new THREE.Matrix4().compose(new THREE.Vector3(0.45, 1.13, -0.16), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 1.2)), one)],
+      [new THREE.BoxGeometry(0.03, 0.06, 0.2), 0xd9c27a, new THREE.Matrix4().makeTranslation(0.62, 0.84, 0.12)],
+      [new THREE.BoxGeometry(0.22, 0.008, 0.3), 0xf6f4ee, new THREE.Matrix4().compose(new THREE.Vector3(0.44, 0.815, 0.05), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.12, 0)), one)],
+      [new THREE.BoxGeometry(0.16, 0.01, 0.24), 0x15181c, new THREE.Matrix4().compose(new THREE.Vector3(0.5, 0.82, -0.02), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0.15)), one)],
+    ];
+    const tmp = new THREE.Matrix4();
+    for (const [geo, col, local] of deskKit) {
+      const im = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color: col, roughness: col === 0x15181c ? 0.25 : 0.6, metalness: col === 0x101010 || col === 0x1b1b1b ? 0.4 : 0 }), mats.length);
+      mats.forEach((m, i) => im.setMatrixAt(i, tmp.multiplyMatrices(m, local)));
+      im.frustumCulled = false;
+      this.interior.add(im);
+    }
     // seating block collision (annular sector)
     const sec: P2[] = [];
     for (let k = 0; k <= 12; k++) { const a = base - amax + (2 * amax * k) / 12; sec.push([S[0] + Math.cos(a) * (r0 - 0.7), S[1] + Math.sin(a) * (r0 - 0.7)]); }
@@ -616,7 +638,7 @@ export class Estate {
     P.dark.box(11, 1.2, 3.6, WOOD, dz0[0], 0.6, dz0[1], ang);
     P.dark.box(1.3, 3.2, 0.5, 0x4a2c16, M[0] + nx * 1.4, 2.8, M[1] + nz * 1.4, ang);       // chair back
     P.dark.box(1.1, 0.6, 1.0, seatCol, M[0] + nx * 1.9, 1.5, M[1] + nz * 1.9, ang);
-    P.dark.box(4, 1.1, 1.2, WOOD, M[0] + nx * 3.4, 1.75, M[1] + nz * 3.4, ang);             // speaker's desk
+    P.dark.box(4, 0.72, 1.2, WOOD, M[0] + nx * 3.4, 1.56, M[1] + nz * 3.4, ang);            // speaker's desk (the chair stays in view)
     P.dark.box(9, 0.85, 2.2, WOOD, M[0] + nx * 6.2, 0.52, M[1] + nz * 6.2, ang);            // table of the house
     P.solids.push(polySolid(rectPts(dz0[0], dz0[1], ux, uz, 5.5, 1.8), 4.5), polySolid(rectPts(M[0] + nx * 6.2, M[1] + nz * 6.2, ux, uz, 4.5, 1.1), 1.2));
     const wheel = new THREE.TorusGeometry(1.6, 0.16, 6, 28);

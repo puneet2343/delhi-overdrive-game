@@ -899,6 +899,34 @@ export class World {
     }
     return false;
   }
+  /** A spot within maxR of (x, z) where something solid (a tree trunk, a pillar, a building corner, or one of
+      `extra`: parked cars) stands between it and a shooter at (sx, sz). Nearest wins; never towards the shooter. */
+  coverSpot(x: number, z: number, sx: number, sz: number, maxR = 12, extra: { x: number; z: number; r: number }[] = []) {
+    const objs: { x: number; z: number; r: number }[] = [...extra];
+    for (const s of this.solids.query(x, z, maxR, [])) {
+      if (s.kind === 'circle') { if (s.r >= 0.15) objs.push({ x: s.x, z: s.z, r: s.r }); }
+      else for (const q of s.pts) if (Math.abs(q[0] - x) < maxR && Math.abs(q[1] - z) < maxR) objs.push({ x: q[0], z: q[1], r: 0.2 });
+    }
+    let best: { x: number; z: number } | null = null, bc = Infinity;
+    for (const o of objs) {
+      let dx = o.x - sx, dz = o.z - sz; const l = Math.hypot(dx, dz);
+      if (l < 6) continue;
+      dx /= l; dz /= l;
+      for (const side of [0, 0.45, -0.45]) {
+        const back = o.r + (o.r > 0.6 ? 0.7 : 0.5);
+        const px = o.x + dx * back - dz * side * Math.min(1, o.r + 0.3), pz = o.z + dz * back + dx * side * Math.min(1, o.r + 0.3);
+        const d = Math.hypot(px - x, pz - z);
+        if (d > maxR || this.solidAt(px, pz, 0.28)) continue;
+        // still shielded: the line back to the shooter runs into the object
+        const ex = px - dx * (back + 0.05) - o.x, ez = pz - dz * (back + 0.05) - o.z;
+        if (Math.hypot(ex, ez) > o.r + 0.12) continue;
+        const toward = Math.max(0, (px - x) * -dx + (pz - z) * -dz);
+        const c = d + toward * 2.5 + Math.abs(side);
+        if (c < bc) { bc = c; best = { x: px, z: pz }; }
+      }
+    }
+    return best;
+  }
   /** Inside a building footprint (camera collision). With a height, low walls / fences under it don't count. */
   wallAt(x: number, z: number, y = 0): boolean {
     for (const s of this.solids.query(x, z, 1, this._solids)) {
