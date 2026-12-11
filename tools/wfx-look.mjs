@@ -103,7 +103,7 @@ try {
     c.main.forEach((u, i) => save(u, `${shotDir}/${tag}_${i}.jpg`));
     save(c.side, `${shotDir}/${tag}_side.jpg`);
     await page.mouse.up({ button: 'right' });
-    const st = await page.evaluate(() => { const g = window.__game, p = g.player; return { cur: g.arsenal.current, ammo: g.arsenal.ammo[g.arsenal.current], veh: !!p.vehicle, dead: !!p.dead, hp: p.hp, ragdoll: !!(p.ragdoll || p.human?.ragdoll), phase: g.phase }; });
+    const st = await page.evaluate(() => { const g = window.__game, p = g.player, a = g.arsenal; return { cur: a.current, ammo: a.ammo[a.current], ready: a.ready, reloadT: a.reloadT, aimK: g.aimK, wheel: g.wheelOn, veh: !!p.vehicle, dead: !!p.dead, pos: [p.x.toFixed(1), p.y.toFixed(1), p.z.toFixed(1)], menu: g.menu, running: g.running }; });
     log.push(`${tag}: shots ${c.n}, frames ${c.main.length}` + (c.n ? '' : ' ' + JSON.stringify(st)));
     await sleep(700);
   };
