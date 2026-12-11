@@ -697,6 +697,27 @@ export class Estate {
     P.walls(P.dark, room, 0, 3.0, 0.8, WOOD, doors);
     P.walls(P.plain, room, 3.0, ceilY, 0.8, wall, [], false);
     for (const y of [3.0, 7.6]) { const r: number[] = []; P.facade(r, this.expand(room, -0.42), y, y + 0.25, true); P.dark.tris(r, GOLD); }
+    // the upper walls in panels: pilasters (a shade lighter than the wall) with gilt capitals and bases, every ~4.5 m
+    {
+      const pil = new THREE.Color(wall).lerp(new THREE.Color(0xf2e8d0), 0.28).getHex(), inn = this.expand(room, -0.5);
+      inn.forEach((a, i) => {
+        const b = inn[(i + 1) % inn.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (L < 3) return;
+        const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L, ang = Math.atan2(-uz, ux), n = Math.max(1, Math.round(L / 4.5));
+        for (let k = 0; k <= n; k++) {
+          const t = Math.min(L - 0.3, Math.max(0.3, (k / n) * L)), x = a[0] + ux * t, z = a[1] + uz * t;
+          P.dark.box(0.42, 4.1, 0.1, pil, x, 5.3, z, ang);
+          P.dark.box(0.56, 0.16, 0.16, GOLD, x, 7.38, z, ang);
+          P.dark.box(0.52, 0.14, 0.14, GOLD, x, 3.32, z, ang);
+        }
+        // a band of gilt-edged panels above the top moulding, up to the ceiling
+        for (let k = 0; k < n; k++) {
+          const t = ((k + 0.5) / n) * L, x = a[0] + ux * t, z = a[1] + uz * t, w = (L / n) - 0.9;
+          if (w < 1) continue;
+          P.dark.box(w, 0.05, 0.06, GOLD, x, 8.6, z, ang); P.dark.box(w, 0.05, 0.06, GOLD, x, 12.6, z, ang);
+        }
+      });
+    }
     this.floor(room, carpetTex(lok ? '#2f6f63' : '#8a2633', lok ? '#d8c27a' : '#e0b45c'), 3);
     const rb = bb(room), size = Math.max(rb.maxx - rb.minx, rb.maxz - rb.minz) * 1.1, rc = cen(room);
     this.texFlat(room, ceilY, lok ? peacockCeiling() : lotusCeiling(), size, rc, false);
@@ -705,7 +726,10 @@ export class Estate {
     this.addCeiling(room, ceilY);
     // seats: rows on arcs around S, rising in tiers
     const seatB = new Builder();
-    seatB.box(0.55, 0.12, 0.5, seatCol, 0, 0.45, 0).box(0.1, 0.65, 0.5, seatCol, -0.27, 0.8, 0).box(0.4, 0.06, 0.52, 0x3b2716, 0.45, 0.78, 0).box(0.06, 0.4, 0.5, 0x3b2716, 0.62, 0.55, 0);
+    seatB.box(0.55, 0.12, 0.5, seatCol, 0, 0.45, 0).box(0.1, 0.65, 0.5, seatCol, -0.27, 0.8, 0).box(0.4, 0.06, 0.52, 0x3b2716, 0.45, 0.78, 0).box(0.06, 0.4, 0.5, 0x3b2716, 0.62, 0.55, 0)
+      .box(0.48, 0.04, 0.46, new THREE.Color(seatCol).multiplyScalar(0.8).getHex(), -0.02, 0.53, 0)          // the cushion, a shade darker
+      .box(0.03, 0.12, 0.5, new THREE.Color(seatCol).multiplyScalar(0.75).getHex(), -0.27, 1.17, 0)         // rolled top of the back
+      .box(0.3, 0.003, 0.4, lok ? 0x1f4d3f : 0x5a1a22, 0.45, 0.8115, 0);                                     // leather inlay on the desk
     const seatGeo = seatB.geometry();
     const inner = this.expand(room, -1.6);
     const mats: THREE.Matrix4[] = [], tiers: THREE.Matrix4[] = [], rowOf: number[] = [];
@@ -726,7 +750,7 @@ export class Estate {
         if (y > 0) tiers.push(new THREE.Matrix4().compose(new THREE.Vector3(x, 0.1 + y / 2, z), q, new THREE.Vector3(dr + 0.02, y, 0.8)));
       }
     }
-    const seats = new THREE.InstancedMesh(seatGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 }), mats.length);
+    const seats = new THREE.InstancedMesh(seatGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55 }), mats.length);   // leather and polished teak
     mats.forEach((m, i) => seats.setMatrixAt(i, m));
     const tierMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: lok ? 0x2a5c53 : 0x6e2229, roughness: 0.9 }), Math.max(1, tiers.length));
     tiers.forEach((m, i) => tierMesh.setMatrixAt(i, m));

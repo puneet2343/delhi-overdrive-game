@@ -6,6 +6,7 @@
  * Inside a House: the murmur of the members and the member speaking on the PA.
  */
 import * as THREE from 'three';
+import { seatedClock } from './attire';
 import { Ped } from './people';
 import { House } from './house';
 import type { Estate } from './parliament';
@@ -165,6 +166,7 @@ export class Assembly {
     }
   }
   update(dt: number) {
+    seatedClock.value = this.g.t;   // the seated members' breathing and shifting (attire.ts)
     const cam = this.g.camera.position;
     this.updateParking(dt, cam);
     for (const gd of this.guards) {

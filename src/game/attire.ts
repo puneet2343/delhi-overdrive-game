@@ -388,7 +388,7 @@ export function seatedBake(name: string, o: Outfit | null, L: number, hipY = 0.6
         if (!m.isMesh) return;
         const g0 = m.geometry, pa = g0.attributes.position, n = pa.count, pos = new Float32Array(n * 3);
         // a saree's skirt, or long legs, reach forward through the desk front: below the desk top, keep them behind it
-        const saree = kind === 'desk';
+        const saree = true;   // at a desk and on a sofa (the coffee table) alike
         for (let i = 0; i < n; i++) {
           v.fromBufferAttribute(pa, i);
           if (m.isSkinnedMesh) m.applyBoneTransform(i, v);
@@ -429,7 +429,53 @@ export function seatedBake(name: string, o: Outfit | null, L: number, hipY = 0.6
     }
     bakes.set(key, parts);
   }
-  return parts.map((p) => ({ geo: p.geo, mid: p.mid, far: p.far, mat: p.src.isSkinnedMesh && o ? outfitMaterial(p.src, p.root, p.mat, o) : p.mat }));
+  return parts.map((p) => ({ geo: p.geo, mid: p.mid, far: p.far, mat: p.src.isSkinnedMesh && o ? seatedLife(outfitMaterial(p.src, p.root, p.mat, o), hipY) : seatedOwn(p.mat, hipY) }));
+}
+
+/** Seated people's clock (seconds): the House and the rooms set it every frame. */
+export const seatedClock = { value: 0 };
+const ownSeated = new Map<string, THREE.Material>();
+const seatedOwn = (m: THREE.Material, hipY: number) => {
+  const k = m.uuid + '|' + hipY;
+  let c = ownSeated.get(k);
+  if (!c) { c = seatedLife(m.clone(), hipY); ownSeated.set(k, c); }
+  return c;
+};
+/**
+ * Life for the baked seated people (one shape per look, many copies): the body above the hips breathes and shifts a
+ * little: leans in and back, sways, turns the shoulders now and then. Each copy runs on its own clock (from where it
+ * sits), so no two move together. Hands stay on the desk (the motion fades out to nothing at the hips).
+ */
+function seatedLife<M extends THREE.Material>(m: M, hipY: number): M {
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (sh, r) => {
+    prev?.call(m, sh, r);
+    sh.uniforms.uSeatT = seatedClock;
+    sh.vertexShader = 'uniform float uSeatT;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      #ifdef USE_INSTANCING
+      {
+        float ph = instanceMatrix[3].x * 1.731 + instanceMatrix[3].z * 2.417;
+        float t = uSeatT;
+        float pv = ${(hipY + 0.08).toFixed(3)};
+        float h = clamp((transformed.y - pv) / 0.75, 0.0, 1.0);
+        float k = h * h * (3.0 - 2.0 * h);
+        // lean in / back (slow, now and then a longer lean), side sway, shoulder turn, breathing
+        float lean = sin(t * 0.31 + ph) * 0.045 + sin(t * 0.083 + ph * 2.3) * 0.05 + sin(t * 1.7 + ph * 0.7) * 0.004;
+        float side = sin(t * 0.23 + ph * 1.9) * 0.03 + sin(t * 0.61 + ph * 0.4) * 0.008;
+        float turn = sin(t * 0.17 + ph * 3.1) * 0.09 * smoothstep(0.35, 0.9, h);
+        float br = 1.0 + sin(t * 1.55 + ph * 1.3) * 0.012 * k * (1.0 - h);
+        float dy = transformed.y - pv;
+        transformed.x = transformed.x * br + dy * sin(lean * k);
+        transformed.z = transformed.z + dy * sin(side * k);
+        transformed.y = pv + dy * cos(lean * k);
+        float c = cos(turn), s = sin(turn);
+        transformed.xz = vec2(c * transformed.x - s * transformed.z, s * transformed.x + c * transformed.z);
+      }
+      #endif`);
+  };
+  const key = m.customProgramCacheKey?.bind(m);
+  m.customProgramCacheKey = () => (key ? key() : '') + '|seat' + hipY.toFixed(2);
+  return m;
 }
 
 /** The draped part of a sari for a standing / walking woman: a pleated skirt from the waist to the ankles with a

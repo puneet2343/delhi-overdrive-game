@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import { Human } from './people';
 import { seatedHuman, humanModel, findArms, armIK, castNames, type ArmRig } from './models';
-import { seatedBake, wearOutfit, isFemale, sizeTo, sariDrape, mpLook, staffLook, civilLook, type Outfit, type Look } from './attire';
+import { seatedBake, seatedClock, wearOutfit, isFemale, sizeTo, sariDrape, mpLook, staffLook, civilLook, type Outfit, type Look } from './attire';
 import type { Estate } from './parliament';
 import type { Wing, WingRoom, Seat } from './wings';
 import type { World } from './world';
@@ -483,6 +483,7 @@ export class Precinct {
 
   /* ---------------- every frame ---------------- */
   update(dt: number) {
+    seatedClock.value = this.g.t;
     if (!this.estate.chambers.length) return;
     const cam = this.g.camera.position, names = castNames('mp');
     const dC = Math.hypot(cam.x - this.centre[0], cam.z - this.centre[1]);
