@@ -1,6 +1,7 @@
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
-const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
+import { MeshoptDecoder, MeshoptEncoder } from 'meshoptimizer'; await MeshoptDecoder.ready; await MeshoptEncoder.ready;
+const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder, 'meshopt.encoder': MeshoptEncoder })   // models are meshopt-compressed (tools/compress-glb.mjs);
 const doc = await io.read(process.argv[2]);
 for (const a of doc.getRoot().listAnimations()) {
   const ch = a.listChannels(); let dur = 0;

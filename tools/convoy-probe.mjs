@@ -12,7 +12,7 @@ try {
   page.on('pageerror', (e) => errs.push(e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
   await page.setViewport({ width: 1280, height: 720 });
   await page.goto('http://localhost:4354/', { waitUntil: 'load' }); await page.waitForSelector('#play', { timeout: 300000 });
-  await page.click('#play'); await new Promise((r) => setTimeout(r, 3000));
+  await page.$eval('#play', (b) => b.click()); await new Promise((r) => setTimeout(r, 3000));
   const plan = await page.evaluate(() => {
     const g = window.__game, E = g.world.estate;
     cancelAnimationFrame(g.raf); g.raf = 0; g.introT = -1;
@@ -21,7 +21,7 @@ try {
     // stand off the porch, to one side, looking at it
     const pl = g.player; pl.x = po.x + po.dx * (po.D + 24) + po.ux * 14; pl.z = po.z + po.dz * (po.D + 24) + po.uz * 14;
     g.convoy.next = 0;
-    for (let i = 0; i < 60 && g.convoy.stage === 'idle'; i++) g.step(1 / 30);
+    for (let i = 0; i < 400 && g.convoy.stage === 'idle'; i++) g.step(1 / 30);   // planning is spread over frames (~3 ms each)
     const C = g.convoy, dbg = E.porches.filter((p) => p.big).map((p) => E.vehicleGates.map((gt) => { const o = p.D + 2 + p.steps * 0.2 + 3.2; const st = { x: p.x + p.dx * o, z: p.z + p.dz * o }; return Math.round(Math.hypot(gt.x - st.x, gt.z - st.z)); }).join(' ')).join(' / ');
     const hits = E.porches.filter((p) => p.big).map((p) => { const out = []; for (const o of [12, 16, 20, 26, 34]) { const x = p.x + p.dx * o, z = p.z + p.dz * o; const ss = g.world.solids.query(x, z, 3.2, []).filter((q) => q.kind === 'circle' ? Math.hypot(x - q.x, z - q.z) < q.r + 2.2 : (x > q.minx - 2.2 && x < q.maxx + 2.2 && z > q.minz - 2.2 && z < q.maxz + 2.2)); out.push(o + ':' + ss.map((q) => q.kind === 'circle' ? 'c' + q.r.toFixed(1) : 'p' + q.pts.length + '/' + Math.round(q.maxx - q.minx) + 'x' + Math.round(q.maxz - q.minz) + '/top' + (q.top ?? '-')).join('+')); } return p.name + ' ' + out.join(' '); });
     return { hits, why: C.why, dbg, stage: g.convoy.stage, porch: g.convoy.porch?.name, gates: E.vehicleGates.length, route: g.convoy.route?.length, inside: g.convoy.inside, exit: g.convoy.exitRoute?.length };

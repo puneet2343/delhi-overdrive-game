@@ -17,7 +17,7 @@ export type Solid =
   /** ramp: the earth-filled lower part of a flyover ramp; its top is the lowest deck height over it, so it walls off
       things beside it at ground level but not those driving up on the deck */
   | { kind: 'poly'; pts: P2[]; minx: number; minz: number; maxx: number; maxz: number; top?: number; ramp?: true }
-  | { kind: 'circle'; x: number; z: number; r: number; top?: number };
+  | { kind: 'circle'; x: number; z: number; r: number; top?: number; mat?: 'wood' | 'metal' | 'stone' };
 /** How tall a solid is (for things in the air): its own height, or a guess (walls ~22 m, trees / posts ~9 m). */
 const topOf = (s: Solid) => s.top ?? (s.kind === 'poly' ? 22 : 9);
 
@@ -211,6 +211,7 @@ export class World {
   addCulled(obj: THREE.Object3D, x: number, z: number, r: number) { this.culled.push({ obj, x, z, r }); }
   update(cx: number, cz: number) {
     for (const c of this.culled) c.obj.visible = Math.hypot(c.x - cx, c.z - cz) < c.r * this.cullScale;
+    this.estate?.view(cx, cz);
   }
 
   /** The Parliament estate (new + old Parliament, grounds), when its data is loaded. */
@@ -808,14 +809,16 @@ export class World {
           for (let j = 0; j < bays; j++) {
             if (hash2(cx + j * 7.1, cz + i * 3.3) < 0.25) continue;
             const t = (j + 0.5) * bay, bx2 = a[0] + ux * t + nx * 2.79, bz2 = a[1] + uz * t + nz * 2.79;
-            let at = shopAtlas[shopAtlas.length - 1]; if (at.full) shopAtlas.push(at = new Atlas(512, 112, 4, 24));
             const name = SHOPS[shopN % SHOPS.length], bg = SHOP_BG[(shopN * 7 + 3) % SHOP_BG.length]; shopN++;
+            // the same shop name + colours share one picture (there are only a few dozen different boards)
+            const key = name + '|' + bg;
+            let at = shopAtlas.find((a) => a.has(key)) ?? shopAtlas[shopAtlas.length - 1]; if (!at.has(key) && at.full) shopAtlas.push(at = new Atlas(512, 112, 4, 24));
             at.add((g, x0, y0, w, hh) => {
               g.fillStyle = bg; g.fillRect(x0, y0, w, hh);
               g.fillStyle = bg === '#ffffff' || bg === '#f2c14e' ? '#1a1a1a' : '#ffffff';
               g.font = 'bold 52px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
               g.fillText(name, x0 + w / 2, y0 + hh / 2 + 2, w - 24); g.textAlign = 'start';
-            }, bx2, 4.45, bz2, nx, nz, bay * 0.86, 0.62);
+            }, bx2, 4.45, bz2, nx, nz, bay * 0.86, 0.62, key);
           }
           // upper floors: tall white-framed windows
           for (let j = 0; j < bays; j++) {
@@ -886,7 +889,38 @@ export class World {
   private buildGraph() {
     const count = new Map<string, number>();
     const key = (p: P2) => `${p[0]},${p[1]}`;
-    const drive = this.map.roads.filter((r) => r.d);
+    // the driving network's own copy of the roads (the drawn ones stay as they are)
+    const drive = this.map.roads.filter((r) => r.d).map((r) => ({ ...r, p: r.p.map((q) => [q[0], q[1]] as P2) }));
+    // a road that ends just short of another (the map data stops a few metres before the junction, often at a
+    // roundabout or a dual carriageway) is joined to it: its end runs on to the nearest point of the other road,
+    // which gets a point there. Only where the paved surfaces (nearly) touch.
+    {
+      const shared = new Map<string, number>();
+      for (const r of drive) for (const q of r.p) shared.set(key(q), (shared.get(key(q)) || 0) + 1);
+      for (const r of drive) {
+        for (const end of [0, 1]) {
+          const pe = end ? r.p[r.p.length - 1] : r.p[0];
+          if ((shared.get(key(pe)) || 0) > 1) continue;
+          let best: { o: typeof r; i: number; q: P2; d: number } | null = null;
+          for (const o of drive) {
+            if (o === r) continue;
+            for (let i = 1; i < o.p.length; i++) {
+              const A = o.p[i - 1], B = o.p[i], bx = B[0] - A[0], bz = B[1] - A[1], l2 = bx * bx + bz * bz || 1;
+              const t = Math.max(0, Math.min(1, ((pe[0] - A[0]) * bx + (pe[1] - A[1]) * bz) / l2));
+              const q: P2 = [A[0] + bx * t, A[1] + bz * t], d = Math.hypot(q[0] - pe[0], q[1] - pe[1]);
+              if (d < 15 && d - o.w / 2 - r.w / 2 < 2.5 && (!best || d < best.d)) best = { o, i, q, d };
+            }
+          }
+          if (!best || best.d < 0.05) continue;
+          const { o, i } = best;
+          let q = best.q;
+          const near = o.p.find((v) => Math.hypot(v[0] - q[0], v[1] - q[1]) < 2);
+          if (near) q = near; else { q = [Math.round(q[0] * 100) / 100, Math.round(q[1] * 100) / 100]; o.p.splice(i, 0, q); }
+          if (end) r.p.push(q); else r.p.unshift(q);
+          shared.set(key(q), (shared.get(key(q)) || 0) + 2);
+        }
+      }
+    }
     for (const r of drive) {
       const seen = new Set<string>();
       r.p.forEach((p, i) => {
@@ -992,7 +1026,7 @@ export class World {
         const gk = `${Math.floor(x / this.treeCell)},${Math.floor(z / this.treeCell)}`;
         let gl = this.treeGrid.get(gk); if (!gl) this.treeGrid.set(gk, gl = []); gl.push(ref);
         crowns.setColorAt(i, col.set(greens[Math.floor(hash2(x, z + 3) * greens.length)]));
-        const solid: Solid = { kind: 'circle', x, z, r: 0.45 * s };
+        const solid: Solid = { kind: 'circle', x, z, r: 0.45 * s, mat: 'wood' };
         this.addSolid(solid);
         ref.solid = solid;
       });
@@ -1109,6 +1143,14 @@ export class World {
       }
     }
     return false;
+  }
+  /** The solid at (x, z) (within r), or null: what a bullet hit (its shape gives the surface normal, `mat` the material). */
+  solidHere(x: number, z: number, r: number): Solid | null {
+    for (const s of this.solids.query(x, z, r + 1, this._solids)) {
+      if (s.kind === 'circle') { if (Math.hypot(x - s.x, z - s.z) < s.r + r) return s; }
+      else if (x > s.minx - r && x < s.maxx + r && z > s.minz - r && z < s.maxz + r && pointInPoly(x, z, s.pts)) return s;
+    }
+    return null;
   }
   /** A spot within maxR of (x, z) where something solid (a tree trunk, a pillar, a building corner, or one of
       `extra`: parked cars) stands between it and a shooter at (sx, sz). Nearest wins; never towards the shooter. */
@@ -1227,7 +1269,11 @@ export class World {
       } else {
         if (cx < s.minx - R || cx > s.maxx + R || cz < s.minz - R || cz > s.maxz + R) continue;
         if (s.ramp && y > (s.top ?? 0) - 0.4) continue;   // driving up the ramp deck, not into its side
-        // the car's outline points inside the solid: pushed back out through the nearest wall
+        // the car's outline points inside the solid: pushed back out through the nearest wall. The contact point is
+        // the middle of all the points pushed out the same way (a square hit on a wall is a hit on the whole bumper,
+        // not on one corner, so it doesn't spin the car)
+        let sx2 = 0, sz2 = 0, sn2 = 0;
+        const hits: { x: number; z: number; nx: number; nz: number }[] = [];
         for (const p of pts) {
           const w = toW(p.a, p.b), x = cx + w.x, z = cz + w.z;
           if (x < s.minx || x > s.maxx || z < s.minz || z > s.maxz || !pointInPoly(x, z, s.pts)) continue;
@@ -1241,7 +1287,14 @@ export class World {
             const sc = d + (along > 0.3 ? 1.5 : 0);
             if (sc < bs) { bs = sc; bd = d; bx = q.x; bz = q.z; }
           }
-          if (bd > 1e-6 && (!best || bd > best.pen)) best = { nx: (bx - x) / bd, nz: (bz - z) / bd, pen: bd, px: x, pz: z };
+          if (bd > 1e-6) {
+            hits.push({ x, z, nx: (bx - x) / bd, nz: (bz - z) / bd });
+            if (!best || bd > best.pen) best = { nx: (bx - x) / bd, nz: (bz - z) / bd, pen: bd, px: x, pz: z };
+          }
+        }
+        if (best && hits.length > 1) {
+          for (const q of hits) if (q.nx * best.nx + q.nz * best.nz > 0.9) { sx2 += q.x; sz2 += q.z; sn2++; }
+          if (sn2 > 1) { best.px = sx2 / sn2; best.pz = sz2 / sn2; }
         }
         // a corner of the solid poking into the car (e.g. a wall end): car pushed off it the shortest way
         for (const P of s.pts) {
@@ -1396,9 +1449,29 @@ export class World {
   }
 
   /** Random spot on a drivable edge between minD and maxD from (x, z). */
+  private edgeGrid: Grid<GEdge> | null = null;
+  private _edgesNear: GEdge[] = [];
+  /** Road-graph edges (the roads traffic drives on) passing within about r of (x, z), each once. */
+  edgesNear(x: number, z: number, r: number): GEdge[] {
+    this.buildEdgeGrid();
+    return [...new Set(this.edgeGrid!.query(x, z, r, this._edgesNear))];
+  }
+  private buildEdgeGrid() {
+    if (!this.edgeGrid) {
+      this.edgeGrid = new Grid<GEdge>(100);
+      for (const e of this.edges) {
+        let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+        for (const q of e.pts) { x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); z0 = Math.min(z0, q[1]); z1 = Math.max(z1, q[1]); }
+        this.edgeGrid.insertBox(e, x0, z0, x1, z1);
+      }
+    }
+  }
   randomRoadSpot(x: number, z: number, minD: number, maxD: number, rnd = Math.random, majorBias = 0.5) {
+    // only roads in reach are drawn from (the whole city's roads made most tries miss far from the middle)
+    const near = this.edgesNear(x, z, maxD);
+    if (!near.length) return null;
     for (let tries = 0; tries < 40; tries++) {
-      const e = this.edges[Math.floor(rnd() * this.edges.length)];
+      const e = near[Math.floor(rnd() * near.length)];
       const mx = (this.nodes[e.a].x + this.nodes[e.b].x) / 2, mz = (this.nodes[e.a].z + this.nodes[e.b].z) / 2;
       if (Math.abs(mx - x) > maxD + e.len || Math.abs(mz - z) > maxD + e.len) continue;
       if (!e.major && rnd() < majorBias * 0.5) continue;

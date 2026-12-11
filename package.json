@@ -5,6 +5,7 @@
   "description": "Delhi Overdrive - open-world browser game set around India Gate, New Delhi",
   "scripts": {
     "dev": "next dev",
+    "prebuild": "node tools/asset-manifest.mjs",
     "build": "next build",
     "start": "npx serve out",
     "map": "python -I tools/build_map.py data/osm_raw.json public/map.json",

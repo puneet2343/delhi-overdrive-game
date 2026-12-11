@@ -15,10 +15,10 @@ try {
   const t0 = Date.now();
   await page.goto('http://localhost:4353/', { waitUntil: 'load' }); await page.waitForSelector('#play', { timeout: 300000 });
   console.log('load s', ((Date.now() - t0) / 1000).toFixed(1));
-  await page.click('#play'); await sleep(3000);
+  await page.evaluate(() => document.querySelector('#play').click()); await sleep(3000);
   const info = await page.evaluate(() => {
     const g = window.__game, A = g.assembly;
-    cancelAnimationFrame(g.raf); g.raf = 0; g.introT = -1;
+    cancelAnimationFrame(g.raf); g.raf = 0; g.introT = -1; g.step = () => {}; g.renderFrame = () => {};   // the game's own loop runs on, doing nothing
     for (const el of document.querySelectorAll('body *')) if (el.tagName !== 'CANVAS' && !el.querySelector('canvas')) el.style.visibility = 'hidden';
     if (!A) return null;
     return { houses: A.houses.map((h) => ({ kind: h.c.kind, seats: h.c.seats.length, present: h.present, variants: h.variants.length })), guards: A.guards.length, buildMs: Math.round(A.buildMs), porches: g.world.estate.porches.map((p) => ({ big: p.big, name: p.name })) };
@@ -34,9 +34,12 @@ try {
       for (let i = 0; i < steps; i++) {
         g.camera.position.set(cam[0], cam[1], cam[2]); g.camera.fov = fov; g.camera.updateProjectionMatrix(); g.camera.lookAt(look[0], look[1], look[2]);
         g.world.update(cam[0], cam[2]); g.world.estate?.update(g.t);
+        if (i === steps - 1) for (const h of A.houses) h.lodT = 0;   // the near / light sets as the game has them 0.35 s after a camera move
         const a = performance.now(); A.update(1 / 30); ms += performance.now() - a;
         for (const p of g.peds) if (p.task) g.duties.step(p, 1 / 30);
         g.t += 1 / 30;
+        const H = g.player.human?.constructor; if (H?.cam) { H.cam.x = cam[0]; H.cam.z = cam[2]; }
+        window.__finishOutfits?.(); g.scene.updateMatrixWorld(true);   // as the game's frame does for what is visible
         g.renderer.render(g.scene, g.camera);
       }
       const info = g.renderer.info.render;

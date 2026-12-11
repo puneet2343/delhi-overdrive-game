@@ -12,13 +12,13 @@
  */
 import * as THREE from 'three';
 import { Human } from './people';
-import { crowdNames, seatedHuman, humanModel, findArms, armIK, type ArmRig } from './models';
-import { mpOutfit, seatedBake, wearOutfit, sizeTo, staffOutfit, isFemale, sariDrape, SECURITY, type Outfit } from './attire';
+import { seatedHuman, humanModel, findArms, armIK, rigBones, castNames, type ArmRig } from './models';
+import { seatedBake, wearOutfit, sizeTo, isFemale, sariDrape, mpLook, staffLook, securityLook, type Outfit } from './attire';
 import type { Estate } from './parliament';
 import { pointInPoly } from './util';
 
 type Chamber = Estate['chambers'][number];
-interface Variant { name: string; o: Outfit; L: number; near: THREE.InstancedMesh[]; far: THREE.InstancedMesh[] }
+interface Variant { name: string; o: Outfit | null; L: number; near: THREE.InstancedMesh[]; mid: THREE.InstancedMesh[]; far: THREE.InstancedMesh[] }
 type Mode = 'walk' | 'turn' | 'sit' | 'rise' | 'speak';
 interface Actor {
   hu: Human; v: number; seat: number; mode: Mode; k: number; t: number; dur: number;
@@ -68,41 +68,42 @@ export class House {
   }
 
   build() {
-    const c = this.c, names = crowdNames();
-    if (!names.length) return;
-    // 15 members' looks (every person, several outfits / skin tones / hair each), spread over the benches
-    const NV = 15;
+    const c = this.c;
+    if (!castNames('mp').length) return;
+    // 18 members' looks: women in their own sarees, men in kurta / Nehru jacket / bandhgala over real Indian models
+    const NV = 18;
     for (let i = 0; i < NV; i++) {
-      const name = names[i % names.length], o = mpOutfit(name), L = (isFemale(name) ? 0.56 : 0.6) * (0.95 + Math.random() * 0.1);
-      this.variants.push({ name, o, L, near: [], far: [] });
+      const { name, o } = mpLook(Math.random, i % 3 === 0), L = (isFemale(name) ? 0.56 : 0.6) * [0.96, 1, 1.04][Math.floor(Math.random() * 3)];   // three builds: the seated bakes are shared
+      this.variants.push({ name, o, L, near: [], mid: [], far: [] });
     }
     this.seatVar = c.seats.map(() => Math.floor(Math.random() * NV));
     this.variants.forEach((v, vi) => {
       const cap = Math.max(4, this.seatVar.filter((x) => x === vi).length + 4);
       for (const part of seatedBake(v.name, v.o, v.L)) {
-        for (const far of [false, true]) {
-          const im = new THREE.InstancedMesh(far ? part.far : part.geo, part.mat, far ? cap : Math.min(cap, 40));
+        for (const tier of ['near', 'mid', 'far'] as const) {
+          const im = new THREE.InstancedMesh(part[tier === 'near' ? 'geo' : tier], part.mat, tier === 'far' ? cap : Math.min(cap, tier === 'near' ? 40 : 60));
           im.count = 0; im.frustumCulled = false; im.castShadow = false; im.receiveShadow = false;
-          (far ? v.far : v.near).push(im); this.group.add(im);
+          v[tier].push(im); this.group.add(im);
         }
       }
     });
     const face = -Math.atan2(c.nz, c.nx);
     // the presiding officer in the chair
-    const spName = names[Math.floor(Math.random() * names.length)];
-    const sp = seatedHuman('desk', 0.6, false, spName);
+    const spLook = mpLook(Math.random, Math.random() < 0.3);
+    if (spLook.o) spLook.o = { ...spLook.o, g: 'jacket', main: 0xf6f3ea, second: 0x3d4352 };   // white kurta, grey Nehru jacket
+    const sp = seatedHuman('desk', 0.6, false, spLook.name);
     if (sp) {
-      wearOutfit(sp.children[0], { ...mpOutfit(spName), g: isFemale(spName) ? 'sari' : 'jacket', main: isFemale(spName) ? 0xf3ecd9 : 0xf6f3ea, second: isFemale(spName) ? 0xd4a537 : 0x3d4352 });
+      wearOutfit(sp.children[0], spLook.o);
       sp.position.set(c.M[0] + c.nx * 1.9, 1.15, c.M[1] + c.nz * 1.9); sp.rotation.y = face; this.group.add(sp);
       this.speaker = (c.kind === 'lok' ? 'Speaker' : 'Chairman');
     }
     // officials of the Secretariat at the Table, with their chairs
     const chairMat = new THREE.MeshStandardMaterial({ color: 0x3b2716, roughness: 0.7 });
     for (const s of [-2.4, 0, 2.4]) {
-      const nm = names[Math.floor(Math.random() * names.length)];
-      const o = seatedHuman('desk', 0.6, false, nm);
+      const lk = staffLook(Math.random, s === 0);   // the Secretary-General in a bandhgala, two officers either side
+      const o = seatedHuman('desk', 0.6, false, lk.name);
       if (!o) continue;
-      wearOutfit(o.children[0], s === 0 ? { ...staffOutfit(), g: 'bandhgala', main: 0x23283a } : isFemale(nm) ? { ...mpOutfit(nm), g: 'sari' } : staffOutfit());
+      wearOutfit(o.children[0], lk.o);
       const x = c.M[0] + c.nx * 4.75 + c.ux * s, z = c.M[1] + c.nz * 4.75 + c.uz * s;
       o.position.set(x, 0.1, z); o.rotation.y = face; this.group.add(o);
       const chair = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), chairMat);
@@ -110,8 +111,10 @@ export class House {
     }
     // marshals either side of the dais, standing
     for (const s of [-1, 1]) {
+      const sl = securityLook();
+      Human.nextModel = sl.name || null;
       const m = new Human();
-      if (m.real) wearOutfit(m.real.root, SECURITY);
+      if (m.real) { wearOutfit(m.real.root, sl.o); m.dress = 'security'; }
       m.group.position.set(c.M[0] + c.nx * 3.2 + c.ux * s * 6.8, 0.1, c.M[1] + c.nz * 3.2 + c.uz * s * 6.8);
       m.group.rotation.y = face + s * 0.25;
       this.group.add(m.group); this.marshals.push(m);
@@ -175,31 +178,31 @@ export class House {
     this.lodT = 0;
   }
 
-  /** Near seats get the full person, the rest the light copy. */
+  /** The 16 nearest seats get the full person, the next 72 the medium copy, the rest the light one. */
   private updateLod(cam: THREE.Vector3) {
     const c = this.c, list: { i: number; d: number }[] = [];
     c.seats.forEach((s, i) => { if (this.occ[i]) list.push({ i, d: Math.hypot(s.m.elements[12] - cam.x, s.m.elements[14] - cam.z) }); });
     list.sort((a, b) => a.d - b.d);
-    const nearN = new Array(this.variants.length).fill(0), farN = new Array(this.variants.length).fill(0);
+    const tiers = ['near', 'mid', 'far'] as const, room = [16, 72, Infinity];
+    const N = tiers.map(() => new Array(this.variants.length).fill(0)), all = [0, 0, 0];
     const off = M4.makeTranslation(-0.02, 0, 0), m = new THREE.Matrix4();
-    let nearAll = 0;
     for (const { i } of list) {
       const v = this.seatVar[i], vv = this.variants[v];
-      const near = nearAll < 24 && nearN[v] < (vv.near[0]?.instanceMatrix.count ?? 0);
+      let t = 0;
+      while (t < 2 && (all[t] >= room[t] || N[t][v] >= (vv[tiers[t]][0]?.instanceMatrix.count ?? 0))) t++;
       m.multiplyMatrices(c.seats[i].m, off);
-      const set = near ? vv.near : vv.far, n = near ? nearN[v]++ : farN[v]++;
-      if (near) nearAll++;
-      for (const im of set) if (n < im.instanceMatrix.count) im.setMatrixAt(n, m);
+      const n = N[t][v]++; all[t]++;
+      for (const im of vv[tiers[t]]) if (n < im.instanceMatrix.count) im.setMatrixAt(n, m);
     }
-    this.variants.forEach((v, vi) => {
-      for (const im of v.near) { im.count = Math.min(nearN[vi], im.instanceMatrix.count); im.instanceMatrix.needsUpdate = true; }
-      for (const im of v.far) { im.count = Math.min(farN[vi], im.instanceMatrix.count); im.instanceMatrix.needsUpdate = true; }
-    });
+    this.variants.forEach((v, vi) => tiers.forEach((tier, t) => {
+      for (const im of v[tier]) { im.count = Math.min(N[t][vi], im.instanceMatrix.count); im.instanceMatrix.needsUpdate = true; }
+    }));
   }
   hide() {
+    this.group.visible = false;   // the chair, the Table's officials and the marshals too (not drawn through the walls)
     if (!this.shown) return;
     this.shown = false;
-    for (const v of this.variants) for (const im of [...v.near, ...v.far]) im.count = 0;
+    for (const v of this.variants) for (const im of [...v.near, ...v.mid, ...v.far]) im.count = 0;
     for (const a of this.actors) this.dropActor(a, true);
     this.actors = [];
   }
@@ -253,6 +256,7 @@ export class House {
   /* ---------------- people who move ---------------- */
   private makeActor(v: number, seat: number): Actor | null {
     const vv = this.variants[v];
+    Human.nextModel = vv.name;   // built as this person straight away (not a random one first, then swapped)
     const hu = new Human();
     if (!hu.real) return null;
     if (hu.real.name !== vv.name) {
@@ -271,8 +275,9 @@ export class House {
       if (!spine && /spine_01$/.test(n)) spine = o;
       if (!hip && /(^|_)hip$/.test(n)) hip = o;
     });
+    if (!spine || !hip) { const rb = rigBones(hu.real.root); spine = spine ?? rb.get('spine') ?? null; hip = hip ?? rb.get('hips') ?? null; }
     let drape: THREE.Mesh | null = null;
-    if (vv.o.g === 'sari') {   // the skirt of the sari, hung at the waist
+    if (vv.o?.g === 'sari') {   // the skirt of a painted sari, hung at the waist (real saree models have their own)
       hu.real.root.updateMatrixWorld(true);
       const hy = hip ? (hip as THREE.Object3D).getWorldPosition(new THREE.Vector3()).y - hu.real.root.getWorldPosition(new THREE.Vector3()).y : 0.9;
       drape = sariDrape(vv.o, hy / 0.6 * 1.1);
@@ -328,10 +333,14 @@ export class House {
     const t = a.t, k = Math.min(1, t / 0.8);
     // speaking: the right hand rises, opens out and comes back on the rhythm of the speech; now and then both hands
     const s1 = Math.sin(t * 2.1) * 0.5 + Math.sin(t * 0.73 + 1) * 0.5, s2 = Math.sin(t * 1.3 + 2), both = Math.sin(t * 0.31) > 0.55;
-    const tgt = W(r.ua).addScaledVector(fwd, 0.36 + s1 * 0.08).addScaledVector(up, -0.14 + Math.max(0, s1) * 0.24).addScaledVector(right, 0.12 + s2 * 0.1);
+    // a woman in a real saree: smaller, lower gestures (the pallu is skinned to the arm and would tear)
+    const vv = this.variants[a.v], soft = !!vv && !vv.o && isFemale(vv.name);
+    const tgt = soft
+      ? W(r.ua).addScaledVector(fwd, 0.22 + s1 * 0.05).addScaledVector(up, -0.36 + Math.max(0, s1) * 0.1).addScaledVector(right, 0.06 + s2 * 0.04)
+      : W(r.ua).addScaledVector(fwd, 0.36 + s1 * 0.08).addScaledVector(up, -0.14 + Math.max(0, s1) * 0.24).addScaledVector(right, 0.12 + s2 * 0.1);
     armIK(r.ua, r.fa, r.hand, tgt, up.clone().negate().addScaledVector(right, 0.8), k);
     if (r.lua && r.lfa && r.lhand) {
-      const lt = both ? W(r.lua).addScaledVector(fwd, 0.34 - s1 * 0.05).addScaledVector(up, -0.16 + Math.max(0, -s1) * 0.2).addScaledVector(right, -0.12)
+      const lt = both && !soft ? W(r.lua).addScaledVector(fwd, 0.34 - s1 * 0.05).addScaledVector(up, -0.16 + Math.max(0, -s1) * 0.2).addScaledVector(right, -0.12)
         : W(r.lua).addScaledVector(fwd, 0.26).addScaledVector(up, -0.34).addScaledVector(right, 0.04);   // the notes held at the waist
       armIK(r.lua, r.lfa, r.lhand, lt, up.clone().negate().addScaledVector(right, -0.8), k);
     }
@@ -446,7 +455,7 @@ export class House {
   /** every frame while the House is near the camera */
   update(dt: number, t: number, cam: THREE.Vector3, dir: THREE.Vector3, hidden: boolean) {
     const ph = this.phase(t), inside = pointInPoly(cam.x, cam.z, this.c.room);
-    this.shown = true;
+    this.shown = true; this.group.visible = true;
     this.fillT -= dt;
     if (this.fillT <= 0) { this.fillT = inside ? 1.0 : 0.4; this.fill(ph.occ, hidden && !inside, cam, dir); }
     // people you can see walk in and out

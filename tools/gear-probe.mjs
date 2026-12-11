@@ -23,14 +23,14 @@ try {
   await page.setViewport({ width: 640, height: 360 });
   await page.goto('http://localhost:4362/', { waitUntil: 'load' });
   await page.waitForSelector('#play', { timeout: 300000 });
-  await page.click('#play');
+  await page.$eval('#play', (b) => b.click());
   // gearbox + straight-line numbers for every car: 0-100, 0-60, gear changes, top speed, 100-0 braking distance
   const r = await page.evaluate(() => {
     const g = window.__game, W = g.world, { Vehicle, forceVariant } = window.__dbg;
     cancelAnimationFrame(g.raf); g.raf = 0;
     W.resolveCircle = () => ({ hit: false, nx: 0, nz: 0 }); W.surfaceAt = () => 'road';
     const dt = 1 / 60, out = {};
-    const list = []; for (let i = 0; i < 12; i++) list.push(['car', i]); for (let i = 0; i < 3; i++) list.push(['sport', i]); list.push(['bike', 0]);
+    const list = []; for (let i = 0; i < 12; i++) list.push(['car', i]); for (let i = 0; i < 3; i++) list.push(['sport', i]); list.push(['bike', 0]); list.push(['bus', 0]); list.push(['auto', 0]);
     for (const [t, i] of list) {
       forceVariant(i); const v = new Vehicle(t); v.driver = 'player';
       const reset = (kmh) => { v.x = 0; v.z = 0; v.h = 0; v.w = 0; v.vx = kmh / 3.6; v.vz = 0; v.speed = v.vx; v.y = 0.08; v.vy = 0; v.airborne = false; v.steerVis = 0; v.accLong = 0; v.gear = 1; v.engRpm = 0.13; v.shiftT = 0; };

@@ -6,7 +6,8 @@ import { prune, dedup, weld, textureCompress, resample, simplify } from '@gltf-t
 import { MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
 import fs from 'node:fs';
-const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
+import { MeshoptDecoder, MeshoptEncoder } from 'meshoptimizer'; await MeshoptDecoder.ready; await MeshoptEncoder.ready;
+const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder, 'meshopt.encoder': MeshoptEncoder })   // models are meshopt-compressed (tools/compress-glb.mjs);
 fs.mkdirSync('public/assets/models', { recursive: true });
 for (const arg of process.argv.slice(2)) {
   const [name, max = '1024', ratio, err = '0.02'] = arg.split(':');

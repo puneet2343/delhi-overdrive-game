@@ -39,17 +39,27 @@ export class Atlas {
   readonly g: CanvasRenderingContext2D;
   readonly pos: number[] = []; readonly uv: number[] = []; readonly nor: number[] = [];
   private n = 0;
+  /** cells already drawn, by content key: identical boards share one cell (one picture, many quads) */
+  private cells = new Map<string, number>();
   constructor(readonly cw: number, readonly ch: number, readonly cols: number, readonly rows: number) {
     this.cv.width = cw * cols; this.cv.height = ch * rows;
     this.g = this.cv.getContext('2d')!;
   }
   get full() { return this.n >= this.cols * this.rows; }
-  /** Draw a cell and place it as a quad centred at (x, yMid, z), facing (fx, fz), w x h metres. */
-  add(draw: (g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) => void, x: number, y0: number, z: number, fx: number, fz: number, w: number, h: number) {
-    const k = this.n++, cx = (k % this.cols) * this.cw, cy = Math.floor(k / this.cols) * this.ch;
-    this.g.save(); this.g.beginPath(); this.g.rect(cx, cy, this.cw, this.ch); this.g.clip();
-    draw(this.g, cx, cy, this.cw, this.ch);
-    this.g.restore();
+  /** Does a board with this content key already have a cell here? */
+  has(key: string) { return this.cells.has(key); }
+  /** Draw a cell and place it as a quad centred at (x, yMid, z), facing (fx, fz), w x h metres.
+   *  With a key, a board already drawn with the same key reuses its cell (same picture, no extra texture memory). */
+  add(draw: (g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) => void, x: number, y0: number, z: number, fx: number, fz: number, w: number, h: number, key?: string) {
+    let k = key !== undefined ? this.cells.get(key) : undefined;
+    const fresh = k === undefined;
+    if (k === undefined) { k = this.n++; if (key !== undefined) this.cells.set(key, k); }
+    const cx = (k % this.cols) * this.cw, cy = Math.floor(k / this.cols) * this.ch;
+    if (fresh) {
+      this.g.save(); this.g.beginPath(); this.g.rect(cx, cy, this.cw, this.ch); this.g.clip();
+      draw(this.g, cx, cy, this.cw, this.ch);
+      this.g.restore();
+    }
     const rx = fz, rz = -fx;   // viewer's right
     const L = [x - rx * w / 2, z - rz * w / 2], R = [x + rx * w / 2, z + rz * w / 2];
     const u0 = cx / this.cv.width, u1 = (cx + this.cw) / this.cv.width, v0 = 1 - (cy + this.ch) / this.cv.height, v1 = 1 - cy / this.cv.height;
@@ -62,7 +72,18 @@ export class Atlas {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
-    const tex = new THREE.CanvasTexture(this.cv);
+    // only the rows in use go to the graphics chip (a part-filled atlas was uploaded whole, empty rows and all)
+    const used = Math.ceil(this.n / this.cols) * this.ch;
+    let cv: HTMLCanvasElement = this.cv;
+    if (used < this.cv.height) {
+      cv = document.createElement('canvas'); cv.width = this.cv.width; cv.height = used;
+      cv.getContext('2d')!.drawImage(this.cv, 0, 0);
+      const s = this.cv.height / used;
+      for (let i = 1; i < this.uv.length; i += 2) this.uv[i] = 1 - (1 - this.uv[i]) * s;
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
+    }
+    this.cv.width = this.cv.height = 1;   // the big drawing canvas is no longer needed
+    const tex = new THREE.CanvasTexture(cv);
     tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 16; tex.generateMipmaps = true;   // sharp at grazing angles
     const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5, metalness: 0.05, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.12 }));
     m.receiveShadow = true;
@@ -177,7 +198,7 @@ export function buildSigns(world: World, maxSigns = 170): THREE.Group {
         for (const sd of [-1, 1]) {
           const px = cx + rx * (span / 2) * sd, pz = cz + rz * (span / 2) * sd;
           metal.cyl(0.18, 0.22, y0 + Hb + 0.6, 0x8f969b, px, (y0 + Hb + 0.6) / 2, pz, 10);
-          world.addSolid({ kind: 'circle', x: px, z: pz, r: 0.35 });
+          world.addSolid({ kind: 'circle', x: px, z: pz, r: 0.35, mat: 'metal' });
         }
         for (const yy of [y0 + Hb + 0.35, y0 - 0.15]) metal.box(span, 0.16, 0.16, 0x8f969b, cx, yy, cz, -Math.atan2(rz, rx));
         gantries++;
@@ -189,7 +210,7 @@ export function buildSigns(world: World, maxSigns = 170): THREE.Group {
         cell(dirAtlas, () => new Atlas(640, 320, 4, 8)).add(drawDirection(lines.slice(0, 3)), x, y0, z, fx, fz, W, Hb);
         metal.box(W + 0.1, Hb + 0.1, 0.08, 0x5a5f63, x - fx * 0.06, y0 + Hb / 2, z - fz * 0.06, -Math.atan2(rz, rx));
         for (const sd of [-1, 1]) metal.cyl(0.07, 0.09, y0 + Hb, 0x8f969b, x + rx * (W / 2 - 0.5) * sd - fx * 0.15, (y0 + Hb) / 2, z + rz * (W / 2 - 0.5) * sd - fz * 0.15, 6);
-        world.addSolid({ kind: 'circle', x, z, r: 0.25 });
+        world.addSolid({ kind: 'circle', x, z, r: 0.25, mat: 'metal' });
       }
       placed.push({ x: p1[0] - dx * bk, z: p1[1] - dz * bk });
       count++;
@@ -245,8 +266,8 @@ export function buildPlaceBoard(world: World, at: { x: number; z: number; fx: nu
   atlas.add(draw, x - fx * 0.14, y0, z - fz * 0.14, -fx, -fz, W, Hb);
   metal.box(W + 0.2, Hb + 0.2, 0.1, 0x4e5357, x - fx * 0.07, y0 + Hb / 2, z - fz * 0.07, -Math.atan2(rz, rx));
   for (const sd of [-1, 1]) metal.cyl(0.11, 0.13, y0 + Hb, 0x8f969b, x + rx * (W / 2 - 0.7) * sd, (y0 + Hb) / 2, z + rz * (W / 2 - 0.7) * sd, 8);
-  world.addSolid({ kind: 'circle', x: x + rx * (W / 2 - 0.7), z: z + rz * (W / 2 - 0.7), r: 0.25 });
-  world.addSolid({ kind: 'circle', x: x - rx * (W / 2 - 0.7), z: z - rz * (W / 2 - 0.7), r: 0.25 });
+  world.addSolid({ kind: 'circle', x: x + rx * (W / 2 - 0.7), z: z + rz * (W / 2 - 0.7), r: 0.25, mat: 'metal' });
+  world.addSolid({ kind: 'circle', x: x - rx * (W / 2 - 0.7), z: z - rz * (W / 2 - 0.7), r: 0.25, mat: 'metal' });
   const m = atlas.mesh(); if (m) group.add(m);
   const mm = metal.mesh(); mm.castShadow = true; group.add(mm);
   return group;

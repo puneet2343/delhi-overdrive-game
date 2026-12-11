@@ -1,0 +1,85 @@
+[
+{
+"n": "p_khaki",
+"role": "police"
+},
+{
+"n": "p_sunny",
+"role": "police"
+},
+{
+"n": "pf_sunny",
+"role": "police",
+"f": 1
+},
+{
+"n": "p_ips",
+"role": "officer"
+},
+{
+"n": "m_suit",
+"role": "security"
+},
+{
+"n": "m_kurta_white",
+"role": "mp"
+},
+{
+"n": "m_pathani",
+"role": "mp"
+},
+{
+"n": "w_saree_dk",
+"role": "mp",
+"f": 1
+},
+{
+"n": "w_saree_pink2",
+"role": "mp",
+"f": 1
+},
+{
+"n": "w_saree_red",
+"role": "mp",
+"f": 1
+},
+{
+"n": "w_saree_teal",
+"role": "mp",
+"f": 1
+},
+{
+"n": "w_office",
+"role": "staff",
+"f": 1
+},
+{
+"n": "w_modern",
+"role": "civil",
+"f": 1
+},
+{
+"n": "m_cas",
+"role": "civil"
+},
+{
+"n": "m_fat",
+"role": "civil"
+},
+{
+"n": "m_hood",
+"role": "civil"
+},
+{
+"n": "m_sung",
+"role": "civil"
+},
+{
+"n": "m_tee",
+"role": "civil"
+},
+{
+"n": "m_teen",
+"role": "civil"
+}
+]

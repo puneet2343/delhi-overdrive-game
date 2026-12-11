@@ -8,7 +8,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 try {
   const page = await browser.newPage();
   await page.setViewport({ width: 1280, height: 720 });
-  await page.goto('http://localhost:4333/', { waitUntil: 'load' }); await page.waitForSelector('#play', { timeout: 300000 }); await page.click('#play'); await sleep(3500);
+  await page.goto('http://localhost:4333/', { waitUntil: 'load' }); await page.waitForSelector('#play', { timeout: 300000 }); await page.$eval('#play', (b) => b.click()); await sleep(3500);
   await page.evaluate(() => { const g = window.__game; g.introT = -1; g.police.addStar = () => {}; g.crime = () => {}; });
   await sleep(+secs * 1000);
   const r = await page.evaluate(() => {

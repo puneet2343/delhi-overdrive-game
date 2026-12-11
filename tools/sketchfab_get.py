@@ -7,7 +7,7 @@ def req(u, auth=False):
     h = {'User-Agent': 'game-dev-client'}
     if auth: h['Authorization'] = 'Token ' + TOKEN
     return urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=120)
-credits = json.load(open('data/sketchfab_raw/credits.json')) if os.path.exists('data/sketchfab_raw/credits.json') else {}
+credits = json.load(open('data/sketchfab_raw/credits.json', encoding='utf-8')) if os.path.exists('data/sketchfab_raw/credits.json') else {}
 for arg in sys.argv[1:]:
     name, uid = arg.split('=')
     info = json.load(req(f'https://api.sketchfab.com/v3/models/{uid}'))
@@ -23,4 +23,4 @@ for arg in sys.argv[1:]:
     credits[name] = {'title': info['name'], 'author': info['user']['displayName'] or info['user']['username'], 'url': info['viewerUrl'], 'license': lic,
                      'faces': info.get('faceCount'), 'anims': info.get('animationCount')}
     print('OK', name, kind, round(len(data)/1e6, 1), 'MB', lic, info['user']['username'])
-json.dump(credits, open('data/sketchfab_raw/credits.json', 'w'), indent=1, ensure_ascii=False)
+json.dump(credits, open('data/sketchfab_raw/credits.json', 'w', encoding='utf-8'), indent=1, ensure_ascii=False)

@@ -132,25 +132,148 @@ export class Sound {
     const src = ctx.createBufferSource(); src.buffer = buf; return src;
   }
 
-  /** Gunshot: sharp crack + low thump, per weapon. */
+  /* ---------------------------------------------------------------- gunfire
+   * Every shot is built from layers: the supersonic crack (bright noise), the muzzle blast (low noise body), the
+   * boom (a falling low tone you feel), the action cycling (slide / bolt click just after) and the echo off the
+   * buildings (a shared reverb: long slap-back echoes outside, a short dense room inside). Far shots arrive late
+   * (sound travels 343 m/s), duller and with more echo than direct sound. All guns go through one compressor:
+   * punchy, never clipping, even with the minigun. Noise comes from one cached buffer (no new buffers per shot). */
+  private gunBus: GainNode | null = null;
+  private verbOut!: ConvolverNode; private verbIn!: ConvolverNode; private sendOut!: GainNode; private sendIn!: GainNode;
+  private white: AudioBuffer | null = null;
+  /** inside a building (Parliament halls): short room echo instead of the street's slap-back */
+  indoor = false;
+  private voices = 0;
+  private gunChain() {
+    if (this.gunBus || !this.ctx) return;
+    const ctx = this.ctx, sr = ctx.sampleRate;
+    const w = ctx.createBuffer(1, sr * 2, sr), d = w.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    this.white = w;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -16; comp.knee.value = 8; comp.ratio.value = 5; comp.attack.value = 0.002; comp.release.value = 0.12;
+    const make = ctx.createGain(); make.gain.value = 1.25;
+    this.gunBus = ctx.createGain(); this.gunBus.gain.value = 1;
+    this.gunBus.connect(comp).connect(make).connect(this.master);
+    // impulse responses: outside = a few discrete echoes off far walls plus a long thin tail; inside = dense, short
+    const ir = (secs: number, echoes: number[], decay: number, density: number) => {
+      const n = Math.floor(sr * secs), b = ctx.createBuffer(2, n, sr);
+      for (let c = 0; c < 2; c++) {
+        const ch = b.getChannelData(c);
+        for (let i = 0; i < n; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, decay) * density * (Math.random() < 0.5 ? 1 : 0.4);
+        for (const e of echoes) {   // each echo a short smeared burst, a little different left / right
+          const at = Math.floor((e + (c ? 0.011 : 0)) * sr), amp = 0.55 * Math.pow(1 - e / secs, 1.5);
+          for (let k = 0; k < sr * 0.03 && at + k < n; k++) ch[at + k] += (Math.random() * 2 - 1) * amp * Math.pow(1 - k / (sr * 0.03), 2);
+        }
+      }
+      return b;
+    };
+    this.verbOut = ctx.createConvolver(); this.verbOut.buffer = ir(2.2, [0.07, 0.16, 0.29, 0.46, 0.72], 3.2, 0.12);
+    this.verbIn = ctx.createConvolver(); this.verbIn.buffer = ir(0.9, [0.018, 0.034, 0.05], 2.2, 0.5);
+    const lo = ctx.createBiquadFilter(); lo.type = 'lowpass'; lo.frequency.value = 3200;   // walls swallow the highs
+    this.sendOut = ctx.createGain(); this.sendIn = ctx.createGain(); this.sendIn.gain.value = 0;
+    this.sendOut.connect(this.verbOut).connect(lo); this.sendIn.connect(this.verbIn).connect(lo);
+    lo.connect(comp);
+  }
+  /** a noise layer: filtered, with a fast attack and an exponential fall, started at `at` */
+  private layer(out: AudioNode, at: number, type: BiquadFilterType, f: number, q: number, gain: number, dur: number, rate = 1) {
+    const ctx = this.ctx!, src = ctx.createBufferSource();
+    src.buffer = this.white; src.playbackRate.value = rate;
+    const fl = ctx.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), at + 0.0015);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    src.connect(fl).connect(g).connect(out);
+    src.start(at, Math.random() * 1.5); src.stop(at + dur + 0.02);
+    return src;
+  }
+  /** a falling tone (the boom you feel in the chest, a metal ring) */
+  private tone(out: AudioNode, at: number, f0: number, f1: number, gain: number, dur: number, type: OscillatorType = 'sine') {
+    const ctx = this.ctx!, o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type; o.frequency.setValueAtTime(f0, at); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), at + dur);
+    g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), at + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    o.connect(g).connect(out); o.start(at); o.stop(at + dur + 0.02);
+    return o;
+  }
+  /** where a sound plays from: pan, distance falloff + delay, duller from far / behind, echo send */
+  private place(pan: number, dist: number, behind: boolean, wet: number) {
+    const ctx = this.ctx!, now = ctx.currentTime;
+    const at = now + Math.min(0.45, dist / 343);
+    const out = ctx.createStereoPanner(); out.pan.value = Math.max(-1, Math.min(1, pan));
+    const fl = ctx.createBiquadFilter(); fl.type = 'lowpass';
+    fl.frequency.value = Math.max(700, 16000 * Math.exp(-dist / 90)) * (behind ? 0.45 : 1);
+    const g = ctx.createGain(); g.gain.value = 1 / (1 + dist / 18);
+    out.connect(fl).connect(g).connect(this.gunBus!);
+    // echo: more of it from far away (you mostly hear the city answering), much more indoors
+    const send = ctx.createGain(); send.gain.value = wet * (0.5 + Math.min(1.5, dist / 60)) * g.gain.value;
+    g.connect(send).connect(this.indoor ? this.sendIn : this.sendOut);
+    return { out, at };
+  }
+
   /** A gunshot. pan -1 left .. 1 right, dist in metres, behind = from behind the camera (duller, so you can tell). */
   shot(kind: string, pan = 0, dist = 0, behind = false) {
     if (!this.ctx || this.muted) return;
-    const ctx = this.ctx, now = ctx.currentTime;
-    // [noise length s, crack filter Hz, crack gain, thump Hz]
-    const T: Record<string, number[]> = { pistol: [0.18, 2600, 0.45, 150], ak: [0.16, 2000, 0.5, 120], sniper: [0.6, 1400, 0.85, 70], rpg: [0.7, 700, 0.6, 60],
-      uzi: [0.09, 3000, 0.36, 180], m416: [0.13, 2300, 0.46, 135], shotgun: [0.5, 1100, 0.85, 62], minigun: [0.06, 2600, 0.3, 150] };
-    const P = T[kind] ?? T.pistol;
-    const fall = Math.max(0.16, 1 - dist / 110), dull = (1 - Math.min(0.65, dist / 160)) * (behind ? 0.55 : 1);
-    const out = ctx.createStereoPanner(); out.pan.value = Math.max(-1, Math.min(1, pan)); out.connect(this.master);
-    const n = this.noise(P[0] + Math.min(0.25, dist / 400), 4);   // far shots ring out a little longer (echo off buildings)
-    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = P[1] * dull;
-    const g = ctx.createGain(); g.gain.value = P[2] * fall;
-    n.connect(f).connect(g).connect(out); n.start();
-    const o = ctx.createOscillator(), og = ctx.createGain();
-    o.frequency.setValueAtTime(P[3], now); o.frequency.exponentialRampToValueAtTime(30, now + 0.15);
-    og.gain.setValueAtTime(0.5 * fall, now); og.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-    o.connect(og).connect(out); o.start(now); o.stop(now + 0.2);
+    this.gunChain();
+    const G = GUN[kind] ?? GUN.pistol;
+    // the minigun at full rate: skip the extra layers when too many shots overlap (keeps the browser light)
+    const busy = this.voices > 14;
+    const { out, at } = this.place(pan, dist, behind, G.wet);
+    const v = 1 + (Math.random() - 0.5) * 0.08;   // every shot a hair different (no machine-gun "sample" feel)
+    this.layer(out, at, 'highpass', G.crack[0] * v, 0.7, G.crack[1], G.crack[2], v);
+    this.layer(out, at, 'lowpass', G.body[0] * v, 0.8, G.body[1], G.body[2], v);
+    const o = this.tone(out, at, G.boom[0] * v, G.boom[1], G.boom[2], G.boom[3]);
+    if (G.mech && !busy && dist < 40) this.layer(out, at + G.mech[0], 'bandpass', G.mech[1], 3, G.mech[2], 0.03);
+    if (kind === 'rpg') {   // the rocket motor: a rushing hiss that sweeps up as it leaves
+      const src = this.layer(out, at, 'bandpass', 900, 1.2, 0.5, 0.9);
+      void src;
+      const s2 = this.ctx.createBufferSource(); s2.buffer = this.white;
+      const f2 = this.ctx.createBiquadFilter(); f2.type = 'bandpass'; f2.Q.value = 2; f2.frequency.setValueAtTime(700, at); f2.frequency.exponentialRampToValueAtTime(2600, at + 0.6);
+      const g2 = this.ctx.createGain(); g2.gain.setValueAtTime(0.35, at); g2.gain.exponentialRampToValueAtTime(0.0001, at + 0.8);
+      s2.connect(f2).connect(g2).connect(out); s2.start(at); s2.stop(at + 0.85);
+    }
+    // counted down by the clock, not by the sound ending (a suspended page never ends a sound)
+    this.voices++;
+    setTimeout(() => { this.voices = Math.max(0, this.voices - 1); }, (Math.min(0.45, dist / 343) + G.boom[3]) * 1000 + 60);
+    void o;
+  }
+  /** A bullet striking something: a different sound per material (and now and then a ricochet whine). */
+  impact(mat: string, pan = 0, dist = 0, power = 1) {
+    if (!this.ctx || this.muted || dist > 70 || this.voices > 20) return;
+    this.gunChain();
+    const { out, at } = this.place(pan, dist, false, 0.25);
+    const k = Math.min(1.5, 0.6 + power * 0.4);
+    switch (mat) {
+      case 'metal':   // clang: a hard tick and two ringing partials
+        this.layer(out, at, 'bandpass', 3600, 1.5, 0.35 * k, 0.04);
+        this.tone(out, at, 1600 + Math.random() * 900, 1500, 0.09 * k, 0.22, 'triangle');
+        this.tone(out, at, 3100 + Math.random() * 1400, 2900, 0.05 * k, 0.16);
+        break;
+      case 'glass':
+        this.layer(out, at, 'highpass', 4200, 1, 0.3 * k, 0.12);
+        this.tone(out, at, 5200 + Math.random() * 1500, 5000, 0.04 * k, 0.12);
+        break;
+      case 'wood': this.layer(out, at, 'bandpass', 650, 2.2, 0.5 * k, 0.07); this.layer(out, at, 'bandpass', 1900, 2, 0.15 * k, 0.03); break;
+      case 'soil': this.layer(out, at, 'lowpass', 420, 0.8, 0.5 * k, 0.1); break;
+      case 'tyre': this.layer(out, at, 'lowpass', 600, 0.8, 0.35 * k, 0.06); break;
+      case 'asphalt': this.layer(out, at, 'bandpass', 1300, 1.2, 0.4 * k, 0.05); this.layer(out, at, 'lowpass', 260, 0.8, 0.25 * k, 0.06); break;
+      default: this.layer(out, at, 'bandpass', 2000, 1.1, 0.42 * k, 0.05); this.layer(out, at, 'lowpass', 300, 0.8, 0.25 * k, 0.06); break;   // concrete / stone
+    }
+    // ricochet: a bullet glancing off a hard surface whines away
+    if ((mat === 'concrete' || mat === 'metal' || mat === 'asphalt') && Math.random() < 0.18 && dist < 45) {
+      const f0 = 2600 + Math.random() * 1600;
+      this.tone(out, at + 0.01, f0, f0 * 0.38, 0.05, 0.32 + Math.random() * 0.2);
+    }
+  }
+  /** a spent case landing: brass rings, a shotgun hull thuds */
+  casing(hull = false, k = 1) {
+    if (!this.ctx || this.muted) return;
+    this.gunChain();
+    const ctx = this.ctx, at = ctx.currentTime;
+    if (hull) { this.layer(this.gunBus!, at, 'bandpass', 1100, 1.5, 0.12 * k, 0.05); return; }
+    const f = 3800 + Math.random() * 2200;
+    this.tone(this.gunBus!, at, f, f * 0.98, 0.03 * k, 0.09);
+    this.tone(this.gunBus!, at, f * 1.53, f * 1.5, 0.015 * k, 0.06);
   }
   /** Minigun barrels: a rising electric whine while they spin (0 = off). */
   spin(on: number) {
@@ -193,7 +316,12 @@ export class Sound {
     o.connect(og).connect(this.master); o.start(now); o.stop(now + 1.05);
   }
 
-  click() { this.beep(2400, 0.03); }
+  /** dry fire: the hammer falls on nothing */
+  click() {
+    if (!this.ctx || this.muted) return;
+    this.gunChain(); const at = this.ctx.currentTime;
+    this.layer(this.gunBus!, at, 'bandpass', 2800, 2, 0.35, 0.025); this.layer(this.gunBus!, at + 0.012, 'bandpass', 5200, 2, 0.15, 0.015);
+  }
   /** Short filtered noise burst: tyre pop, magazine clack, grenade bounce. */
   private burst(secs: number, freq: number, gain: number, type: BiquadFilterType = 'bandpass') {
     if (!this.ctx || this.muted) return;
@@ -217,3 +345,17 @@ export class Sound {
   /** a shotgun shell pushed into the tube */
   shell() { this.burst(0.04, 2100, 0.35); setTimeout(() => this.burst(0.03, 3400, 0.2), 40); }
 }
+
+/** Gun voices: crack [Hz, gain, s], muzzle blast body [lowpass Hz, gain, s], boom [Hz from, Hz to, gain, s],
+ *  action click [delay s, Hz, gain] (slide / bolt cycling), echo amount. */
+interface GunVoice { crack: [number, number, number]; body: [number, number, number]; boom: [number, number, number, number]; mech?: [number, number, number]; wet: number }
+const GUN: Record<string, GunVoice> = {
+  pistol: { crack: [3200, 0.55, 0.06], body: [950, 0.55, 0.17], boom: [150, 45, 0.6, 0.13], mech: [0.045, 2700, 0.2], wet: 0.4 },
+  uzi: { crack: [3900, 0.42, 0.035], body: [1250, 0.4, 0.085], boom: [175, 60, 0.38, 0.07], mech: [0.022, 3100, 0.12], wet: 0.28 },
+  ak: { crack: [2300, 0.62, 0.07], body: [700, 0.75, 0.22], boom: [112, 36, 0.8, 0.17], mech: [0.032, 1900, 0.16], wet: 0.55 },
+  m416: { crack: [3000, 0.56, 0.055], body: [880, 0.6, 0.16], boom: [128, 42, 0.62, 0.13], mech: [0.03, 2600, 0.13], wet: 0.48 },
+  shotgun: { crack: [1700, 0.66, 0.09], body: [520, 0.95, 0.36], boom: [78, 30, 1.0, 0.3], wet: 0.75 },
+  sniper: { crack: [2800, 0.9, 0.08], body: [620, 0.95, 0.42], boom: [70, 24, 1.05, 0.46], mech: [0.25, 1700, 0.18], wet: 1.0 },
+  minigun: { crack: [3500, 0.34, 0.026], body: [1050, 0.32, 0.05], boom: [165, 70, 0.3, 0.05], wet: 0.12 },
+  rpg: { crack: [1200, 0.5, 0.1], body: [420, 0.85, 0.6], boom: [62, 28, 0.85, 0.42], wet: 0.85 },
+};

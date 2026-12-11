@@ -1,7 +1,54 @@
 import * as THREE from 'three';
 import { cumulative, pick, sampleAt, P2 } from './util';
 import type { World, RoadData } from './world';
-import { humanModel, RealHuman, Dress, dressHuman, makeHat, headBone } from './models';
+import { humanModel, RealHuman, Dress, dressHuman, makeHat, headBone, rigBones, castNames, castRole, isFemaleModel, type CastRole } from './models';
+import { Ragdoll, Pusher } from './ragdoll';
+import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
+
+/** People farther than this from the camera are drawn with the lighter body (same skeleton, skin and clothes). */
+export const PERSON_LOD_M = 16;
+/** beyond this, a still lighter body (about a seventh of the triangles) */
+export const PERSON_LOD2_M = 45;
+const farGeos = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry | null>();
+const vfarGeos = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry | null>();
+/**
+ * The body with about a third of the triangles, for people seen from afar: the same vertices (so the same skin
+ * weights, texture and outfit colours, nothing new sent to the graphics chip) with a simpler set of triangles.
+ * The simplifier moves both sides of a texture seam together, so the seams don't crack (locking every open edge
+ * stalled it on the scanned people, which are split at many seams: their far bodies came out nearly full).
+ * Built once per body model.
+ */
+/** Work out the far bodies of every person model now (while loading), not when the first one walks into view. */
+export async function prepareFarBodies(root: THREE.Object3D) {
+  try { await MeshoptSimplifier.ready; } catch { return; }
+  root.traverse((o) => { const m = o as THREE.SkinnedMesh; if (m.isSkinnedMesh) { farGeometry(m.geometry); farGeometry(m.geometry, true); } });
+}
+function farGeometry(geo: THREE.BufferGeometry, very = false): THREE.BufferGeometry | null {
+  const cache = very ? vfarGeos : farGeos;
+  if (cache.has(geo)) return cache.get(geo)!;
+  if (!MeshoptSimplifier.supported) return null;   // not loaded yet: try again for the next person
+  let out: THREE.BufferGeometry | null = null;
+  try {
+    const pa = geo.attributes.position;
+    if (geo.index && pa && geo.index.count > 3000) {
+      const idx = new Uint32Array(geo.index.array);
+      const pos = new Float32Array(pa.count * 3);
+      for (let i = 0; i < pa.count; i++) { pos[i * 3] = pa.getX(i); pos[i * 3 + 1] = pa.getY(i); pos[i * 3 + 2] = pa.getZ(i); }
+      const [cut] = very ? MeshoptSimplifier.simplify(idx, pos, 3, Math.floor(idx.length * 0.15 / 3) * 3, 0.03, [])
+        : MeshoptSimplifier.simplify(idx, pos, 3, Math.floor(idx.length * 0.35 / 3) * 3, 0.012, []);
+      if (cut.length >= 3 && cut.length < idx.length * (very ? 0.6 : 0.8)) {
+        out = new THREE.BufferGeometry();
+        for (const n in geo.attributes) out.setAttribute(n, geo.attributes[n]);
+        out.morphAttributes = geo.morphAttributes;
+        out.setIndex(new THREE.BufferAttribute(pa.count > 65535 ? cut : new Uint16Array(cut), 1));
+        out.boundingBox = geo.boundingBox; out.boundingSphere = geo.boundingSphere;
+        out.userData.farOf = geo.uuid;
+      }
+    }
+  } catch { out = null; }
+  cache.set(geo, out);
+  return out;
+}
 
 const mats = new Map<number, THREE.MeshStandardMaterial>();
 const mat = (c: number) => {
@@ -44,8 +91,6 @@ export const ROLES: Record<RoleId, RoleDef> = {
 };
 const MALE_NAMES = ['Aarav', 'Rohan', 'Kabir', 'Ishaan', 'Vikram', 'Arjun', 'Rahul', 'Sameer', 'Aditya', 'Karan', 'Manish', 'Deepak', 'Harpreet', 'Gurpreet', 'Imran', 'Faizan', 'Raj', 'Sunil', 'Ramesh', 'Mohan', 'Tenzin', 'Joseph', 'Vivek', 'Amit', 'Sanjay', 'Abdul'];
 const FEMALE_NAMES = ['Ananya', 'Priya', 'Neha', 'Pooja', 'Simran', 'Kavya', 'Meera', 'Riya', 'Sana', 'Ayesha', 'Divya', 'Nisha', 'Lakshmi', 'Sunita', 'Jaspreet', 'Fatima', 'Anjali', 'Rekha'];
-/** person models that are women (RenderPeople scans); everything else is a man */
-const FEMALE_MODELS = new Set(['rp_carla', 'rp_claudia', 'rp_sophia']);
 function pickRole(): RoleId {
   const all = Object.entries(ROLES) as [RoleId, RoleDef][];
   let r = Math.random() * all.reduce((a, [, d]) => a + d.w, 0);
@@ -61,26 +106,34 @@ export class Human {
   /** camera spot (set by the game each frame): people far from it animate at a lower rate */
   static cam = { x: 0, z: 0 };
   private animAcc = 0; private animTick = 0; private poseNo = 0; private animAt = 0;
+  /** body meshes with their full and far (lighter) shapes; which one is on */
+  private lodSkins: { m: THREE.Mesh; geos: THREE.BufferGeometry[] }[] = [];
+  private lodNo = 0;
+  /** Lighter body when far from the camera (call with the distance; cheap when nothing changes). */
+  setDetail(d: number) {
+    const h = (k: number) => (this.lodNo > k ? -1 : 1);   // a metre of hysteresis: no flicker at the lines
+    const no = d > PERSON_LOD2_M + h(1) ? 2 : d > PERSON_LOD_M + h(0) ? 1 : 0;
+    if (no === this.lodNo) return;
+    const was = this.lodNo;
+    this.lodNo = no;
+    for (const s of this.lodSkins) {
+      // someone else swapped the shape (dented, re-dressed): leave that one alone
+      if (s.m.geometry !== s.geos[Math.min(was, s.geos.length - 1)]) continue;
+      s.m.geometry = s.geos[Math.min(no, s.geos.length - 1)];
+    }
+  }
 
+  /** The next person made is this model (someone climbing out of a car is the one who was seen sitting in it). */
+  static nextModel: string | null = null;
   constructor(look: Look = pick(['man', 'man', 'kurta', 'sari'] as Look[])) {
-    this.real = humanModel(look === 'player');
+    this.real = humanModel(look === 'player', Human.nextModel ?? undefined);
+    Human.nextModel = null;
     if (look === 'player') { this.stride = 1; this.posture = 0; this.idleRate = 1; }   // tuned to the player's speeds
     if (this.real) {
       // realistic rigged model; the box limbs below are unused placeholders
       this.legL = this.legR = this.armL = this.armR = new THREE.Mesh();
-      this.body.add(this.real.root);
       this.group.add(this.body);
-      // a skeleton is sent to the graphics chip every frame it is drawn; only do it after the pose really changed
-      const seen = new Set<THREE.Skeleton>();
-      this.real.root.traverse((o) => {
-        const sk = (o as THREE.SkinnedMesh).skeleton;
-        if (!sk || seen.has(sk)) return;
-        seen.add(sk);
-        const orig = sk.update.bind(sk);
-        let last = -1;
-        // people not run by the walk cycle (lying down, thrown, seated): always
-        sk.update = () => { if (last !== this.poseNo || performance.now() - this.animAt > 120 || this.group.parent?.type !== 'Scene') { last = this.poseNo; orig(); } };
-      });
+      this.attachReal();
       return;
     }
     const skin = mat(pick(SKIN));
@@ -116,12 +169,51 @@ export class Human {
     this.group.add(this.body);
   }
 
+  /** Hook the realistic model into the body: far-LOD shapes and a skeleton that uploads only after a pose change. */
+  private attachReal() {
+    if (!this.real) return;
+    this.body.add(this.real.root);
+    this.lodSkins = []; this.lodNo = 0;
+      this.real.root.traverse((o) => {
+        const m = o as THREE.SkinnedMesh;
+        if (!m.isSkinnedMesh) return;
+        const far = farGeometry(m.geometry), vfar = far && farGeometry(m.geometry, true);
+        if (far) this.lodSkins.push({ m, geos: vfar ? [m.geometry, far, vfar] : [m.geometry, far] });
+      });
+      // a skeleton is sent to the graphics chip every frame it is drawn; only do it after the pose really changed
+      const seen = new Set<THREE.Skeleton>();
+      this.real.root.traverse((o) => {
+        const sk = (o as THREE.SkinnedMesh).skeleton;
+        if (!sk || seen.has(sk)) return;
+        seen.add(sk);
+        const orig = sk.update.bind(sk);
+        let last = -1;
+        // people not run by the walk cycle (lying down, thrown, seated): always
+        sk.update = () => { if (last !== this.poseNo || performance.now() - this.animAt > 120 || this.group.parent?.type !== 'Scene') { last = this.poseNo; orig(); } };
+      });
+  }
+  /** Swap to another person model (e.g. a uniformed officer when given police duty); keeps position, hat and pose state. */
+  useModel(name: string) {
+    const r = humanModel(false, name);
+    if (!r) return;
+    if (this.real) this.body.remove(this.real.root);
+    this.real = r;
+    this.attachReal();
+  }
   /** uniform (police khaki, delivery tee) and the cap / helmet that goes with it */
   dress: Dress | null = null;
   private hat: THREE.Group | null = null; private head: THREE.Object3D | null = null;
   setDress(d: Dress) {
     this.dress = d;
     if (!this.real) return;
+    // police and Parliament security: a real uniformed officer model (khaki with cap and badges, or a dark suit)
+    const want: CastRole[] = d === 'police' ? ['police', 'officer'] : d === 'security' ? ['security'] : [];
+    if (want.length && !want.includes(this.real.root.userData.role)) {
+      const pool = want.flatMap((r) => castNames(r)), w = d === 'police' ? pool.filter((n) => castRole(n) === 'police') : pool;
+      const list = d === 'police' && Math.random() < 0.15 ? pool : w.length ? w : pool;
+      if (list.length) this.useModel(list[Math.floor(Math.random() * list.length)]);
+    }
+    if (want.includes(this.real.root.userData.role)) return;   // already wearing it: no recolour, no extra cap
     dressHuman(this.real.root, d);
     this.hat = makeHat(d); this.head = headBone(this.real.root);
     this.group.add(this.hat);
@@ -143,13 +235,20 @@ export class Human {
       if (!r.mixer || !this.group.visible) return;
       // far people: pose every 2nd / 4th frame (looks the same from there, a lot less work)
       const d = Math.hypot(this.group.position.x - Human.cam.x, this.group.position.z - Human.cam.z);
+      this.setDetail(d);
       const every = d < 28 ? 1 : d < 55 ? 2 : 4;
       this.animAt = performance.now();
       this.animAcc += dt;
       if (++this.animTick < every) return;
       this.animTick = 0; dt = this.animAcc; this.animAcc = 0;
+      // take off last tick's head turn first (only if nothing else has posed the body since)
+      if (this.lookOn && this.lookPose === this.poseNo && this.headB) this.headB.quaternion.premultiply(Human.lq.copy(this.lookQ).invert());
+      this.lookOn = false;
       this.poseNo++;
       if (this.dying) { r.mixer.update(dt); return; }
+      // just back on the feet: the end of the get-up fades into the walk / idle
+      const up = this.upFade > 0 ? (this.upFade = Math.max(0, this.upFade - dt / 0.35)) : 0;
+      if (r.pickup) { r.pickup.setEffectiveWeight(up); if (up === 0 && r.pickup.isRunning()) r.pickup.stop(); }
       // idle <-> walk <-> run blended by ground speed. Each cycle plays at exactly the rate this person's own
       // stride needs for that speed (feet planted, no sliding): a slow shuffle is a slow cycle, not a fast one
       // that skates. Everyone has their own stride, so a crowd never steps in time.
@@ -158,15 +257,27 @@ export class Human {
       // walk up to ~2 m/s, all jog/run from ~2.8 (no fast-forwarded walk cycle mixed into a jog: that looked robotic)
       const runW = r.run ? Math.min(1, Math.max(0, (speed - 1.9) / 0.9)) : 0;
       const walkW = move * (1 - runW);
-      if (r.walk) { r.walk.setEffectiveWeight(walkW); r.walk.timeScale = Math.max(0.3, Math.min(r.run ? 1.6 : 2.4, speed / sw)); }
+      if (r.walk) { r.walk.setEffectiveWeight(walkW * (1 - up)); r.walk.timeScale = Math.max(0.3, Math.min(r.run ? 1.6 : 2.4, speed / sw)); }
       // faster running = longer strides as well as quicker steps, so the cycle speeds up less than the body
-      if (r.run) { r.run.setEffectiveWeight(runW); r.run.timeScale = Math.max(0.72, Math.min(1.35, Math.pow(Math.max(speed, 0.1) / sr, 0.75))); }
-      if (r.idle) { r.idle.setEffectiveWeight(1 - move); r.idle.timeScale = this.idleRate; }
+      if (r.run) { r.run.setEffectiveWeight(runW * (1 - up)); r.run.timeScale = Math.max(0.72, Math.min(1.35, Math.pow(Math.max(speed, 0.1) / sr, 0.75))); }
+      if (r.idle) { r.idle.setEffectiveWeight((1 - move) * (1 - up)); r.idle.timeScale = this.idleRate; }
       else if (r.walk && move < 0.05) { r.walk.setEffectiveWeight(1); r.walk.timeScale = 0; }
       // bank into turns; own posture (upright / stooped), leaning forward into a run, a jolt back when hit
       this.body.rotation.x = this.lean;
       this.body.rotation.z = -(this.posture + runW * 0.09) + this.flinch;
       r.mixer.update(dt);
+      // the head turns on its own to what they look at (a passer-by, a car coming, a crash), close up only
+      this.lookCur += (this.lookYaw - this.lookCur) * Math.min(1, dt * 4.5);
+      if (d < 28 && Math.abs(this.lookCur) > 0.02) {
+        this.headB ??= headBone(r.root);
+        const hb = this.headB, par = hb?.parent;
+        if (hb && par) {
+          const pq = par.getWorldQuaternion(Human.lq).invert();
+          this.lookQ.setFromAxisAngle(Human.lv.set(0, 1, 0).applyQuaternion(pq), this.lookCur);
+          hb.quaternion.premultiply(this.lookQ);
+          this.lookOn = true; this.lookPose = this.poseNo;
+        }
+      }
       return;
     }
     this.phase += dt * (2 + speed * 2.6);
@@ -177,6 +288,14 @@ export class Human {
   }
   dying = false;
   lean = 0;
+  /** head turn wanted (rad, + = to their left) / now; the turn applied last tick (undone before the next pose) */
+  lookYaw = 0; private lookCur = 0; private lookOn = false; private lookPose = -1;
+  private lookQ = new THREE.Quaternion(); private headB: THREE.Object3D | null = null;
+  private static lq = new THREE.Quaternion(); private static lv = new THREE.Vector3();
+  /** weight of the get-up animation still fading out (1 -> 0) */
+  upFade = 0;
+  /** the pose was set by other code (ragdoll, get-up): the skeleton must be sent again */
+  touch() { this.poseNo++; }
   /** this person's stride (x walk/run cycle length), idle sway rate, forward stoop (rad) and hit jolt (rad) */
   stride = 0.88 + Math.random() * 0.24; idleRate = 0.8 + Math.random() * 0.4; posture = (Math.random() - 0.4) * 0.07; flinch = 0;
   private fallAxis = new THREE.Vector3(0, 0, -1);
@@ -268,6 +387,8 @@ export interface Task {
   t?: number; speed?: number;
   /** board: the car and the door; phase 0 walk, 1 door opening, 2 stepping in */
   v?: unknown; door?: string; phase?: number;
+  /** board (cars with a cabin, see carseat.ts): the way in, whether to drive, whether to slide across to the wheel */
+  way?: unknown; drive?: boolean; shuffle?: boolean;
   /** called when done; may give the next task */
   then?: () => void;
 }
@@ -320,6 +441,51 @@ export class Ped {
       aimT: reaction before the first shot; burst: shots left in this burst; recoil: gun kick (0-1). */
   copState: '' | 'exit' | 'cover' | 'engage' | 'approach' | 'search' | 'return' = '';
   seeT = 0; lostT = 0; lastX = 0; lastZ = 0; aimT = 1; burst = 0; recoil = 0; searchT = 0; copDriver = false;
+  /** Officer's part in the stop: 'door' stays at the car (radio, cover behind the open door), 'flank' moves to cover
+      off to one side, 'advance' walks up carefully. Varies per officer so they don't all do the same thing. */
+  copRole: 'door' | 'flank' | 'advance' = 'door';
+  /** has had a proper look at the suspect (identified) / how far the noticing has got (0-1) */
+  known = false; spot = 0;
+  /** gun coming up (0 = low ready, 1 = on target), where the gun actually points (lags a moving target), nerves */
+  raise = 0; aimX = 0; aimZ = 0; stress = 0;
+  /** on the radio (s); a cover spot away from the car (flank / reposition) */
+  radioT = 0; holdX = 0; holdZ = 0; holdOn = false;
+  /* ---- a vehicle coming at them: noticed once per approach (or not), acted on after a personal delay ---- */
+  carCool = 0; carIn = 0; private carKind: 'step' | 'jump' | 'freeze' | 'wrong' = 'step';
+  private carX = 0; private carZ = 0; private carDX = 0; private carDZ = 0;
+  /** A vehicle at (vx, vz) heading (dirX, dirZ) will reach them in `tHit` s. Nobody predicts it perfectly: whether
+      they notice depends on where they are looking, what they are doing and the horn; then a human reaction time;
+      then their own reaction (step aside, a late jump, freezing on the spot, or even stepping the wrong way). */
+  seeCar(vx: number, vz: number, dirX: number, dirZ: number, tHit: number, horn = false) {
+    if (this.down > 0 || this.carCool > 0 || this.carIn > 0 || this.fleeT > 0 || this.task || this.copState) return;
+    this.carCool = 2.2 + Math.random();   // decided for this approach; a second look comes later
+    const dx = vx - this.x, dz = vz - this.z, l = Math.hypot(dx, dz) || 1;
+    const facing = (Math.cos(this.h) * dx + Math.sin(this.h) * dz) / l;   // 1: looking right at it
+    const elder = this.role === 'elder';
+    let notice = 0.5 + facing * 0.3 + (horn ? 0.3 : 0) - (this.chatWith ? 0.2 : 0) - (elder ? 0.12 : 0) + (this.runT > 0 ? 0.1 : 0);
+    if (Math.random() > notice) {
+      if (Math.random() < 0.5) return;   // never sees it coming
+      notice = -1;                       // sees it at the last moment
+    }
+    const rt = 0.22 + (1 - facing) * 0.25 + Math.random() * 0.35 + (elder ? 0.3 : 0) + (this.chatWith ? 0.2 : 0);
+    this.carIn = notice < 0 ? Math.max(0.05, tHit - 0.35 - Math.random() * 0.2) : rt;
+    const r = Math.random();
+    this.carKind = notice < 0 || tHit < rt + 0.5 ? (r < 0.7 ? 'jump' : 'freeze') : r < 0.62 ? 'step' : r < 0.8 ? 'freeze' : r < 0.9 ? 'jump' : 'wrong';
+    this.carX = vx; this.carZ = vz; this.carDX = dirX; this.carDZ = dirZ;
+    this.watchX = vx; this.watchZ = vz;
+  }
+  private carReact() {
+    const k = this.carKind;
+    if (k === 'freeze') {   // stands rooted, facing it, then runs
+      this.surrenderT = 0.7 + Math.random() * 1.1; this.fleeX = this.carX; this.fleeZ = this.carZ; this.away = true;
+      this.human.flinch = 0.25;
+      return;
+    }
+    this.flee(this.carX, this.carZ, this.carDX, this.carDZ);
+    if (k === 'wrong') { this.fleeX = -this.fleeX; this.fleeZ = -this.fleeZ; this.fleeT = 0.45; }   // the wrong way first
+    else if (k === 'jump') { this.fleeT = 0.65; this.human.flinch = 0.3; }
+    else this.fleeT = 0.9 + Math.random() * 0.5;
+  }
   get roleLabel() { return this.job || (this.cop ? 'Delhi Police officer' : ROLES[this.role].label); }
   get maxHp() { return this.cop ? 150 : ROLES[this.role].hp; }
   /** Give this person a name and a job (sets speed, habits, courage, weapon, health). */
@@ -327,7 +493,7 @@ export class Ped {
     const d = ROLES[role];
     this.role = role;
     // a name that fits the person you see (no 'Pooja' on a man)
-    const list = FEMALE_MODELS.has(this.human.real?.name ?? '') ? FEMALE_NAMES : MALE_NAMES;
+    const list = isFemaleModel(this.human.real?.name ?? '') ? FEMALE_NAMES : MALE_NAMES;
     this.name = list[Math.floor(Math.random() * list.length)];
     this.speed = d.speed[0] + Math.random() * (d.speed[1] - d.speed[0]);
     this.brave = Math.random() < d.brave;
@@ -393,6 +559,25 @@ export class Ped {
     this.human.flinch *= Math.exp(-dt * 7);
     this.human.animate(dt, this.curSpd);
     this.sync();
+  }
+  /** Where the head looks: at a car coming, a crash, the person they talk to; otherwise a glance about now and
+      then (more often standing than walking). Relative to the body, limited to what a neck can do. */
+  private glanceT = Math.random() * 3; private glanceA = 0;
+  private lookPlan(dt: number) {
+    let rel = 0;
+    const at = (x: number, z: number) => { let a = Math.atan2(z - this.z, x - this.x) - this.h; while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; };
+    if (this.carIn > 0 || this.watchT > 0) rel = at(this.watchX, this.watchZ);
+    else if (this.chatWith && this.pauseT > 0) rel = at(this.chatWith.x, this.chatWith.z);
+    else if (this.fleeT <= 0 && this.runT <= 0) {
+      if ((this.glanceT -= dt) <= 0) {
+        const still = this.curSpd < 0.3;
+        this.glanceT = (still ? 1 : 2) + Math.random() * 3.5;
+        this.glanceA = Math.random() < (still ? 0.65 : 0.3) ? (Math.random() - 0.5) * (still ? 1.8 : 1.1) : 0;
+      }
+      rel = this.glanceA;
+    }
+    // heading h turns the other way round the vertical axis from a yaw rotation
+    this.human.lookYaw = -Math.max(-0.85, Math.min(0.85, rel));
   }
   /** turn towards heading th at a human rate (rad/s), banking a little into the turn */
   private turnTo(th: number, dt: number, rate: number) {
@@ -514,7 +699,109 @@ export class Ped {
     if (sp > 9) { this.killed = true; this.hp = 0; }
     this.spinRate = sp > 6 ? sp * (0.9 + Math.random() * 0.5) : 0;   // fast hits send people tumbling
     this.tumble = 0;
+    this.hitFromX = this.x - vx; this.hitFromZ = this.z - vz;
+    // the real model goes limp: legs swept on with the bumper, the upper body lagging (it folds over the bonnet)
+    this.startRag(this.vx, this.vy * 0.8, this.vz, 1.12, 0.8);
     return true;
+  }
+
+  /* ---- ragdoll (knocked down by a vehicle or a blast) and getting up again ---- */
+  rag: Ragdoll | null = null;
+  private restT = 0; private getUpT = -1; private hitFromX = 0; private hitFromZ = 0;
+  private upFrom: { bones: THREE.Object3D[]; q: THREE.Quaternion[]; hips: THREE.Object3D; hipW: THREE.Vector3; hipQ: THREE.Quaternion; tq: THREE.Quaternion[]; tW: THREE.Vector3; tQ: THREE.Quaternion } | null = null;
+  private startRag(vx: number, vy: number, vz: number, legs = 1, head = 1) {
+    if (!this.human.real || this.human.dying) return;
+    this.human.group.position.set(this.x, this.y, this.z);
+    this.human.group.rotation.y = -this.h;
+    this.rag = Ragdoll.from(this.human.group);
+    if (!this.rag) return;
+    const hips = rigBones(this.human.real.root).get('hips')!;
+    this.hipRest = { b: hips, p: hips.position.clone() };
+    this.rag.throwBy(vx, vy, vz, legs, head);
+    this.restT = 0; this.getUpT = -1;
+  }
+  /** A vehicle body overlapping this person on the ground pushes the limp body out (never left inside the car). */
+  private hipRest: { b: THREE.Object3D; p: THREE.Vector3 } | null = null;
+  /** Back to a normal standing body (a person reused by a duty roster after lying on the road). */
+  clearRag() {
+    if (!this.rag) return;
+    this.rag = null; this.getUpT = -1; this.upFrom = null;
+    if (this.hipRest) this.hipRest.b.position.copy(this.hipRest.p);
+    this.human.standUp(); this.human.touch();
+  }
+  pushedBy(o: Pusher) { return !!this.rag && this.getUpT < 0 && this.rag.push(o); }
+  private ragStep(dt: number, world: World) {
+    const rg = this.rag!, real = this.human.real!;
+    if (this.getUpT < 0) {
+      rg.step(dt, world);
+      const hp = rg.hips;
+      this.x = hp.x; this.z = hp.z; this.y = world.heightAt(hp.x, hp.z, hp.y);
+      this.sync();
+      if (this.human.group.visible) { rg.apply(); this.human.touch(); }
+      // at rest and alive: lie a moment, then get up
+      if (rg.asleep && !this.killed && real.pickup) { this.restT += dt; if (this.restT > 1.6) this.beginGetUp(); }
+      return;
+    }
+    this.getUpStep(dt, world);
+  }
+  private beginGetUp() {
+    const rg = this.rag!, real = this.human.real!;
+    const { fwd, up } = rg.facing();
+    // on the back: sits up facing the feet; face down: pushes up facing where the head was
+    let hx = fwd.y > 0 ? -up.x : up.x, hz = fwd.y > 0 ? -up.z : up.z;
+    if (Math.hypot(hx, hz) < 0.1) { hx = Math.cos(this.h); hz = Math.sin(this.h); }
+    const hips = rigBones(real.root).get('hips')!;
+    const bones: THREE.Object3D[] = [];
+    real.root.traverse((o) => { if ((o as THREE.Bone).isBone) bones.push(o); });
+    this.human.group.updateMatrixWorld(true);
+    const q = bones.map((b) => b.quaternion.clone()), hipW = hips.getWorldPosition(new THREE.Vector3()), hipQ = hips.getWorldQuaternion(new THREE.Quaternion());
+    // the pose to rise into: the deepest bend of the pick-up, standing where the pelvis lies, facing the new way.
+    // Worked out once here (the mixer only writes a bone when its value changes, so it can't be re-read later).
+    this.h = Math.atan2(hz, hx);
+    this.y = this.ground ? this.ground.heightAt(this.x, this.z, this.y + 0.3) : this.y;
+    this.human.body.quaternion.identity(); this.human.body.position.y = 0;
+    this.sync();
+    const A = real.pickup!;
+    for (const a of [real.walk, real.idle, real.run]) a?.setEffectiveWeight(0);
+    A.reset(); A.play(); A.setEffectiveWeight(1); A.time = real.pickupLow;
+    real.mixer!.update(0);
+    this.human.group.updateMatrixWorld(true);
+    this.upFrom = { bones, q, hips, hipW, hipQ, tq: bones.map((b) => b.quaternion.clone()), tW: hips.getWorldPosition(new THREE.Vector3()), tQ: hips.getWorldQuaternion(new THREE.Quaternion()) };
+    this.getUpT = 0;
+    this.getUpStep(0, this.ground!);
+  }
+  private static _v = new THREE.Vector3(); private static _q = new THREE.Quaternion(); private static _q2 = new THREE.Quaternion();
+  private getUpStep(dt: number, world: World) {
+    const real = this.human.real!, A = real.pickup!, u = this.upFrom!, BL = 0.6;
+    this.getUpT += dt;
+    this.y = world.heightAt(this.x, this.z, this.y + 0.3);
+    this.human.body.quaternion.identity(); this.human.body.position.y = 0;
+    this.sync();
+    for (const a of [real.walk, real.idle, real.run]) a?.setEffectiveWeight(0);
+    A.setEffectiveWeight(1);
+    if (this.getUpT < BL) {
+      // from the limp pose into the deepest bend of the pick-up, the pelvis rising off the ground
+      const k0 = this.getUpT / BL, k = k0 * k0 * (3 - 2 * k0);
+      const tw = Ped._v.lerpVectors(u.hipW, u.tW, k), tq = Ped._q.slerpQuaternions(u.hipQ, u.tQ, k);
+      u.bones.forEach((b, i) => { if (b !== u.hips) b.quaternion.slerpQuaternions(u.q[i], u.tq[i], k); });
+      const par = u.hips.parent!;
+      par.updateMatrixWorld(true);
+      u.hips.quaternion.copy(par.getWorldQuaternion(Ped._q2).invert().multiply(tq));
+      u.hips.position.copy(par.worldToLocal(tw));
+      this.human.touch();
+      return;
+    }
+    // then the rest of the pick-up: standing up
+    real.mixer!.update(dt);
+    this.human.touch();
+    if (A.time >= A.getClip().duration - 0.03) {
+      this.rag = null; this.getUpT = -1; this.upFrom = null;
+      if (this.hipRest) this.hipRest.b.position.copy(this.hipRest.p);
+      this.down = 0; this.vx = this.vz = this.vy = 0; this.spinRate = 0; this.tumble = 0;
+      this.human.upFade = 1; this.human.dying = false;
+      this.away = true;
+      this.panic(this.hitFromX, this.hitFromZ);   // shaken: gets away from the road / the car
+    }
   }
 
   /** the world this person walks in (ground height under the feet in sync()) */
@@ -522,6 +809,12 @@ export class Ped {
   private lastGround = 0.08; private stepDown = false;
   update(dt: number, world: World) {
     this.ground = world;
+    if (this.down > 0 && this.rag) {
+      this.down += dt;
+      this.ragStep(dt, world);
+      if (this.down > (this.killed ? 45 : 20) && this.getUpT < 0) this.dead = true;
+      return;
+    }
     if (this.down > 0) {
       this.down += dt;
       this.x += this.vx * dt; this.z += this.vz * dt; this.y += this.vy * dt;
@@ -550,6 +843,8 @@ export class Ped {
     let mvx: number, mvz: number, spd = this.speed;
     this.reactCool -= dt;
     this.human.flinch *= Math.exp(-dt * 7);
+    this.carCool -= dt;
+    if (this.carIn > 0 && (this.carIn -= dt) <= 0) this.carReact();
     // gunfire heard a moment ago: now they act on it
     if (this.reactIn > 0 && (this.reactIn -= dt) <= 0) {
       if (!(this.reactKind === 'cover' && !this.armed && this.findCover(world, this.reactX, this.reactZ))) this.panic(this.reactX, this.reactZ);
@@ -647,6 +942,7 @@ export class Ped {
     this.x = p.x; this.z = p.z;
     // human turn speed: quick for small corrections, ~3 rad/s when turning round; banking into the turn
     this.turnTo(Math.atan2(mvz, mvx), dt, this.fleeT > 0 || this.angryT > 0 || this.surrenderT > 0 || this.runT > 0 || this.coverT > 0 ? 7 : 3.2);
+    this.lookPlan(dt);
     this.human.animate(dt, this.curSpd);
     this.sync();
   }
@@ -660,7 +956,7 @@ export class Ped {
       this.human.flinch = 0.2 + Math.min(0.2, dmg * 0.006);
       const dl = Math.hypot(dx, dz) || 1; this.x += (dx / dl) * 0.18; this.z += (dz / dl) * 0.18; this.curSpd *= 0.35;
       this.coverT = 0; this.cowering = false; this.reactIn = 0;
-      if (this.cop) return false;   // trained: keeps going
+      if (this.cop) { this.stress = Math.min(1, this.stress + 0.45); this.raise *= 0.5; return false; }   // trained: keeps going, shaken
       // wounded: most run, the brave ones come for you
       if (this.brave && this.hp > 40) { this.angryT = 14; this.fleeT = 0; this.surrenderT = 0; }
       else this.panic(this.x - dx, this.z - dz);
@@ -671,6 +967,7 @@ export class Ped {
     this.down = 0.0001;
     this.vx = dx * push; this.vz = dz * push; this.vy = push > 4 ? 4 : 0;
     if (push <= 4) { this.vx *= 0.25; this.vz *= 0.25; this.human.die(); }   // shot: crumple with the death animation
+    else this.startRag(this.vx, this.vy, this.vz, 1, 1.1);   // blast: thrown limp
     return true;
   }
 
@@ -717,7 +1014,6 @@ export class Ped {
 
   sync() {
     // stand on the surface under the feet (road, 15 cm kerbed footpath, lawn, hall floor); a kerb is stepped up or
-    // down over a few frames rather than in one jump
     // down over a few frames rather than in one jump. Someone placed higher by other code (a guard on a porch top,
     // a gallery) is not standing on the ground surface and is left where they were put.
     if (this.down <= 0) {

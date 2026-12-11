@@ -2,7 +2,8 @@
 // Usage: node tools/glb-nodes.mjs file.glb [filterRegex]
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
-const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
+import { MeshoptDecoder, MeshoptEncoder } from 'meshoptimizer'; await MeshoptDecoder.ready; await MeshoptEncoder.ready;
+const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder, 'meshopt.encoder': MeshoptEncoder })   // models are meshopt-compressed (tools/compress-glb.mjs);
 const [file, filt] = process.argv.slice(2);
 const doc = await io.read(file);
 const re = filt ? new RegExp(filt, 'i') : null;

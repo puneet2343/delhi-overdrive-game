@@ -8,6 +8,8 @@ import type { Solid } from './world';
 import type { Zone } from './landmarks';
 import { carpetTex, jaliTex, lotusCeiling, marbleTex, muralTex, peacockCeiling, railingTex, starCeiling } from './estateTex';
 import { Guardian, guardian, lionCapital, seatedStatue } from './statues';
+import { FlagSet, Garden, checkpoint, footCheck, signBoard, signMat } from './estateProps';
+import { planWings, buildWing, wingCuts, wingDebug, officeSpan, type Wing } from './wings';
 
 export interface EstateBuilding { id: number; outer: P2[]; inner: P2[][]; n: string; h: number; lv: number }
 export interface EstateData {
@@ -226,6 +228,8 @@ export class Estate {
   media: { mic: P2; dx: number; dz: number; speaker: P2; reporters: { x: number; z: number; h: number }[]; cams: { x: number; z: number; h: number }[] } | null = null;
   /** the galleries of both Houses: seat tops, facing; press = the press gallery above the chair */
   galleries: { x: number; y: number; z: number; fx: number; fz: number; press: boolean }[] = [];
+  /** corridors and rooms opened in the office ring (wings.ts) */
+  wings: Wing[] = [];
   /** places the staff of the Secretariat walk between, inside the building */
   staffSpots: { p: P2; kind: 'foyer' | 'hall' | 'lobby' | 'office' }[] = [];
   /** Areas where the generic city builder must not put buildings / random trees. */
@@ -236,6 +240,11 @@ export class Estate {
   private pendulum = new THREE.Group();
   private pendTop = new THREE.Vector3();
   private flagMesh: THREE.Mesh | null = null;
+  /** rows of national flags (one instanced mesh, waving in the shader) and the garden beds / clipped shrubs */
+  private flags = new FlagSet();
+  /** parking bays along the estate's service roads (centre, car heading): official cars are parked here (assembly.ts) */
+  parkSpots: { x: number; z: number; h: number }[] = [];
+  private garden = new Garden();
   private flagBase: Float32Array | null = null;
 
   constructor(private d: EstateData, roads: { p: P2[]; w: number; b: 0 | 1; d?: 0 | 1 }[]) {
@@ -307,6 +316,9 @@ export class Estate {
     const foyerDoorsOut: Door[] = foyers.map((f) => ({ x: f.f[0], z: f.f[1], w: f.w - 0.6, h: 7.5 }));
     const foyerDoorsIn: Door[] = foyers.map((f) => ({ x: f.a[0], z: f.a[1], w: f.w - 0.6, h: 7.5 }));
     const offs = this.officeRooms(foyers, outer, zone);
+    const wings = planWings(foyers, outer, zone);
+    this.wings.push(...wings);
+    (this as unknown as { wingDebug: string[] }).wingDebug = wingDebug;
 
     // ---------- office ring: walls, facades, roof, collision
     const fac: number[] = [], facIn: number[] = [];
@@ -314,7 +326,8 @@ export class Estate {
     P.facade(facIn, zone, 0, H, true, foyerDoorsIn);
     P.buff.tris(fac, BUFF).tris(facIn, BUFF);
     P.roof.add(this.roofFlat(outer, [zone], H, true), 0xe4dccb);
-    ringSolids(outer, [zone], [...foyers.map((f) => f.rect), ...offs.map((o) => o.cut)], P.solids);
+    // the solid stands where the stone does: the plinth, bands and piers stand ~0.25 m proud of the outline
+    ringSolids(this.expand(outer, 0.25), [this.expand(zone, -0.25)], [...foyers.map((f) => f.rect), ...offs.map((o) => o.cut), ...wings.flatMap(wingCuts)], P.solids);
     this.facadeDetail(P, outer, false, H, foyerDoorsOut);
     this.facadeDetail(P, zone, true, H, foyerDoorsIn, true);
     foyers.forEach((f, fi) => {
@@ -322,7 +335,8 @@ export class Estate {
       const ring: P2[] = rectPts((f.f[0] + f.a[0]) / 2, (f.f[1] + f.a[1]) / 2, f.dir[0], f.dir[1], L / 2, f.w / 2);
       // side walls only (the two long edges): edges 1 and 3 of rectPts run along the normal, 0 and 2 along u;
       // the office doors are cut into them
-      const dd = (s: number): Door[] => offs.filter((o) => o.fi === fi && o.s === s).map((o) => ({ x: o.door[0], z: o.door[1], w: 1.5, h: 2.7 }));
+      const dd = (s: number): Door[] => [...offs.filter((o) => o.fi === fi && o.s === s).map((o) => ({ x: o.door[0], z: o.door[1], w: 1.5, h: 2.7 })),
+        ...wings.filter((w) => w.fi === fi && w.s === s).map((w) => ({ x: w.mouth[0], z: w.mouth[1], w: 3.3, h: 3.3 }))];
       P.walls(P.buff, [ring[0], ring[1]], 0, 7.5, 0.8, 0xf3e2c0, dd(-1), true, false);
       P.walls(P.buff, [ring[2], ring[3]], 0, 7.5, 0.8, 0xf3e2c0, dd(1), true, false);
       this.staffSpots.push({ p: [f.f[0] - f.dir[0] * 3, f.f[1] - f.dir[1] * 3], kind: 'foyer' }, { p: [f.a[0] - f.dir[0] * 5, f.a[1] - f.dir[1] * 5], kind: 'hall' });
@@ -334,6 +348,10 @@ export class Estate {
       this.lightStrips(f.a, f.f, 7.4);
     });
     offs.forEach((o, i) => this.office(P, o, i));
+    const host = { P, interior: this.interior, floor: (p: P2[], t: THREE.Texture, k: number) => this.floor(p, t, k),
+      ceil: (p: P2[], y: number) => { P.plain.add(flat(p, [], y, false), 0xf6f1e6); this.addCeiling(p, y); },
+      light: (a: P2, b: P2, y: number) => this.lightStrips(a, b, y), painting: paintingTex, plate: namePlate, tricolour: tricolourTex, marble: marbleTex, carpet: carpetTex };
+    wings.forEach((w, i) => { buildWing(host, w, i); for (const p of w.spots) this.staffSpots.push({ p, kind: 'hall' }); });
 
     // ---------- porches + guardian statues: ceremonial at the corners (named gates), public at the foyers
     const gateNames = this.d.gates.filter((g) => pointInPoly(g.x, g.z, this.expand(outer, 4)) || Math.hypot(g.x - C[0], g.z - C[1]) < 120);
@@ -714,7 +732,12 @@ export class Estate {
     tiers.forEach((m, i) => tierMesh.setMatrixAt(i, m));
     tierMesh.count = tiers.length;
     seats.receiveShadow = tierMesh.receiveShadow = true;
-    this.interior.add(seats, tierMesh);
+    // seats, tiers and desk kit of this House are drawn only from inside it or near its doors (walls and a roof
+    // hide them from everywhere else), the same rule the seated members follow
+    const furn = new THREE.Group(), fc = cen(room);
+    this.chamberFurniture.push({ room, x: fc[0], z: fc[1], group: furn });
+    this.interior.add(furn);
+    furn.add(seats, tierMesh);
     const onWall = (d: Door) => room.some((a, i) => { const b = room[(i + 1) % room.length], c = closestOnSeg(d.x, d.z, a[0], a[1], b[0], b[1]); return Math.hypot(c.x - d.x, c.z - d.z) < 1.2; });
     this.chambers.push({ kind, room, seats: mats.map((m, i) => ({ row: rowOf[i], m })), M, nx, nz, ux, uz, S, ceilY, r0, dr, rows, amax, base,
       doors: doors.filter(onWall).map((d) => [d.x, d.z] as P2) });
@@ -731,7 +754,7 @@ export class Estate {
       const im = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color: col, roughness: col === 0x15181c ? 0.25 : 0.6, metalness: col === 0x101010 || col === 0x1b1b1b ? 0.4 : 0 }), mats.length);
       mats.forEach((m, i) => im.setMatrixAt(i, tmp.multiplyMatrices(m, local)));
       im.frustumCulled = false;
-      this.interior.add(im);
+      furn.add(im);
     }
     // seating block collision (annular sector)
     const sec: P2[] = [];
@@ -811,9 +834,11 @@ export class Estate {
     const out: { fi: number; s: number; c: P2; u: P2; n: P2; Lo: number; D: number; door: P2; cut: P2[]; title: string[] }[] = [];
     foyers.forEach((f, fi) => {
       const L = Math.hypot(f.f[0] - f.a[0], f.f[1] - f.a[1]);
-      const Lo = Math.min(9, L - 3.5), D = 6.5;
+      const [t0, t1] = officeSpan(L), Lo = Math.min(t1 - t0, L - 3.5), D = 6.5;
       if (Lo < 6) return;
-      const mid: P2 = [(f.f[0] + f.a[0]) / 2, (f.f[1] + f.a[1]) / 2], nx = -f.dir[1], nz = f.dir[0];
+      // the office keeps the inner end of the foyer side; the corridor to the committee rooms etc. runs past it
+      const tO = t0 + Lo / 2;
+      const mid: P2 = [(f.f[0] + f.a[0]) / 2 + f.dir[0] * tO, (f.f[1] + f.a[1]) / 2 + f.dir[1] * tO], nx = -f.dir[1], nz = f.dir[0];
       for (const s of [-1, 1]) {
         const off = f.w / 2 + 0.4 + D / 2, c: P2 = [mid[0] + nx * s * off, mid[1] + nz * s * off];
         const probe = rectPts(c[0], c[1], f.dir[0], f.dir[1], Lo / 2 + 0.8, D / 2 + 0.8);
@@ -1147,9 +1172,13 @@ export class Estate {
       const hedge = this.expand(g, -0.6);
       P.walls(P.plain, hedge, 0, 0.85, 0.6, HEDGE, [], false);
       const c = cen(g), area = Math.abs(polyArea(g));
-      if (area > 1500) {
-        for (const s of [-1, 1]) P.plain.box(10, 0.35, 2.2, s > 0 ? 0xd9482b : 0xf2b632, c[0] + s * 4, 0.2, c[1], 0);
+      if (area > 1500) {   // a bed of marigolds and salvia in the middle (two colours in rows)
+        const gr = mulberry32(Math.floor(Math.abs(c[0] * 7 + c[1] * 13)));
+        this.garden.bed(c[0], c[1], 1, 0, 7 + Math.min(6, area / 1500), 1.6, [0xf2a01a, 0xd9342b, 0xf2c94c, 0xd9342b], gr);
+        P.plain.box(16 + Math.min(12, area / 750), 0.12, 4, 0x4a3524, c[0], 0.1, c[1], 0);   // dug earth under the bed
       }
+      // clipped shrubs (cones and balls) at the corners of the hedges
+      for (const q of hedge) if (!this.blocked(q[0], q[1])) this.garden.shrub(q[0], q[1], 0.75, area > 3000 ? 2.2 : 1.5, area > 3000);
     }
     // paths inside the fence: paved, with lamps and benches alongside
     const rnd = mulberry32(21);
@@ -1253,11 +1282,73 @@ export class Estate {
         P.plain.box(2.2, 2.6, 2.2, 0xf2f0ea, bx, 1.3, bz, ang).box(2.6, 0.2, 2.6, 0x5a5f63, bx, 2.7, bz, ang);
         P.glass.box(2.25, 0.9, 1.6, GLASS, bx, 1.6, bz, ang);
         this.solids.push(polySolid(rectPts(bx, bz, ux, uz, 1.2, 1.2), 2.9));
-        const px = g.x + ux * (g.w / 2) + nx * 1.2, pz = g.z + uz * (g.w / 2) + nz * 1.2;
-        P.plain.box(0.4, 1.1, 0.4, 0x333333, px, 0.55, pz);
-        for (let k = 0; k < 6; k++) P.plain.box(0.14, 0.75, 0.14, k % 2 ? 0xd32f2f : 0xffffff, px - ux * 0.2, 1.4 + k * 0.75, pz - uz * 0.2);   // boom, raised
-      }
+        checkpoint({ plain: P.plain, dark: P.dark, glass: P.glass, solids: this.solids }, this.group, gate);
+      } else footCheck({ plain: P.plain, dark: P.dark, glass: P.glass, solids: this.solids }, this.group, gate);
     }
+    // parking: bays (cars reversed in, nose to the road) along the service roads, in runs of at least four (asphalt, white lines, a wheel stop)
+    {
+      const asphalt = new Builder(), PW = 2.6, PD = 5.2;
+      const svc = this.d.paths.filter((p) => p.k === 'service').map((p) => p.p.filter((q) => pointInPoly(q[0], q[1], fence))).filter((p) => p.length > 1);
+      const nearOther = (x: number, z: number, self: P2[]) => this.d.paths.some((p) => p.p !== self && p.p.some((q, i) => i > 0 && (() => { const c = closestOnSeg(x, z, p.p[i - 1][0], p.p[i - 1][1], q[0], q[1]); return Math.hypot(c.x - x, c.z - z) < (p.k === 'service' ? 6.5 : 3.5); })()));
+      const inner = this.expand(fence, -4);
+      for (const pts of svc) {
+        const self = this.d.paths.find((p) => p.p.length >= pts.length && p.p.includes(pts[0]))?.p ?? pts;
+        for (let i = 1; i < pts.length; i++) {
+          const a = pts[i - 1], b = pts[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (L < 16) continue;
+          const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L;
+          for (const side of [-1, 1]) {
+            const nx = -uz * side, nz = ux * side, off = 3 + 0.4 + PD / 2;
+            let run: { x: number; z: number; h: number }[] = [];
+            const flushRun = () => {
+              if (run.length >= 4 && this.parkSpots.length < 70) {
+                for (const sp of run) {
+                  this.parkSpots.push(sp);
+                  const ang = Math.atan2(-uz, ux);
+                  asphalt.box(PW, 0.03, PD, 0x3b3d40, sp.x, 0.075, sp.z, ang);
+                  const ex = sp.x + ux * PW / 2, ez = sp.z + uz * PW / 2;
+                  asphalt.box(0.1, 0.035, PD - 0.4, 0xf2f2ee, ex, 0.08, ez, ang);
+                  const w = { x: sp.x + nx * (PD / 2 - 0.6), z: sp.z + nz * (PD / 2 - 0.6) };
+                  asphalt.box(1.6, 0.12, 0.2, 0xd9d4c8, w.x, 0.12, w.z, ang);
+                }
+                const f = run[0]; asphalt.box(0.1, 0.035, PD - 0.4, 0xf2f2ee, f.x - ux * PW / 2, 0.08, f.z - uz * PW / 2, Math.atan2(-uz, ux));
+                const m = run[Math.floor(run.length / 2)], sx = m.x + nx * (PD / 2 + 0.8), sz = m.z + nz * (PD / 2 + 0.8);
+                signBoard(this.group, P.plain, signMat(['पार्किंग — केवल अधिकृत वाहन', 'PARKING · AUTHORISED VEHICLES ONLY'], '#0d3b66'), sx, sz, Math.atan2(-nx, -nz), 1.8, 0.7, 1.2);
+                this.solids.push({ kind: 'circle', x: sx, z: sz, r: 0.25, top: 2 });
+              }
+              run = [];
+            };
+            for (let t = 8; t < L - 8; t += PW) {
+              const x = a[0] + ux * t + nx * off, z = a[1] + uz * t + nz * off;
+              const ok = pointInPoly(x, z, inner) && [-2, 0, 2].every((k) => !this.blocked(x + nx * k, z + nz * k)) && !nearOther(x, z, self)
+                && !this.vehicleGates.some((g) => Math.hypot(g.x - x, g.z - z) < 22) && !this.parkSpots.some((q) => Math.hypot(q.x - x, q.z - z) < 2.4);
+              if (ok) run.push({ x, z, h: Math.atan2(-nz, -nx) }); else flushRun();
+            }
+            flushRun();
+          }
+        }
+      }
+      if (asphalt.parts.length) { const m = asphalt.mesh(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 })); m.receiveShadow = true; this.group.add(m); }
+    }
+    // national flags: a pair at every ceremonial porch, a row along the widest gate's approach
+    const WIND = 0.7;
+    // (at the porch's front corners, clear of the drive along the kerb where the VIP cars stop)
+    for (const po of this.porches) if (po.big) for (const sd of [-1, 1]) {
+      const x = po.x + po.ux * sd * (po.W / 2 + 2.5) + po.dx * (po.D + 1.2), z = po.z + po.uz * sd * (po.W / 2 + 2.5) + po.dz * (po.D + 1.2);
+      if (!this.blocked(x, z)) { this.flags.add(P.plain, x, z, 0, 14, 3.2, WIND); this.solids.push({ kind: 'circle', x, z, r: 0.5, top: 14 }); }
+    }
+    const main = [...this.vehicleGates].sort((a, b) => b.w - a.w)[0];
+    if (main) {
+      for (let k = 0; k < 4; k++) for (const sd of [-1, 1]) {
+        const x = main.x + main.ux * sd * (main.w / 2 + 6) + main.nx * (14 + k * 12), z = main.z + main.uz * sd * (main.w / 2 + 6) + main.nz * (14 + k * 12);
+        if (!this.blocked(x, z)) { this.flags.add(P.plain, x, z, 0, 9, 2.1, WIND); this.solids.push({ kind: 'circle', x, z, r: 0.4, top: 9 }); }
+      }
+      const sx = main.x + main.ux * (main.w / 2 + 4.5) - main.nx * 2.5, sz = main.z + main.uz * (main.w / 2 + 4.5) - main.nz * 2.5;
+      signBoard(this.group, P.plain, signMat(['संसद भवन', 'PARLIAMENT HOUSE'], '#7a2e1d', '#f4d6a4', 768, 256), sx, sz, Math.atan2(-main.nx, -main.nz), 3.6, 1.2, 0.6, false);
+      P.red.box(4, 0.6, 0.5, DARKRED, sx + main.nx * 0.3, 0.3, sz + main.nz * 0.3, Math.atan2(-main.uz, main.ux));
+    }
+    this.flags.build(this.group);
+    this.garden.build(this.group);
     // trees: real ones from the map, plus avenue rows just inside the fence
     for (const t of this.d.trees) if (!this.blocked(t[0], t[1])) this.treeSpots.push(t);
     for (let i = 0; i < fence.length; i++) {
@@ -1425,8 +1516,20 @@ export class Estate {
     P.solids = [];
   }
 
+  /** chamber furniture groups (seats, tiers, desk kits), shown only near / inside their House */
+  chamberFurniture: { room: P2[]; x: number; z: number; group: THREE.Group }[] = [];
+  /** Per frame, from the camera spot: hide what walls and roofs hide anyway. */
+  view(cx: number, cz: number) {
+    // from inside the House, or close to one of its doors (not from the committee rooms behind its walls)
+    for (const f of this.chamberFurniture) {
+      const ch = this.chambers.find((c) => c.room === f.room);
+      f.group.visible = pointInPoly(cx, cz, f.room) || (ch ? ch.doors.some((d) => Math.hypot(d[0] - cx, d[1] - cz) < 12) : Math.hypot(f.x - cx, f.z - cz) < 42);
+    }
+  }
+
   /** Per frame: pendulum swing (slowly turning plane) and the flag. */
   update(t: number) {
+    this.flags.update(t);
     const sw = Math.sin(t * (2 * Math.PI / 9.4)) * 0.06;    // ~9.4 s period for a 27 m wire
     this.pendulum.rotation.set(0, t * 0.02, 0);
     this.pendulum.rotateZ(sw);

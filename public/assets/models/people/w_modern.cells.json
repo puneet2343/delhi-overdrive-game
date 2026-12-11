@@ -1,0 +1,65 @@
+{
+ "grid": 4,
+ "cells": [
+  {
+   "mat": "AvatarBody",
+   "gx": 0,
+   "gy": 0,
+   "cut": false
+  },
+  {
+   "mat": "AvatarEyelashes",
+   "gx": 1,
+   "gy": 0,
+   "cut": false
+  },
+  {
+   "mat": "AvatarHead",
+   "gx": 2,
+   "gy": 0,
+   "cut": false
+  },
+  {
+   "mat": "AvatarLeftEyeball",
+   "gx": 3,
+   "gy": 0,
+   "cut": false
+  },
+  {
+   "mat": "AvatarRightEyeball",
+   "gx": 0,
+   "gy": 1,
+   "cut": false
+  },
+  {
+   "mat": "glasses",
+   "gx": 1,
+   "gy": 1,
+   "cut": true
+  },
+  {
+   "mat": "haircut",
+   "gx": 2,
+   "gy": 1,
+   "cut": false
+  },
+  {
+   "mat": "outfit_bottom",
+   "gx": 3,
+   "gy": 1,
+   "cut": false
+  },
+  {
+   "mat": "outfit_shoes",
+   "gx": 0,
+   "gy": 2,
+   "cut": false
+  },
+  {
+   "mat": "outfit_top",
+   "gx": 1,
+   "gy": 2,
+   "cut": false
+  }
+ ]
+}

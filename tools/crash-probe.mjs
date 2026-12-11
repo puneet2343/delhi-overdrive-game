@@ -14,7 +14,7 @@ try {
   const page = await browser.newPage(); const errs = [];
   page.on('pageerror', (e) => errs.push(e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
   await page.setViewport({ width: 1280, height: 720 });
-  await page.goto('http://localhost:4330/', { waitUntil: 'load' }); await page.waitForSelector('#play', { timeout: 300000 }); await page.click('#play'); await sleep(3500);
+  await page.goto('http://localhost:4330/', { waitUntil: 'load' }); await page.waitForSelector('#play', { timeout: 300000 }); await page.$eval('#play', (b) => b.click()); await sleep(3500);
   await page.evaluate(() => {
     const g = window.__game; g.introT = -1;
     const cars = g.traffic.vehicles.filter((v) => v.type !== 'heli' && v.type !== 'bike' && !v.dead && v.realModel);

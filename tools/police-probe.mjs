@@ -12,7 +12,7 @@ try {
   const page = await browser.newPage(); const errs = [];
   page.on('pageerror', (e) => errs.push(e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
   await page.setViewport({ width: 1280, height: 720 });
-  await page.goto('http://localhost:4351/', { waitUntil: 'load' }); await page.waitForSelector('#play', { timeout: 300000 }); await page.click('#play'); await sleep(4000);
+  await page.goto('http://localhost:4351/', { waitUntil: 'load' }); await page.waitForSelector('#play', { timeout: 300000 }); await page.$eval('#play', (b) => b.click()); await sleep(4000);
   // instrument: where new people / cars appear (in view or not)
   await page.evaluate(() => {
     const g = window.__game; g.introT = -1;
@@ -40,8 +40,26 @@ try {
   });
   console.log('gunfire reactions', JSON.stringify(react));
   await page.screenshot({ path: `${shotDir}/crowd_after_shot.png` });
+  // ---- cars: people a car is about to reach decide for themselves (not everyone dodges)
+  const cars = await page.evaluate(async () => {
+    const g = window.__game, pl = g.player;
+    const ps = g.peds.filter((p) => !p.cop && p.down === 0 && !p.task && Math.hypot(p.x - pl.x, p.z - pl.z) < 120).slice(0, 40);
+    const kinds = {};
+    for (const p of ps) { p.carCool = 0; p.carIn = 0; p.fleeT = 0; p.seeCar(p.x - Math.cos(p.h) * 14, p.z - Math.sin(p.h) * 14, Math.cos(p.h), Math.sin(p.h), 1.4); const k = p.carIn > 0 ? p.carKind : 'unseen'; kinds[k] = (kinds[k] || 0) + 1; }
+    const ins = ps.filter((p) => p.carIn > 0).map((p) => +p.carIn.toFixed(2));
+    await new Promise((r) => setTimeout(r, 1600));
+    const after = { flee: 0, frozen: 0, calm: 0 };
+    for (const p of ps) { if (p.fleeT > 0 || p.runT > 0) after.flee++; else if (p.surrenderT > 0) after.frozen++; else after.calm++; }
+    return { n: ps.length, kinds, reactS: ins.sort((a, b) => a - b), after };
+  });
+  console.log('car approach (from behind, 1.4 s away)', JSON.stringify(cars));
   // ---- police: two stars, unarmed, standing still on foot; quick call-out for the test
-  await page.evaluate(() => { const g = window.__game; g.police.addStar(2); g.police.respondT = 2; window.__t0 = g.t; window.__firstShot = null; });
+  await page.evaluate(() => {
+    const g = window.__game; g.police.addStar(2); g.police.respondT = 2; window.__t0 = g.t; window.__firstShot = null;
+    window.__fire = { shots: 0, hits: 0 };
+    const tr = g.effects.tracer.bind(g.effects); g.effects.tracer = (...a) => { window.__fire.shots++; return tr(...a); };
+    const hp = g.hurtPlayer.bind(g); g.hurtPlayer = (...a) => { window.__fire.hits++; return hp(...a); };
+  });
   const pstate = () => page.evaluate(() => {
     const g = window.__game, pl = g.player, P = g.police;
     const cops = g.peds.filter((p) => p.cop && !p.dead && p.copCar);
@@ -49,8 +67,8 @@ try {
     return {
       t: +(g.t - window.__t0).toFixed(1), stars: P.stars, respond: +Math.max(0, P.respondT).toFixed(1), hp: Math.round(g.playerHp),
       cars: P.chasers.map((v) => `${Math.round(Math.hypot(v.x - pl.x, v.z - pl.z))}m@${Math.hypot(v.vx, v.vz).toFixed(1)}${v.deployed ? 'D' : ''}${v.crewOut ? 'O' : ''}`).join(' '),
-      cops: cops.map((p) => `${p.copState}${p.task ? '(' + p.task.kind + ')' : ''}:${Math.round(Math.hypot(p.x - pl.x, p.z - pl.z))}m see${p.seeT.toFixed(1)}${p.gun?.visible ? 'G' : ''}`).join(' '),
-      first: window.__firstShot,
+      cops: cops.map((p) => `${p.copState}${p.task ? '(' + p.task.kind + ')' : ''}/${p.copRole}${p.known ? 'K' : ''}:${Math.round(Math.hypot(p.x - pl.x, p.z - pl.z))}m see${p.seeT.toFixed(1)}${p.gun?.visible ? 'G' + p.raise.toFixed(1) : ''}${p.radioT > 0 ? 'R' : ''}s${p.stress.toFixed(1)}`).join(' '),
+      first: window.__firstShot, fire: window.__fire,
     };
   });
   let shotCover = false, armedAt = -1;

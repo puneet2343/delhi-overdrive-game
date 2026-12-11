@@ -39,11 +39,11 @@ try {
   await page.goto('http://localhost:4318/', { waitUntil: 'load' });
   await page.waitForSelector('#play', { timeout: 240000 });
   report.loadSeconds = (Date.now() - t0) / 1000;
-  await page.click('#play');
+  await page.evaluate(() => document.querySelector('#play').click());   // the menu's canvas sits over the button
   await sleep(1500);
   report.estate = await page.evaluate(() => {
     const g = window.__game, e = g.world.estate;
-    cancelAnimationFrame(g.raf); g.raf = 0;            // we drive the frames ourselves from here
+    cancelAnimationFrame(g.raf); g.raf = 0; g.__step = g.step; g.step = () => {}; g.renderFrame = () => {};   // we drive the frames ourselves from here
     for (const el of document.querySelectorAll('body *')) if (el.tagName !== 'CANVAS' && !el.querySelector('canvas')) el.style.visibility = 'hidden';
     g.introT = -1;
     return e ? { solids: e.solids.length, ceilings: e.ceilings.length, trees: e.treeSpots.length, zones: e.zones.map((z) => z.name) } : null;
@@ -61,6 +61,7 @@ try {
       g.camera.fov = fov; g.camera.updateProjectionMatrix();
       g.camera.lookAt(look[0], look[1], look[2]);
       g.sun.position.set(cam[0] + 140, 160, cam[2] + 80); g.sun.target.position.set(cam[0], 0, cam[2]); g.sun.target.updateMatrixWorld();
+      window.__finishOutfits?.(); g.scene.updateMatrixWorld(true);   // the game updates only what it needs each frame (autoUpdate is off)
       g.renderer.render(g.scene, g.camera);
     }, cam, look, fov);
     await page.screenshot({ path: `${shotDir}/${name}.png` });
@@ -91,7 +92,7 @@ try {
     }, SX, SZ);
     const path = [];
     for (let k = 0; k < 12; k++) {
-      path.push(await page.evaluate(() => { const g = window.__game, pl = g.player; for (let i = 0; i < 60; i++) g.step(1 / 30); return [Math.round(pl.x * 10) / 10, Math.round(pl.z * 10) / 10]; }));
+      path.push(await page.evaluate(() => { const g = window.__game, pl = g.player; for (let i = 0; i < 60; i++) (g.__step || g.step).call(g, 1 / 30); return [Math.round(pl.x * 10) / 10, Math.round(pl.z * 10) / 10]; }));
     }
     report.rays = await page.evaluate((SX, SZ) => {
       const g = window.__game, T = g.scene.constructor; const THREE = window.__THREE;
@@ -99,7 +100,7 @@ try {
       for (const [x0, z0] of [[-1931, -466.1], [-1935, -465], [-1940, -465.4], [-1925, -465]]) {
         const x = x0 + SX, z = z0 + SZ;
         const rc = new THREE.Raycaster(new THREE.Vector3(x, 5, z), new THREE.Vector3(0, -1, 0), 0, 10);
-        const hits = rc.intersectObject(g.scene, true).slice(0, 4).map((h) => [Math.round(h.point.y * 100) / 100, h.object.type, h.object.material?.type, h.object.material?.map ? 'map' : '', h.object.parent === g.world.estate.interior ? 'interior' : h.object.parent === g.world.estate.group ? 'estate' : '?', h.object.visible]);
+        const hits = rc.intersectObjects([g.world.estate.group, g.world.estate.interior].filter(Boolean), true).slice(0, 4).map((h) => [Math.round(h.point.y * 100) / 100, h.object.type, h.object.material?.type, h.object.material?.map ? 'map' : '', h.object.parent === g.world.estate.interior ? 'interior' : h.object.parent === g.world.estate.group ? 'estate' : '?', h.object.visible]);
         out.push({ x, z, hits });
       }
       return out;

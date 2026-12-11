@@ -7,23 +7,29 @@
  */
 import * as THREE from 'three';
 import { Ped } from './people';
-import { wearOutfit, SECURITY } from './attire';
-import { crowdNames, humanModel } from './models';
 import { House } from './house';
 import type { Estate } from './parliament';
 import type { World, Solid } from './world';
 import type { Sound } from './audio';
-import { pointInPoly, P2 } from './util';
+import { pointInPoly, P2, mulberry32 } from './util';
+import { Vehicle } from './vehicles';
+import { forceModel } from './models';
 
 interface Host {
   scene: THREE.Scene; world: World; peds: Ped[]; t: number; camera: THREE.PerspectiveCamera; sound: Sound;
   hiddenAt(x: number, z: number, far?: number): boolean;
+  traffic: { vehicles: Vehicle[]; remove(v: Vehicle): void };
 }
+/** the cars of MPs, ministers and officials: white sedans and SUVs mostly, the odd PCR car (weights add up to ~1) */
+const PARKED: [string | null, number][] = [['ciaz', 0.2], ['superb', 0.16], ['fortuner', 0.16], ['endeavour', 0.1], ['wagonr', 0.08], ['polo', 0.06], ['sclass', 0.05], ['bmw7', 0.03], ['rangerover', 0.04], [null, 0.12]];
 
 export class Assembly {
   houses: House[] = [];
   private guards: { p: Ped | null; x: number; z: number; h: number; y: number; patrol?: [number, number][]; leg: number }[] = [];
   private kit = new THREE.Group();
+  /** parked cars in the estate's bays: which bays are used (fixed per game), the car standing there now */
+  private bays: { x: number; z: number; h: number; used: boolean; file: string | null; v: Vehicle | null }[] = [];
+  private bayT = 0;
   private audio: { murmur: GainNode; voice: GainNode; syl: GainNode } | null = null;
   buildMs = 0;
   constructor(private g: Host, private estate: Estate) {}
@@ -31,9 +37,13 @@ export class Assembly {
   build() {
     const t0 = performance.now();
     for (const c of this.estate.chambers) { const h = new House(c, this.estate.interior); h.build(); this.houses.push(h); }
-    // security uniforms painted for every person now (not the first time a guard appears)
-    for (const n of crowdNames()) { const r = humanModel(false, n); if (r) wearOutfit(r.root, SECURITY); }
     this.buildSecurity();
+    const r = mulberry32(77);
+    this.bays = this.estate.parkSpots.map((b) => {
+      let k = r(), file: string | null = null;
+      for (const [f, w] of PARKED) { if ((k -= w) <= 0) { file = f; break; } }
+      return { ...b, used: r() < 0.72, file, v: null };
+    });
     this.g.scene.add(this.kit);
     this.buildMs = performance.now() - t0;
   }
@@ -111,8 +121,7 @@ export class Assembly {
     if (!p.placeAt(host.world, gd.x, gd.z)) return;
     p.x = gd.x; p.z = gd.z; p.y = gd.y; p.h = gd.h; p.away = true;
     p.cop = true; p.armed = true; p.brave = true; p.hp = 150; p.job = 'Parliament Security';
-    p.human.dress = 'security';
-    if (p.human.real) wearOutfit(p.human.real.root, SECURITY);
+    p.human.setDress('security');   // the real dark-suited Parliament Security Service officer
     host.peds.push(p); host.scene.add(p.human.group); p.sync();
     gd.p = p;
     this.duty(gd);
@@ -131,8 +140,33 @@ export class Assembly {
 
   /* ---------------- every frame ---------------- */
   private dir = new THREE.Vector3();
+  /** park cars in the bays near the camera (only where nobody is looking) and take them away when far off */
+  private updateParking(dt: number, cam: THREE.Vector3) {
+    if ((this.bayT -= dt) > 0) return;
+    this.bayT = 0.5;
+    const T = this.g.traffic;
+    let made = 0;
+    for (const b of this.bays) {
+      if (!b.used) continue;
+      const d = Math.hypot(b.x - cam.x, b.z - cam.z);
+      if (b.v) {
+        const v = b.v;
+        // driven away (or wrecked, or towed by the traffic code): the bay is the car's no more
+        if (v.dead || v.driver || Math.hypot(v.x - b.x, v.z - b.z) > 2.5 || !T.vehicles.includes(v)) { v.keep = false; b.v = null; b.used = false; continue; }
+        if (d > 330 && this.g.hiddenAt(b.x, b.z)) { T.remove(v); b.v = null; }
+        continue;
+      }
+      if (d > 260 || made >= 2 || !this.g.hiddenAt(b.x, b.z)) continue;
+      if (b.file) forceModel(b.file);
+      const v = new Vehicle(b.file ? 'car' : 'police');
+      v.x = b.x; v.z = b.z; v.h = b.h; v.speed = 0; v.keep = true;
+      T.vehicles.push(v); this.g.scene.add(v.group); v.sync(0);
+      b.v = v; made++;
+    }
+  }
   update(dt: number) {
     const cam = this.g.camera.position;
+    this.updateParking(dt, cam);
     for (const gd of this.guards) {
       if (!gd.p || gd.p.dead) { gd.p = null; if (Math.random() < dt * 2) this.staffGuard(gd); continue; }
       const p = gd.p;
@@ -147,7 +181,8 @@ export class Assembly {
       const isIn = pointInPoly(cam.x, cam.z, h.c.room);
       if (isIn) inside = h;
       // drawn only from inside the House or its doors / galleries; elsewhere it fills and empties all at once
-      if (!isIn && Math.hypot(h.cx - cam.x, h.cz - cam.z) > 42) {
+      const atDoor = h.c.doors.length ? h.c.doors.some((d) => Math.hypot(d[0] - cam.x, d[1] - cam.z) < 12) : Math.hypot(h.cx - cam.x, h.cz - cam.z) < 42;
+      if (!isIn && !atDoor) {
         h.hide();
         h.fillT2 -= dt;
         if (h.fillT2 <= 0) { h.fillT2 = 5; h.fill(h.phase(this.g.t).occ, true); }

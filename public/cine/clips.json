@@ -1,0 +1,29 @@
+{
+ "clips": [
+  {
+   "poster": "/cine/parliament.webp",
+   "place": "Sansad Bhavan",
+   "sub": "Parliament House · New Delhi"
+  },
+  {
+   "poster": "/cine/car.webp",
+   "place": "New Delhi",
+   "sub": "Afternoon traffic"
+  },
+  {
+   "poster": "/cine/flyover.webp",
+   "place": "The Flyover",
+   "sub": "New Delhi"
+  },
+  {
+   "poster": "/cine/hero.webp",
+   "place": "Puneet Superstar",
+   "sub": "Sansad Bhavan · New Delhi"
+  },
+  {
+   "poster": "/cine/flag.webp",
+   "place": "Connaught Place",
+   "sub": "Central Park · New Delhi"
+  }
+ ]
+}

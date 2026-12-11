@@ -1,46 +1,162 @@
 'use client';
+/* The whole flow from the first frame to playing:
+     graphics check -> (help screen if acceleration is off / WebGL fails) -> cinematic loading with real progress
+     -> character introduction (first start, skippable) -> graphics setup with a benchmark (first start)
+     -> main menu over the live city -> game (pause menu, settings, back to the menu).
+   Browser automation (navigator.webdriver, the project's test tools) goes straight to the menu unless the URL has
+   ?flow=full, so the existing probes keep working. */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Game } from '@/game/game';
+import { detectCapabilities, type Capabilities } from '@/game/capability';
+import { LoadProgress } from '@/game/progress';
+import { loadGraphics, saveGraphics, loadPrefs, savePrefs, presetSettings, type Graphics, type Prefs } from '@/game/gfx';
+import { loadSave, ago, type SaveData } from '@/game/save';
+import { LoadingScreen, GpuNotice, IntroOverlay, MainMenu, PauseMenu, Panel, ControlsBody, CreditsBody, SupportBody } from './ui/screens';
+import { GraphicsSetup, SettingsBody, type Bench } from './ui/Settings';
+import './ui/ui.css';
+
+type Phase = 'boot' | 'gpu' | 'loading' | 'intro' | 'setup' | 'menu' | 'playing' | 'error';
+type Overlay = null | 'settings' | 'controls' | 'credits' | 'support';
 
 export default function GameView() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gameRef = useRef<Game | null>(null);
-  const [status, setStatus] = useState('Loading Delhi…');
-  const [ready, setReady] = useState(false);
-  const [playing, setPlaying] = useState(false);
-  const [error, setError] = useState('');
+  const [phase, setPhase] = useState<Phase>('boot');
+  const [cap, setCap] = useState<Capabilities | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [prog, setProg] = useState<LoadProgress | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const [card, setCard] = useState(false);
+  const [overlay, setOverlay] = useState<Overlay>(null);
+  const [paused, setPaused] = useState(false);
+  const [prefs, setPrefsState] = useState<Prefs | null>(null);
+  const [bench, setBench] = useState<Bench | null>(null);
+  const [save, setSave] = useState<SaveData | null>(null);
+  const [err, setErr] = useState('');
+  const auto = useRef(false);
+  const started = useRef(false);
+
+  const setPrefs = useCallback((p: Prefs) => { setPrefsState(p); savePrefs(p); }, []);
+
+  /* ---- 1. what can this browser do? */
+  const check = useCallback(async () => {
+    setChecking(true);
+    const c = await detectCapabilities();
+    setCap(c); setChecking(false);
+    return c;
+  }, []);
+
+  /* ---- 2. load the game (real progress) */
+  const load = useCallback(async (c: Capabilities, forceLow = false) => {
+    if (started.current) return;
+    started.current = true;
+    setPhase('loading');
+    const p = new LoadProgress();
+    setProg(p);
+    p.begin('app', 'Loading the game code');
+    await p.install(process.env.NEXT_PUBLIC_BASE_PATH || '');
+    let pf = loadPrefs();
+    try {
+      const { Game } = await import('@/game/game');
+      p.done('app');
+      p.begin('engine', 'Starting the renderer');
+      if (!canvasRef.current) return;
+      const saved = forceLow ? presetSettings('low') : loadGraphics();
+      const game = new Game(canvasRef.current, saved ?? (c.accel === 'software' ? presetSettings('low') : undefined),
+        { hdr: c.webgl2 && c.floatTargets, maxSamples: c.maxSamples || 4 });
+      gameRef.current = game;
+      game.showFps = game.showFps || pf.showFps;
+      game.setVolume(pf.volume);
+      game.onIntroCard = setCard;
+      game.onPause = (q) => { setPaused(q); if (!q) setOverlay(null); };
+      await game.init(p);
+      p.restoreFetch();
+      if (!pf.guide) document.getElementById('guide')?.classList.add('hidden');
+      setSave(loadSave());
+      const wantIntro = !auto.current && (!pf.introSeen || pf.playIntro);
+      const wantSetup = !auto.current && !pf.setupDone;
+      game.onIntroEnd = () => setPhase(wantSetup ? 'setup' : 'menu');
+      if (wantIntro) { pf = { ...pf, introSeen: true }; setPrefs(pf); }
+      else setPrefsState(pf);
+      // the loading screen fades away over the first frames of the live city
+      setLeaving(true);
+      game.attract(wantIntro);
+      setPhase(wantIntro ? 'intro' : wantSetup ? 'setup' : 'menu');
+      setTimeout(() => { setLeaving(false); setProg(null); }, 1100);
+    } catch (e) {
+      console.error(e);
+      p.restoreFetch();
+      setErr(e instanceof Error ? e.message : String(e));
+      setPhase('error');
+    }
+  }, [setPrefs]);
 
   useEffect(() => {
     // keep the game's files on this computer after the first visit (public/sw.js): later starts skip the download
     if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('/sw.js').catch(() => undefined);
-    let disposed = false;
+    auto.current = !!navigator.webdriver && !/[?&]flow=full\b/.test(location.search);
+    let alive = true;
     (async () => {
-      try {
-        const { Game } = await import('@/game/game');
-        if (disposed || !canvasRef.current) return;
-        const game = new Game(canvasRef.current);
-        gameRef.current = game;
-        await game.init(setStatus);
-        if (!disposed) { setReady(true); game.attract(); }
-      } catch (e) {
-        console.error(e);
-        setError('Could not start the game. Please use a browser with WebGL (Chrome, Edge, Safari, Firefox).');
-      }
+      const c = await check();
+      if (!alive) return;
+      if (!c.contextOk) { setPhase('gpu'); return; }
+      if (c.accel === 'software' && !auto.current) { setPhase('gpu'); return; }
+      void load(c);
     })();
-    return () => { disposed = true; gameRef.current?.dispose(); };
-  }, []);
+    const hide = () => { if (document.visibilityState === 'hidden') gameRef.current?.saveNow(); };
+    document.addEventListener('visibilitychange', hide);
+    window.addEventListener('pagehide', hide);
+    return () => { alive = false; document.removeEventListener('visibilitychange', hide); window.removeEventListener('pagehide', hide); gameRef.current?.dispose(); };
+  }, [check, load]);
 
-  const play = () => {
-    setPlaying(true);
-    gameRef.current?.start();
+  /* ---- body classes: menus vs playing (HUD, keyboard navigation) */
+  useEffect(() => {
+    const b = document.body.classList;
+    b.toggle('ingame', phase === 'playing');
+    b.toggle('playing', phase === 'playing' && !paused);
+    b.toggle('frontend', phase !== 'playing');
+  }, [phase, paused]);
+  useEffect(() => { if (gameRef.current) gameRef.current.uiLock = overlay !== null; }, [overlay]);
+
+  const recheck = async () => {
+    const c = await check();
+    if (phase === 'gpu') {
+      if (c.contextOk && c.accel !== 'software') void load(c);
+    }
   };
+
+  const play = (s: SaveData | null) => {
+    const g = gameRef.current; if (!g) return;
+    setOverlay(null);
+    setPhase('playing');
+    g.start(s);
+  };
+  const quit = () => {
+    const g = gameRef.current; if (!g) return;
+    g.toMenu();
+    setPaused(false); setOverlay(null);
+    setSave(loadSave());
+    setPhase('menu');
+  };
+  const skip = useCallback(() => gameRef.current?.skipIntro(), []);
+
+  const settingsPanel = gameRef.current && cap && prefs && (
+    <Panel title="Graphics & Settings" onBack={() => setOverlay(null)} wide>
+      <SettingsBody game={gameRef.current} cap={cap} bench={bench} prefs={prefs} setPrefs={setPrefs} onRecheck={() => void check()} onBench={setBench} />
+    </Panel>
+  );
+  const controlsPanel = <Panel title="Controls" onBack={() => setOverlay(null)} wide><ControlsBody /></Panel>;
+  const creditsPanel = <Panel title="Credits" onBack={() => setOverlay(null)}><CreditsBody /></Panel>;
+  const supportPanel = <Panel title="Support Us" onBack={() => setOverlay(null)} wide><SupportBody /></Panel>;
+  const saveInfo = save ? { place: save.place || 'New Delhi', when: ago(save.at), played: fmtPlayed(save.played) } : null;
 
   return (
     <>
       <canvas id="game" ref={canvasRef} />
+      <div id="cinefade" />
 
-      <div id="hud" className={playing ? '' : 'hidden'}>
+      <div id="hud" className={phase === 'playing' ? '' : 'hidden'}>
         <div id="topbar">
           <div id="place">Sansad Bhavan</div>
           <div id="stars" />
@@ -70,48 +186,56 @@ export default function GameView() {
         </div>
       </div>
 
-      {!playing && (
-        <div id="start" className={ready ? 'live' : ''}>
-          <div className="hero">
-            <div className="kicker">NEW DELHI · OPEN WORLD</div>
-            <h1>DELHI<br /><span>OVERDRIVE</span></h1>
-            <p className="tag">Sansad Bhavan · Connaught Place · Shivaji Flyover</p>
-            {error ? <div id="loading">{error}</div> : !ready ? (
-              <div id="loading"><div className="lbar"><i /></div>{status}</div>
-            ) : (
-              <button id="play" onClick={play}>PRESS TO PLAY</button>
-            )}
-          </div>
-          <div className="controls">
-            <div className="col"><h3>ON FOOT</h3>
-              <p><kbd>W A S D</kbd>Move</p><p><kbd>SHIFT</kbd>Sprint</p><p><kbd>ALT</kbd>Walk (hold)</p><p><kbd>MOUSE</kbd>Look around</p>
-              <p><kbd>E</kbd>Get in a vehicle</p><p><kbd>Y</kbd>Play as a passer-by</p>
-            </div>
-            <div className="col"><h3>DRIVING</h3>
-              <p><kbd>W / S</kbd>Gas / brake, reverse</p><p><kbd>A / D</kbd>Steer</p><p><kbd>SPACE</kbd>Handbrake · drift</p><p><kbd>H</kbd>Horn · <kbd>V</kbd>Look back</p>
-              <p><kbd>L</kbd>Lights · <kbd>Z X B</kbd>Indicators</p><p><kbd>O / I</kbd>Doors</p>
-            </div>
-            <div className="col"><h3>WEAPONS</h3>
-              <p><kbd>T / TAB</kbd>Weapon wheel (hold)</p><p><kbd>1 – 9</kbd>Quick pick</p><p><kbd>0 / Q</kbd>Fists / next · scroll</p><p><kbd>RIGHT MB</kbd>Aim · scroll = zoom</p><p><kbd>LEFT MB</kbd>Shoot · <kbd>R</kbd>Reload</p><p><kbd>5 5</kbd>Sticky bomb · <kbd>K</kbd>Boom</p>
-            </div>
-            <div className="col"><h3>HELICOPTER</h3>
-              <p><kbd>SPACE</kbd>Climb · <kbd>SHIFT</kbd>Down</p><p><kbd>W / S</kbd>Forward / back</p><p><kbd>A / D</kbd>Turn</p><p><kbd>E</kbd>Jump out (parachute)</p>
-            </div>
-            <div className="col"><h3>GAME</h3>
-              <p><kbd>C</kbd>Camera view</p><p><kbd>N</kbd>Day / night</p><p><kbd>G</kbd>Show / hide guide</p><p><kbd>M</kbd>Sound · <kbd>F3</kbd>FPS</p><p><kbd>ESC</kbd>Pause</p>
-            </div>
-          </div>
-        </div>
+      {(phase === 'boot' || phase === 'loading' || leaving) && <LoadingScreen prog={prog} leaving={leaving} />}
+
+      {phase === 'gpu' && cap && (
+        <GpuNotice cap={cap} fatal={!cap.contextOk} checking={checking} onRetry={() => void recheck()}
+          onContinue={cap.contextOk ? () => void load(cap, true) : undefined} />
       )}
 
-      <div id="pause" className="hidden">
-        <div className="card">
-          <h2>Paused</h2>
-          <button id="resume" onClick={() => gameRef.current?.setPaused(false)}>RESUME</button>
-        </div>
-      </div>
+      {phase === 'error' && (
+        <div className="gpunotice"><div className="gn-card">
+          <h2>The game could not start</h2>
+          <p className="gn-lead">Something went wrong while preparing the city. Reloading usually fixes it; if it keeps happening, try another browser (Chrome, Edge, Firefox, Safari).</p>
+          <p className="gn-why">{err}</p>
+          <div className="gn-actions"><button className="btn primary" onClick={() => location.reload()}>Reload</button></div>
+        </div></div>
+      )}
 
-      <div id="credit">Map data © OpenStreetMap contributors (ODbL)</div>
+      {phase === 'intro' && <IntroOverlay card={card} onSkip={skip} />}
+
+      {phase === 'setup' && gameRef.current && cap && (
+        <GraphicsSetup game={gameRef.current} cap={cap}
+          onDone={(g: Graphics, b) => { saveGraphics(g); gameRef.current?.applyGraphics(g); setBench(b); if (prefs) setPrefs({ ...prefs, setupDone: true }); setPhase('menu'); }}
+          onCustomize={(g: Graphics, b) => { saveGraphics(g); gameRef.current?.applyGraphics(g); setBench(b); if (prefs) setPrefs({ ...prefs, setupDone: true }); setPhase('menu'); setOverlay('settings'); }} />
+      )}
+
+      {phase === 'menu' && (
+        <>
+          <div className="menu-scrim" />
+          <MainMenu hidden={overlay !== null} save={saveInfo} onContinue={() => play(save)} onNew={() => play(null)}
+            onSettings={() => setOverlay('settings')} onControls={() => setOverlay('controls')} onCredits={() => setOverlay('credits')} onSupport={() => setOverlay('support')} confirmNew={!auto.current} />
+        </>
+      )}
+
+      {phase === 'playing' && paused && (
+        <>
+          <div className="menu-scrim pause" />
+          {!overlay && <PauseMenu onResume={() => gameRef.current?.setPaused(false)} onSettings={() => setOverlay('settings')} onControls={() => setOverlay('controls')} onQuit={quit} />}
+        </>
+      )}
+
+      {(phase === 'menu' || (phase === 'playing' && paused)) && overlay === 'settings' && settingsPanel}
+      {(phase === 'menu' || (phase === 'playing' && paused)) && overlay === 'controls' && controlsPanel}
+      {phase === 'menu' && overlay === 'credits' && creditsPanel}
+      {phase === 'menu' && overlay === 'support' && supportPanel}
+
+      <div id="pause" className="hidden" />
     </>
   );
+}
+
+function fmtPlayed(s: number) {
+  const m = Math.round((s || 0) / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }

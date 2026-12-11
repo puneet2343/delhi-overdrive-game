@@ -1,0 +1,53 @@
+{
+ "grid": 3,
+ "cells": [
+  {
+   "mat": "Wolf3D_Eye",
+   "gx": 0,
+   "gy": 0,
+   "cut": false
+  },
+  {
+   "mat": "Wolf3D_Skin",
+   "gx": 1,
+   "gy": 0,
+   "cut": false
+  },
+  {
+   "mat": "Wolf3D_Hair.001",
+   "gx": 2,
+   "gy": 0,
+   "cut": false
+  },
+  {
+   "mat": "Wolf3D_Body",
+   "gx": 0,
+   "gy": 1,
+   "cut": false
+  },
+  {
+   "mat": "Wolf3D_Outfit_Footwear.001",
+   "gx": 1,
+   "gy": 1,
+   "cut": false
+  },
+  {
+   "mat": "Wolf3D_Beard.001",
+   "gx": 2,
+   "gy": 1,
+   "cut": false
+  },
+  {
+   "mat": "Wolf3D_Outfit_Bottom.001",
+   "gx": 0,
+   "gy": 2,
+   "cut": false
+  },
+  {
+   "mat": "Wolf3D_Outfit_Top.001",
+   "gx": 1,
+   "gy": 2,
+   "cut": false
+  }
+ ]
+}

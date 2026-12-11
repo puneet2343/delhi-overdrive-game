@@ -12,7 +12,7 @@ const server = http.createServer((req, res) => {
   const f = path.resolve(outDir, '.' + p);
   if (!f.startsWith(path.resolve(outDir))) { res.writeHead(403).end(); return; }
   fs.readFile(f, (err, data) => { if (err) { res.writeHead(404).end(); return; } res.writeHead(200, { 'content-type': types[path.extname(f)] || 'application/octet-stream' }).end(data); });
-}).listen(4322);
+}).listen(4394);
 const exe = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].find((p) => fs.existsSync(p));
 const browser = await puppeteer.launch({ executablePath: exe, headless: true, protocolTimeout: 600000, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--mute-audio'] });
 try {
@@ -21,9 +21,9 @@ try {
   page.on('pageerror', (e) => errs.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
   await page.setViewport({ width: 640, height: 360 });
-  await page.goto('http://localhost:4322/', { waitUntil: 'load' });
-  await page.waitForSelector('#play', { timeout: 300000 });
-  await page.click('#play');
+  await page.goto('http://localhost:4394/', { waitUntil: 'load' });
+  await page.waitForSelector('#play', { timeout: 120000 });
+  await page.$eval('#play', (b) => b.click());
   await new Promise((r) => setTimeout(r, 1500));
   const r = await page.evaluate(() => {
     const g = window.__game, W = g.world, { Vehicle, forceVariant } = window.__dbg;

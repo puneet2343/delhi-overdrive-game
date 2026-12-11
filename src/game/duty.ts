@@ -12,10 +12,12 @@ import { edgePose, Traffic, Police } from './traffic';
 import type { World, GEdge, Solid } from './world';
 import type { Dress } from './models';
 import { angleDiff, pick } from './util';
+import { Cabin, cabin, allWays, frontWays, wayClear, wayWorld, approachPoint, outward, makeSitter, lookLike, rideExit, type Way } from './carseat';
 
 interface Host {
   scene: THREE.Scene; world: World; traffic: Traffic; police: Police; peds: Ped[]; t: number;
   player: { x: number; z: number; vehicle: Vehicle | null };
+  cabin: Cabin;
 }
 type Spot = { x: number; z: number; h: number };
 interface Post {
@@ -198,14 +200,44 @@ export class Duties {
     this.g.peds.push(p); this.g.scene.add(p.human.group); p.sync();
     return p;
   }
-  private show(p: Ped) { p.dead = false; p.down = 0; if (!this.g.peds.includes(p)) this.g.peds.push(p); this.g.scene.add(p.human.group); p.human.group.visible = true; }
+  private show(p: Ped) { p.clearRag(); p.dead = false; p.down = 0; if (!this.g.peds.includes(p)) this.g.peds.push(p); this.g.scene.add(p.human.group); p.human.group.visible = true; }
   private hide(p: Ped) { p.dead = true; this.g.scene.remove(p.human.group); if (p.gun) p.gun.visible = false; }
   after(s: number, fn: () => void) { this.timers.push({ t: this.g.t + s, fn }); }
   /** busy with something more urgent (scared, fighting, hurt): the job waits */
   free(p: Ped) { return p.down === 0 && p.fleeT <= 0 && p.runT <= 0 && p.surrenderT <= 0 && p.angryT <= 0 && p.reactIn <= 0 && p.coverT <= 0; }
 
+  /**
+   * Which way in (or out) for someone: the door asked for if its seat is free and the door can open; a driver whose
+   * own door is blocked goes by the front passenger's door and slides across; a passenger takes another free seat.
+   * Falls back to the asked way (better a tight squeeze than nobody moving).
+   */
+  pickWay(v: Vehicle, door: string | null, driver: boolean, boarding: boolean, who?: Ped): { way: Way; shuffle: boolean } | null {
+    Vehicle.doorUser = who ?? null;   // the one getting in / out doesn't block their own door
+    try { return this.pickWayFor(v, door, driver, boarding); } finally { Vehicle.doorUser = null; }
+  }
+  private pickWayFor(v: Vehicle, door: string | null, driver: boolean, boarding: boolean): { way: Way; shuffle: boolean } | null {
+    const C = this.g.cabin, ws = allWays(v);
+    const asked = (door ? ws.find((w) => w.key === door) : undefined) ?? ws.find((w) => w.driver === driver) ?? ws[0];
+    if (!asked) return null;
+    const usable = (w: Way) => (!boarding || C.free(v, w)) && !C.busy(v, w.id) && wayClear(v, w);
+    if (usable(asked)) return { way: asked, shuffle: false };
+    if (asked.driver) {
+      const pw = frontWays(v).find((w) => !w.driver);
+      if (pw && C.free(v, pw) && wayClear(v, pw)) return { way: pw, shuffle: true };
+    } else {
+      const other = ws.find((w) => !w.driver && w !== asked && usable(w));
+      if (other) return { way: other, shuffle: false };
+    }
+    return { way: asked, shuffle: false };
+  }
+
   /** Walk to a car door, open it, climb in; then the car has its person (driver or passenger). */
   board(p: Ped, v: Vehicle, door: string | null, asDriver: boolean, then?: () => void) {
+    const sel = cabin(v) ? this.pickWay(v, door, asDriver || door === v.driverDoor, true, p) : null;
+    if (sel) {   // a car with a cabin: the full walk-up, door, sit-down (carseat.ts)
+      p.task = { kind: 'board', x: 0, z: 0, v, door: sel.way.key ?? undefined, way: sel.way, drive: asDriver, shuffle: sel.shuffle, phase: 0, t: 0, then };
+      return;
+    }
     p.task = { kind: 'board', x: 0, z: 0, v, door: door ?? undefined, phase: 0, t: 0, then: () => {
       this.hide(p);
       if (asDriver) v.setDriver('ai');
@@ -213,8 +245,50 @@ export class Duties {
       then?.();
     } };
   }
-  /** Climb out through a door (or off a bike) and stand beside it; the door shuts behind. */
-  alight(v: Vehicle, door: string | null, p: Ped, wasDriver: boolean, then?: () => void) {
+  /**
+   * Climb out through a door (or off a bike) and stand beside it; the door shuts behind. In a car with a cabin the
+   * person sitting there opens the door, swings the legs out, stands up in the opening and steps clear (carseat.ts);
+   * p must be the same person (model) as the one seen sitting there (see seatLook).
+   */
+  alight(v: Vehicle, door: string | null, p: Ped, wasDriver: boolean, then?: () => void, tries = 0) {
+    if (cabin(v)) {
+      const C = this.g.cabin;
+      const fromDriver = wasDriver || (!!door && door === v.driverDoor);
+      const sel = this.pickWay(v, door, fromDriver, false, p);
+      if (sel) {
+        // the driver's own door blocked and the other front seat taken: wait a moment for it (up to ~6 s)
+        Vehicle.doorUser = p; const clearNow = wayClear(v, sel.way); Vehicle.doorUser = null;
+        if (fromDriver && sel.way.driver && !clearNow && tries < 6) { this.after(1, () => this.alight(v, door, p, wasDriver, then, tries + 1)); return; }
+        const seatId = fromDriver ? 'D' : sel.way.id;
+        let h = seatId === 'D' ? v.releaseSeat() : C.takeRider(v, seatId);
+        const look = p.human.real?.name;
+        if (h && look && h.userData.look !== look) { v.group.remove(h); h = null; }   // not the same person: their own figure
+        if (!h) {
+          h = makeSitter(sel.way, false, look);
+          if (h) lookLike(h, p.human.real?.root, p.human.dress);
+        }
+        if (h) {
+          if (seatId === 'D') v.seatHeld = true;
+          if (wasDriver) v.setDriver(null);
+          p.dead = true; this.g.scene.remove(p.human.group); if (p.gun) p.gun.visible = false;   // in the car until out
+          const way = sel.way, fig = h;
+          C.start(v, way, 'out', fig, { shuffle: fromDriver && !way.driver, done: (ok, r) => {
+            v.group.remove(fig);
+            if (seatId === 'D') v.seatHeld = false;
+            if (v.dead) return;
+            const at = rideExit(r);
+            p.x = at.x; p.z = at.z; p.h = outward(v, way); this.show(p); p.sync();
+            // step clear of the door, which is then pushed shut
+            const cl = wayWorld(v, way, 'clear');
+            p.task = { kind: 'walk', x: cl.x, z: cl.z, speed: 1.1, then: () => {
+              if (way.key) this.after(0.25, () => { if (!v.dead) v.setDoor(way.key!, false); });
+              then?.();
+            } };
+          } });
+          return;
+        }
+      }
+    }
     if (door) v.setDoor(door, true);
     this.after(door ? 0.4 : 0.05, () => {
       if (v.dead) return;
@@ -243,7 +317,8 @@ export class Duties {
       const v = T.v as Vehicle | undefined;
       if (T.kind === 'board' && v) {
         if (v.dead || v.driver === 'player') { p.task = null; p.rejoin(W); return; }
-        const ds = T.door ? v.doorSpotFor(T.door, 0.55) : null, sp = ds ?? v.driverDoorSpot(0.6);
+        if (T.way) { this.stepBoard(p, T, v, dt); return; }
+        const ds =T.door ? v.doorSpotFor(T.door, 0.55) : null, sp = ds ?? v.driverDoorSpot(0.6);
         if (T.phase === 0) { tx = sp.x; tz = sp.z; }
         else {
           T.t = (T.t ?? 0) + dt;
@@ -268,6 +343,61 @@ export class Duties {
         p.curSpd = spd; p.human.animate(dt, spd);
       } else if (T.kind === 'board') { T.phase = 1; T.t = 0; if (T.door) v!.setDoor(T.door, true); }
       else { done(); return; }
+    }
+    p.sync();
+  }
+
+  /**
+   * Getting into a car with a cabin, on foot: 0 walk to the door (round the end if on the far side), 1 the door
+   * swings open (face it), 2 step into the opening and turn your back to the seat, 3 sit down and swing in (carseat).
+   */
+  private stepBoard(p: Ped, T: Task, v: Vehicle, dt: number) {
+    const W = this.g.world, way = T.way as Way, C = this.g.cabin;
+    if (Math.hypot(v.vx, v.vz) > 2 || (T.phase! < 3 && C.busy(v, way.id))) { p.task = null; p.rejoin(W); return; }
+    T.t = (T.t ?? 0) + dt;
+    const walkTo = (x: number, z: number, sp: number, faceEnd?: number) => {
+      const dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz), s = Math.min(sp, d / Math.max(dt, 1e-3));
+      if (d > 0.03) { p.x += (dx / d) * s * dt; p.z += (dz / d) * s * dt; }
+      const want = faceEnd !== undefined && d < 0.3 ? faceEnd : d > 0.03 ? Math.atan2(dz, dx) : p.h;
+      p.h += angleDiff(p.h, want) * Math.min(1, dt * 7);
+      p.curSpd = d > 0.03 ? s : 0; p.human.animate(dt, p.curSpd);
+      return d;
+    };
+    if (T.phase === 0) {
+      const a = approachPoint(v, way, p.x, p.z);
+      const d = walkTo(a.x, a.z, Math.max(1.3, Math.min(p.speed, 1.6)));
+      const q = { x: p.x, z: p.z }; W.resolveCircle(q, 0.3, 0); p.x = q.x; p.z = q.z;   // round posts and walls
+      if (a.last && d < 0.12) { T.phase = 1; T.t = 0; if (way.key) v.setDoor(way.key, true); }
+      if (T.t > 25) { p.task = null; p.rejoin(W); return; }   // can't get there
+    } else if (T.phase === 1) {
+      // the door swings open: look at the opening
+      const inn = wayWorld(v, way, 'in');
+      p.h += angleDiff(p.h, Math.atan2(inn.z - p.z, inn.x - p.x)) * Math.min(1, dt * 6);
+      p.curSpd = 0; p.human.animate(dt, 0);
+      if (!way.key || v.doorAngle(way.key) > 0.72 || T.t > 1.3) { T.phase = 2; T.t = 0; }
+    } else if (T.phase === 2) {
+      // into the opening, then turn round (back to the seat)
+      const inn = wayWorld(v, way, 'in'), out = outward(v, way);
+      const d = walkTo(inn.x, inn.z, 0.9, out);
+      if ((d < 0.05 && Math.abs(angleDiff(p.h, out)) < 0.2) || T.t > 2.2) {
+        const h = makeSitter(way, false, p.human.real?.name);
+        if (!h) { const fn = T.then; p.task = null; this.hide(p); if (T.drive && way.driver) v.setDriver('ai'); fn?.(); return; }
+        lookLike(h, p.human.real?.root, p.human.dress);
+        T.phase = 3;
+        this.hide(p);
+        const toDriver = way.driver || !!T.shuffle;
+        if (toDriver) v.seatHeld = true;
+        C.start(v, way, 'in', h, { shuffle: !!T.shuffle, done: (ok, r) => {
+          if (!ok) {   // the car went (wrecked / driven off): back on foot beside it
+            v.group.remove(h); if (toDriver) v.seatHeld = false;
+            const at = rideExit(r); p.x = at.x; p.z = at.z; p.task = null; this.show(p); p.rejoin(W); return;
+          }
+          if (toDriver) { v.takeSeat(h, false, h.userData.look); if (T.drive) v.setDriver('ai'); }
+          else C.seatRider(v, way.id, h);
+          const fn = T.then; p.task = null; fn?.();
+        } });
+        return;
+      }
     }
     p.sync();
   }

@@ -1,5 +1,10 @@
 import type { Metadata, Viewport } from 'next';
+import { Barlow_Condensed, Inter } from 'next/font/google';
 import './globals.css';
+
+// display face for titles and numbers, a clean sans for everything else (self-hosted by Next at build time)
+const display = Barlow_Condensed({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--font-display', display: 'swap' });
+const ui = Inter({ subsets: ['latin'], variable: '--font-ui', display: 'swap' });
 
 export const metadata: Metadata = {
   // absolute URLs for the link-preview picture (app/opengraph-image.png, app/twitter-image.png)
@@ -27,12 +32,12 @@ export const viewport: Viewport = {
   maximumScale: 1,
   userScalable: false,
   viewportFit: 'cover',
-  themeColor: '#1b1410',
+  themeColor: '#0d0f12',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" className={`${display.variable} ${ui.variable}`}>
       <body>{children}</body>
     </html>
   );

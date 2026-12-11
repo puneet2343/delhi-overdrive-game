@@ -10,14 +10,13 @@
  */
 import * as THREE from 'three';
 import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
-import { humanModel, seatedHuman, type RealHuman } from './models';
+import { humanModel, seatedHuman, isFemaleModel, castNames, type RealHuman } from './models';
 
 export type Garment = 'kurta' | 'jacket' | 'bandhgala' | 'sari' | 'salwar' | 'safari' | 'staff';
 /** main: kurta / sari / suit colour; second: pyjama / jacket / blouse / trousers; skin 0 = as scanned, 1..3 = light..dark */
 export interface Outfit { g: Garment; main: number; second: number; skin: number; hair: number }
 export const outfitKey = (o: Outfit) => `${o.g}.${o.main.toString(16)}.${o.second.toString(16)}.${o.skin}.${o.hair.toString(16)}`;
-const FEMALE = new Set(['rp_carla', 'rp_claudia', 'rp_sophia']);
-export const isFemale = (name: string) => FEMALE.has(name);
+export const isFemale = (name: string) => isFemaleModel(name);
 
 const pick = <T,>(a: T[], r = Math.random) => a[Math.floor(r() * a.length)];
 const KURTA = [0xf6f3ea, 0xf6f3ea, 0xf6f3ea, 0xeee4cc, 0xe6d6b2, 0xdde6ee, 0xe9e1d3];
@@ -42,20 +41,65 @@ export function mpOutfit(name: string, r = Math.random): Outfit {
   if (k < 0.82) return { g: 'jacket', main: pick(KURTA, r), second: pick(JACKET, r), skin, hair };
   return { g: 'bandhgala', main: pick(SUIT, r), second: 0, skin, hair };
 }
+/* ---------------- casting: which real person, in which clothes ---------------- */
+/** A person to build: the model, and the clothes painted on it (null = as the model was made: a real saree,
+    a real police uniform, a real suit). */
+export interface Look { name: string; o: Outfit | null }
+/** A Member of Parliament: women in their own real sarees; men in real kurta / pathani models (kurta, Nehru
+    jacket or bandhgala colours painted over the real cloth), some in a dark suit, some older with grey hair. */
+export function mpLook(r = Math.random, female?: boolean): Look {
+  const fem = female ?? r() < 0.3;
+  const sarees = castNames('mp', true);
+  if (fem && sarees.length) return { name: pick(sarees, r), o: null };
+  // no sunglasses, hoodies or teenagers on the benches; the suited (sunglasses) model is security only
+  const kurtas = castNames('mp', false), plain = castNames('civil', false).filter((n) => !/teen|hood|sung|m_cas/.test(n));   // m_cas wears dark glasses
+  const k = r(), hair = -1;   // their own hair (painted grey looked like cotton wool on the scanned hair)
+  if (k < 0.6 && kurtas.length) {
+    const name = pick(kurtas, r), o = mpOutfit(name, r);
+    return { name, o: { ...o, g: o.g === 'bandhgala' ? 'jacket' : o.g, skin: 0, hair } };
+  }
+  if (k < 0.8 && plain.length) return { name: pick(plain, r), o: { g: 'bandhgala', main: pick(SUIT, r), second: pick([0x1d1d21, 0x2a2f38], r), skin: 0, hair } };
+  if (plain.length) { const o = mpOutfit('m', r); return { name: pick(plain, r), o: { ...o, g: o.g === 'sari' || o.g === 'salwar' ? 'kurta' : o.g, skin: 0, hair } }; }
+  return { name: pick(kurtas.length ? kurtas : sarees, r), o: null };
+}
+/** Secretariat staff / officials: men in a white shirt and dark trousers (or a dark bandhgala), women as they are. */
+export function staffLook(r = Math.random, official = false): Look {
+  const women = castNames('staff', true), men = castNames('civil', false).filter((n) => !/teen|hood|sung|m_cas/.test(n));
+  if (!official && women.length && r() < 0.3) return { name: pick(women, r), o: null };
+  if (!men.length) return { name: pick(women, r), o: null };
+  const o = staffOutfit(r);
+  return { name: pick(men, r), o: official ? { ...o, g: 'bandhgala', main: pick([0x23283a, 0x2a2f38, 0x1f232b], r), skin: 0, hair: -1 } : { ...o, main: pick([0xf2f2ef, 0xdfe7f0, 0xf2efe6, 0xcfd8e4], r), skin: 0, hair: -1 } };
+}
+/** Parliament Security Service / PSOs: the real dark-suited officer model. */
+export function securityLook(r = Math.random): Look {
+  const s = castNames('security');
+  return s.length ? { name: pick(s, r), o: null } : { name: '', o: SECURITY };
+}
+/** Delhi Police: a real khaki-uniformed constable / sub-inspector (men and women), sometimes a senior officer. */
+export function policeLook(r = Math.random): Look {
+  const p = castNames('police'), o = castNames('officer');
+  return { name: o.length && r() < 0.15 ? pick(o, r) : pick(p.length ? p : o, r), o: null };
+}
+/** Visitors, journalists, camera crews: everyday Indian clothes, as the models were made. */
+export function civilLook(r = Math.random, female?: boolean): Look {
+  const pool = female === undefined ? [...castNames('civil'), ...castNames('staff', true)] : female ? [...castNames('civil', true), ...castNames('staff', true), ...castNames('mp', true)] : castNames('civil', false);
+  return { name: pick(pool, r), o: null };
+}
+
 export const SECURITY: Outfit = { g: 'safari', main: 0x1f2738, second: 0x1f2738, skin: 2, hair: 0x120f0d };
 export const staffOutfit = (r = Math.random): Outfit => ({ g: 'staff', main: 0xf2f2ef, second: 0x1d1d21, skin: 1 + Math.floor(r() * 3), hair: 0x120f0d });
 
 /* ---------------- body map of a texture ---------------- */
 const HEAD = 1, NECK = 2, TORSO = 3, HIP = 4, UARM = 5, LARM = 6, HAND = 7, THIGH = 8, CALF = 9, FOOT = 10;
 function boneRegion(name: string): number {
-  const n = name.toLowerCase().replace(/_\d+$/, '');
+  const n = name.toLowerCase().replace(/_\d+$/, '').replace(/^mixamorig:?/, '');
   if (/head|jaw|eye|mouth|lid|brow/.test(n)) return HEAD;
   if (/neck/.test(n)) return NECK;
-  if (/upperarm/.test(n)) return UARM;
+  if (/upperarm|^(left|right)arm$/.test(n)) return UARM;
   if (/lowerarm|forearm/.test(n)) return LARM;
   if (/hand|thumb|index|middle|ring|pinky/.test(n)) return HAND;
   if (/upperleg|thigh|upleg/.test(n)) return THIGH;
-  if (/lowerleg|calf|_leg/.test(n)) return CALF;
+  if (/lowerleg|calf|_leg|^(left|right)leg$/.test(n)) return CALF;
   if (/foot|ball|toe/.test(n)) return FOOT;
   if (/spine|shoulder|clavicle|chest/.test(n)) return TORSO;
   if (/hip|pelvis|root/.test(n)) return HIP;
@@ -112,8 +156,8 @@ function bodyMap(mesh: THREE.SkinnedMesh, root: THREE.Object3D, S = 512): BodyMa
       lz[i] = (w1 * vz[a] + w2 * vz[b] + w3 * vz[c]) / H;
     }
   }
-  // grow every island by 3 texels so texture filtering at the seams never picks up an unmapped texel
-  for (let pass = 0; pass < 3; pass++) {
+  // grow every island by a few texels so texture filtering at the seams never picks up an unmapped texel
+  for (let pass = 0; pass < (S > 512 ? 5 : 3); pass++) {
     const r0 = reg.slice();
     for (let y = 1; y < S - 1; y++) for (let x = 1; x < S - 1; x++) {
       const i = y * S + x;
@@ -190,13 +234,39 @@ function paintFor(o: Outfit, reg: number, h: number, front: boolean, side: numbe
   return 'keep';
 }
 
+/* Painting an outfit takes ~100 ms: it is done in slices of a few ms per frame after the material is handed out
+   (the person wears the model's own clothes for the first moments, far from the player while the game loads). */
+const paintJobs: Generator<void, void, void>[] = [];
+let pumping = false;
+function pumpPaint() {
+  const t0 = performance.now();
+  while (paintJobs.length && performance.now() - t0 < 6) if (paintJobs[0].next().done) paintJobs.shift();
+  if (paintJobs.length) requestAnimationFrame(pumpPaint); else pumping = false;
+}
+/** Paint every outfit still waiting, now (tests and screenshots). */
+export function finishOutfits() { for (const j of paintJobs.splice(0)) for (const _ of j) { /* run to the end */ } }
+if (typeof window !== 'undefined') (window as unknown as { __finishOutfits?: () => void }).__finishOutfits = finishOutfits;
+
 function outfitMaterial(mesh: THREE.SkinnedMesh, root: THREE.Object3D, base: THREE.MeshStandardMaterial, o: Outfit): THREE.MeshStandardMaterial {
   const key = base.uuid + outfitKey(o);
   const hit = outfitMats.get(key);
   if (hit) return hit;
   const img = base.map?.image as (CanvasImageSource & { width: number; height: number }) | undefined;
-  const bm = bodyMap(mesh, root);
-  if (!img || !bm) { outfitMats.set(key, base); return base; }
+  if (!img || !mesh.geometry.attributes.uv || !mesh.skeleton) { outfitMats.set(key, base); return base; }
+  const out = base.clone();
+  outfitMats.set(key, out);
+  root.updateMatrixWorld(true);
+  paintJobs.push(paintOutfit(mesh, root, base, o, img, out));
+  if (!pumping) { pumping = true; requestAnimationFrame(pumpPaint); }
+  return out;
+}
+
+function* paintOutfit(mesh: THREE.SkinnedMesh, root: THREE.Object3D, base: THREE.MeshStandardMaterial, o: Outfit,
+  img: CanvasImageSource & { width: number; height: number }, out: THREE.MeshStandardMaterial): Generator<void, void, void> {
+  // the Indian people models pack the whole body in one atlas: map it finely, or small islands get missed
+  const bm = bodyMap(mesh, root, img.width >= 1024 ? 1024 : 512);
+  if (!bm) return;
+  yield;
   const W = Math.min(1024, img.width), H = Math.min(1024, img.height);
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const c = cv.getContext('2d', { willReadFrequently: true })!;
@@ -232,7 +302,9 @@ function outfitMaterial(mesh: THREE.SkinnedMesh, root: THREE.Object3D, base: THR
     const k = Math.max(0.55, Math.min(1.3, L / skinMean));
     p[i] = Math.min(255, tone[0] * k); p[i + 1] = Math.min(255, tone[1] * k); p[i + 2] = Math.min(255, tone[2] * k);
   };
+  yield;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (x === 0 && (y & 31) === 31) yield;
     const j = at(x, y), r = bm.reg[j];
     if (!r) continue;
     const i = (y * W + x) * 4, R = p[i], G = p[i + 1], B = p[i + 2];
@@ -258,13 +330,12 @@ function outfitMaterial(mesh: THREE.SkinnedMesh, root: THREE.Object3D, base: THR
   c.putImageData(px, 0, 0);
   const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.flipY = false;
   tex.anisotropy = base.map!.anisotropy; tex.wrapS = base.map!.wrapS; tex.wrapT = base.map!.wrapT;
-  const out = base.clone(); out.map = tex;
-  outfitMats.set(key, out);
-  return out;
+  out.map = tex;
 }
 
 /** Dress a walking / standing / seated person (root = the model root, forward +x). */
-export function wearOutfit(root: THREE.Object3D, o: Outfit) {
+export function wearOutfit(root: THREE.Object3D, o: Outfit | null) {
+  if (!o) return;
   root.updateMatrixWorld(true);
   root.traverse((x) => {
     const m = x as THREE.SkinnedMesh;
@@ -278,8 +349,8 @@ const boneBy = (root: THREE.Object3D, re: RegExp) => {
   root.traverse((o) => { if (!b && (o as THREE.Bone).isBone && re.test(o.name.replace(/_\d+$/, ''))) b = o; });
   return b as THREE.Object3D | null;
 };
-export const hipBone = (root: THREE.Object3D) => boneBy(root, /(^|_)hip$/i);
-export const headBoneOf = (root: THREE.Object3D) => boneBy(root, /(^|_)head$/i);
+export const hipBone = (root: THREE.Object3D) => boneBy(root, /(^|_|:)hips?$/i);
+export const headBoneOf = (root: THREE.Object3D) => boneBy(root, /(^|_|:)head$/i);
 /** Scale a person so the hips-to-head distance is L (all copies of a member then match exactly). */
 export function sizeTo(real: RealHuman, L: number) {
   real.root.updateMatrixWorld(true);
@@ -289,16 +360,16 @@ export function sizeTo(real: RealHuman, L: number) {
   if (d > 0.05) real.root.scale.multiplyScalar(L / d);
 }
 
-interface Bake { geo: THREE.BufferGeometry; far: THREE.BufferGeometry; src: THREE.SkinnedMesh; root: THREE.Object3D; mat: THREE.MeshStandardMaterial }
+interface Bake { geo: THREE.BufferGeometry; mid: THREE.BufferGeometry; far: THREE.BufferGeometry; src: THREE.SkinnedMesh; root: THREE.Object3D; mat: THREE.MeshStandardMaterial }
 const bakes = new Map<string, Bake[]>();
 /** A member seated at a desk (+x forward, hips at hipY over the seat, hips-to-head L), baked into static meshes
     for instancing, with a light copy (~7% of the triangles) for seats away from the camera. */
-export function seatedBake(name: string, o: Outfit, L: number, hipY = 0.6): { geo: THREE.BufferGeometry; far: THREE.BufferGeometry; mat: THREE.Material }[] {
-  const key = name + '|' + L.toFixed(3);
+export function seatedBake(name: string, o: Outfit | null, L: number, hipY = 0.6, kind: 'desk' | 'lap' = 'desk'): { geo: THREE.BufferGeometry; mid: THREE.BufferGeometry; far: THREE.BufferGeometry; mat: THREE.Material }[] {
+  const key = name + '|' + L.toFixed(3) + (kind === 'lap' ? '|lap' : '');
   let parts = bakes.get(key);
   if (!parts) {
     parts = [];
-    const holder = seatedHuman('desk', hipY, false, name);
+    const holder = seatedHuman(kind, hipY, false, name);
     const root = holder?.children[0];
     if (holder && root) {
       holder.updateMatrixWorld(true);
@@ -316,10 +387,13 @@ export function seatedBake(name: string, o: Outfit, L: number, hipY = 0.6): { ge
         const m = x as THREE.SkinnedMesh;
         if (!m.isMesh) return;
         const g0 = m.geometry, pa = g0.attributes.position, n = pa.count, pos = new Float32Array(n * 3);
+        // a saree's skirt, or long legs, reach forward through the desk front: below the desk top, keep them behind it
+        const saree = kind === 'desk';
         for (let i = 0; i < n; i++) {
           v.fromBufferAttribute(pa, i);
           if (m.isSkinnedMesh) m.applyBoneTransform(i, v);
           v.applyMatrix4(m.matrixWorld);
+          if (saree && v.y < hipY + 0.2 && v.x > 0.48) v.x = 0.48 + (v.x - 0.48) * 0.15;
           pos[i * 3] = v.x; pos[i * 3 + 1] = v.y; pos[i * 3 + 2] = v.z;
         }
         const g = new THREE.BufferGeometry();
@@ -327,18 +401,35 @@ export function seatedBake(name: string, o: Outfit, L: number, hipY = 0.6): { ge
         if (g0.attributes.uv) g.setAttribute('uv', g0.attributes.uv);
         if (g0.index) g.setIndex(g0.index);
         g.computeVertexNormals(); g.computeBoundingSphere();
-        let far = g;
+        let far = g, mid = g;
         if (MeshoptSimplifier.supported && g.index) {
           const idx = new Uint32Array(g.index.array), tris = idx.length / 3;
-          const [cut] = MeshoptSimplifier.simplify(idx, pos, 3, Math.max(120, Math.floor(tris * 0.07)) * 3, 0.06, []);
-          if (cut.length >= 3) { far = g.clone(); far.setIndex(new THREE.BufferAttribute(cut, 1)); far.computeVertexNormals(); }
+          // the scanned people are split at every texture seam, where the careful simplifier stops early (saris at
+          // 4-13k triangles). The light copy, only for members well away from the camera, may then collapse across
+          // the seams ('Permissive'). The texture coordinates are weighed in, so the face keeps its eyes (without,
+          // the eye area folded into the brows and lashes and distant members looked to wear dark glasses).
+          const uv = g.attributes.uv, uvA = uv ? new Float32Array(uv.count * 2) : null;
+          if (uv && uvA) for (let i = 0; i < uv.count; i++) { uvA[i * 2] = uv.getX(i); uvA[i * 2 + 1] = uv.getY(i); }
+          const W = [0.5, 0.5];
+          const lod = (ratio: number, err: number, rough: boolean) => {
+            const target = Math.max(120, Math.floor(tris * ratio)) * 3;
+            const run = (perm: boolean) => uvA ? MeshoptSimplifier.simplifyWithAttributes(idx, pos, 3, uvA, 2, W, null, target, err, perm ? ['Prune', 'Permissive'] : ['Prune'])[0]
+              : MeshoptSimplifier.simplify(idx, pos, 3, target, err, perm ? ['Prune', 'Permissive'] : ['Prune'])[0];
+            let cut = run(false);
+            if (rough && cut.length > target * 1.6) cut = run(true);
+            if (cut.length < 3) return g;
+            const out = g.clone(); out.setIndex(new THREE.BufferAttribute(cut, 1)); out.computeVertexNormals();
+            return out;
+          };
+          far = lod(0.07, 0.06, true);
+          mid = lod(0.3, 0.04, false);
         }
-        parts!.push({ geo: g, far, src: m, root, mat: (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial });
+        parts!.push({ geo: g, mid, far, src: m, root, mat: (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial });
       });
     }
     bakes.set(key, parts);
   }
-  return parts.map((p) => ({ geo: p.geo, far: p.far, mat: p.src.isSkinnedMesh ? outfitMaterial(p.src, p.root, p.mat, o) : p.mat }));
+  return parts.map((p) => ({ geo: p.geo, mid: p.mid, far: p.far, mat: p.src.isSkinnedMesh && o ? outfitMaterial(p.src, p.root, p.mat, o) : p.mat }));
 }
 
 /** The draped part of a sari for a standing / walking woman: a pleated skirt from the waist to the ankles with a
@@ -361,3 +452,6 @@ export function sariDrape(o: Outfit, height: number): THREE.Mesh {
   m.position.y = top / 2 + 0.04;
   return m;
 }
+
+/** for the test tools: the seated bakes and the members' looks */
+if (typeof window !== 'undefined') (window as unknown as { __seatTest?: object }).__seatTest = { seatedBake, mpLook };

@@ -63,7 +63,17 @@ export function triMat(o: TriOpts): THREE.MeshStandardMaterial {
     sh.fragmentShader = 'uniform sampler2D triMap;\nuniform float triScale;\nvarying vec3 vTriPos;\nvarying vec3 vTriNrm;\n' +
       (o.planar ? `vec4 triSample(float s) { return texture2D(triMap, vTriPos.xz * s); }\n` : `vec4 triSample(float s) {
         vec3 bw = pow(abs(normalize(vTriNrm)), vec3(4.0)); bw /= (bw.x + bw.y + bw.z);
-        return texture2D(triMap, vTriPos.zy * s) * bw.x + texture2D(triMap, vTriPos.xz * s) * bw.y + texture2D(triMap, vTriPos.xy * s) * bw.z;
+        // a wall or a roof faces mostly one way: projections that add under 1% are skipped (same picture, a third
+        // of the texture reads; neighbouring pixels share the branch, so the graphics chip really skips them)
+        bw = step(0.01, bw) * bw; bw /= (bw.x + bw.y + bw.z);
+        // mip level from gradients taken outside the branches (so edges between faces sample the right mip)
+        vec2 ua = vTriPos.zy * s, ub = vTriPos.xz * s, uc = vTriPos.xy * s;
+        vec2 ax = dFdx(ua), ay = dFdy(ua), bx = dFdx(ub), by = dFdy(ub), cx = dFdx(uc), cy = dFdy(uc);
+        vec4 c = vec4(0.0);
+        if (bw.x > 0.0) c += textureGrad(triMap, ua, ax, ay) * bw.x;
+        if (bw.y > 0.0) c += textureGrad(triMap, ub, bx, by) * bw.y;
+        if (bw.z > 0.0) c += textureGrad(triMap, uc, cx, cy) * bw.z;
+        return c;
       }\n`) + sh.fragmentShader.replace(
       '#include <map_fragment>',
       `vec4 triA = triSample(triScale);

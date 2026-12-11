@@ -1,0 +1,11 @@
+{
+ "grid": 1,
+ "cells": [
+  {
+   "mat": "material_0",
+   "gx": 0,
+   "gy": 0,
+   "cut": false
+  }
+ ]
+}

@@ -3,6 +3,10 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 
 export type P2 = [number, number];
 
+/** Render layer seen only by the sun's shadow pass (the game turns it on for the main camera while shadows are
+ *  drawn): light stand-ins that cast the shadow of a detailed model, so the detailed one needn't be drawn twice. */
+export const SHADOW_ONLY_LAYER = 5;
+
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -160,5 +164,32 @@ export class Grid<T> {
         if (c) for (const it of c) out.push(it);
       }
     return out;
+  }
+}
+
+/**
+ * scene.updateMatrixWorld() for what can be drawn: hidden branches (far people and cars, closed-off interiors) are
+ * skipped instead of recomputing thousands of matrices nobody sees. A skipped branch is flagged, so it is brought up
+ * to date the first frame it is shown again. Code that needs a hidden object's place uses getWorldPosition() /
+ * updateWorldMatrix(), which refresh it on demand. Use with scene.matrixWorldAutoUpdate = false.
+ */
+export function updateVisibleMatrices(root: THREE.Object3D, force = false) {
+  if (root.matrixAutoUpdate) root.updateMatrix();
+  if (root.matrixWorldNeedsUpdate || force) {
+    if (root.parent === null) root.matrixWorld.copy(root.matrix);
+    else root.matrixWorld.multiplyMatrices(root.parent.matrixWorld, root.matrix);
+    root.matrixWorldNeedsUpdate = false;
+    force = true;
+    // as SkinnedMesh.updateMatrixWorld does: an attached skin follows its mesh (without this, a moved person was drawn
+    // where it stood when last refreshed, in its rest pose)
+    const sm = root as THREE.SkinnedMesh;
+    if (sm.isSkinnedMesh && sm.bindMode === THREE.AttachedBindMode) sm.bindMatrixInverse.copy(sm.matrixWorld).invert();
+    else if (sm.isSkinnedMesh) sm.bindMatrixInverse.copy(sm.bindMatrix).invert();
+  }
+  const ch = root.children;
+  for (let i = 0, n = ch.length; i < n; i++) {
+    const c = ch[i];
+    if (!c.visible) { if (force) c.matrixWorldNeedsUpdate = true; continue; }
+    if (c.matrixWorldAutoUpdate || force) updateVisibleMatrices(c, force);
   }
 }

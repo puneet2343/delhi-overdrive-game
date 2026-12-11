@@ -11,8 +11,8 @@
 import * as THREE from 'three';
 import { Ped, Human } from './people';
 import { Vehicle } from './vehicles';
-import { forceModel, crowdNames, humanModel } from './models';
-import { wearOutfit, mpOutfit, sizeTo, SECURITY } from './attire';
+import { forceModel, humanModel } from './models';
+import { wearOutfit, sizeTo, mpLook } from './attire';
 import type { Estate } from './parliament';
 import type { World } from './world';
 import { edgePose, type Traffic, type Police } from './traffic';
@@ -58,6 +58,23 @@ export class Convoy {
   /** A drivable way across the grounds from a to b (2 m grid, cars kept 1.7 m off anything solid), smoothed into
       a few straight runs. Null if there is none. */
   gridPath(a: { x: number; z: number }, b: { x: number; z: number }, r = 2.2): { x: number; z: number }[] | null {
+    const it = this.gridPathSteps(a, b, r); let s = it.next();
+    while (!s.done) s = it.next();
+    return s.value;
+  }
+  /** the grounds don't change: drives found (or not found) once are kept */
+  private static paths = new Map<string, { x: number; z: number }[] | null>();
+  /** gridPath, a piece at a time: yields every few thousand cells searched, so the search can be spread over
+      frames (a search with no way through looks at the whole box: ~100 ms at once) */
+  *gridPathSteps(a: { x: number; z: number }, b: { x: number; z: number }, r = 2.2): Generator<void, { x: number; z: number }[] | null> {
+    const key = `${a.x.toFixed(1)},${a.z.toFixed(1)}>${b.x.toFixed(1)},${b.z.toFixed(1)}|${r}`;
+    const known = Convoy.paths.get(key);
+    if (known !== undefined) return known && known.map((p) => ({ ...p }));
+    const found = yield* this.searchGrid(a, b, r);
+    Convoy.paths.set(key, found && found.map((p) => ({ ...p })));
+    return found;
+  }
+  private *searchGrid(a: { x: number; z: number }, b: { x: number; z: number }, r: number): Generator<void, { x: number; z: number }[] | null> {
     const cs = 2, m = 50;
     const minx = Math.min(a.x, b.x) - m, minz = Math.min(a.z, b.z) - m;
     const W = Math.ceil((Math.max(a.x, b.x) + m - minx) / cs), H = Math.ceil((Math.max(a.z, b.z) + m - minz) / cs);
@@ -88,6 +105,7 @@ export class Convoy {
     while (heap.length && n++ < 120000) {
       const [, i] = pop();
       if (i === g0) break;
+      if ((n & 2047) === 0) yield;
       const x = i % W, z = Math.floor(i / W);
       for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
         if (!dx && !dz) continue;
@@ -115,6 +133,13 @@ export class Convoy {
   }
   /** a porch and a gate with a drive between them: road -> gate -> across the grounds -> run-up -> stop -> park */
   private plan(): boolean {
+    const it = this.planSteps(); let s = it.next();
+    while (!s.done) s = it.next();
+    return s.value;
+  }
+  /** plan(), a piece at a time (see gridPathSteps) */
+  private planning: Generator<void, boolean> | null = null;
+  private *planSteps(): Generator<void, boolean> {
     const E = this.estate;
     const ex = E.porches.reduce((a, p) => a + p.x, 0) / Math.max(1, E.porches.length), ez = E.porches.reduce((a, p) => a + p.z, 0) / Math.max(1, E.porches.length);
     const porches = E.porches.filter((p) => p.big).sort(() => Math.random() - 0.5);
@@ -132,9 +157,9 @@ export class Convoy {
         const sg = (gt.x - ex) * gt.nx + (gt.z - ez) * gt.nz >= 0 ? 1 : -1;   // the gate's normal, turned to point out
         const gp = (o: number) => P2(gt.x + gt.nx * sg * o, gt.z + gt.nz * sg * o);
         const gOut = gp(16), gIn = gp(-8);
-        const inPath = this.gridPath(gIn, run);
+        const inPath = yield* this.gridPathSteps(gIn, run);
         if (!inPath) continue;
-        const outPath = this.gridPath(park, gIn);
+        const outPath = yield* this.gridPathSteps(park, gIn);
         if (!outPath) continue;
         this.porch = po; this.stopAt = stop; this.parkAt = park;
         let road: { x: number; z: number }[] = [];
@@ -329,7 +354,7 @@ export class Convoy {
     p.dead = true;
     p.cop = true; p.armed = true; p.brave = true; p.hp = 150;
     if (dress === 'police') { p.human.setDress('police'); p.job = 'Delhi Police · VIP escort'; }
-    else { p.human.dress = 'security'; if (p.human.real) wearOutfit(p.human.real.root, SECURITY); p.job = 'Personal Security Officer'; }
+    else { p.human.setDress('security'); p.job = 'Personal Security Officer'; }
     this.g.duties.alight(v, door, p, false, () => then(p));
     return p;
   }
@@ -348,8 +373,16 @@ export class Convoy {
       if (!this.estate.porches.length) return;
       const near = Math.hypot(G.player.x - this.estate.porches[0].x, G.player.z - this.estate.porches[0].z) < 420;
       this.next -= dt * (near ? 1 : 0.25);
-      if (this.next <= 0) { this.next = 25; if (near && G.police.stars === 0) { if (!this.plan()) this.next = 12; else this.next = 240 + Math.random() * 120; } }
-      return;
+      // planning runs ~3 ms a frame until it has an answer
+      if (this.planning) {
+        const t0 = performance.now(); let st = this.planning.next();
+        while (!st.done && performance.now() - t0 < 3) st = this.planning.next();
+        if (st.done) { this.planning = null; this.next = st.value ? 240 + Math.random() * 120 : 12; }
+        if (this.stage === 'idle') return;
+      } else {
+        if (this.next <= 0) { this.next = 25; if (near && G.police.stars === 0) this.planning = this.planSteps(); }
+        return;
+      }
     }
     this.t += dt;
     // abandoned: a car taken / destroyed / gunfire with stars
@@ -448,14 +481,15 @@ export class Convoy {
   /* ---------------- the VIP ---------------- */
   private vipOut() {
     const v = this.cars[1].v, po = this.porch!;
+    const look = mpLook();
+    if (look.o && look.o.g === 'kurta') look.o = { ...look.o, g: 'jacket', main: 0xf6f3ea };   // white kurta + Nehru jacket
+    const nm = look.name;
+    Human.nextModel = nm;   // built as this person straight away (not a random one first, then swapped)
     const h = new Human();
-    const names = crowdNames();
-    if (!h.real || !names.length) return;
-    const nm = names[Math.floor(Math.random() * names.length)];
+    if (!h.real) return;
     if (h.real.name !== nm) { const r = humanModel(false, nm); if (r) { h.body.remove(h.real.root); h.real = r; h.body.add(r.root); } }
     sizeTo(h.real!, 0.6);
-    const o = mpOutfit(h.real!.name);
-    wearOutfit(h.real!.root, o.g === 'sari' || o.g === 'salwar' ? o : { ...o, g: 'jacket', main: 0xf6f3ea });
+    wearOutfit(h.real!.root, look.o);
     v.setDoor(this.vipDoor, true);
     const ds = v.doorSpotFor(this.vipDoor, 0.9);
     const sx = ds?.ix ?? v.x, sz = ds?.iz ?? v.z;

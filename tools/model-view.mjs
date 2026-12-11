@@ -8,7 +8,7 @@ const root = process.cwd();
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.glb': 'model/gltf-binary' };
 const page0 = `<!doctype html><body style="margin:0;background:#9ab"><script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
 <script type="module">
-import * as THREE from 'three'; import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'; import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import * as THREE from 'three'; import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'; import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'; import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); r.setSize(900, 560); document.body.appendChild(r.domElement);
 r.toneMapping = THREE.ACESFilmicToneMapping;
 const sc = new THREE.Scene(); sc.background = new THREE.Color(0x9ab0c0);
@@ -17,7 +17,7 @@ sc.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.2)); const sun = new THRE
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: 0x555a60 })); ground.rotation.x = -Math.PI / 2; sc.add(ground);
 const cam = new THREE.PerspectiveCamera(35, 900 / 560, 0.05, 500);
 window.view = async (url, hide) => {
-  const g = (await new GLTFLoader().loadAsync(url)).scene;
+  const g = (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url)).scene;
   const re = hide ? new RegExp(hide, 'i') : null;
   if (re) { const del = []; g.traverse((o) => { if (re.test(o.name)) del.push(o); }); del.forEach((o) => o.parent && o.parent.remove(o)); }
   sc.add(g); g.updateMatrixWorld(true);

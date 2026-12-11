@@ -28,7 +28,7 @@ const browser = await puppeteer.launch({
 const log = [];
 const report = {};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const want = (n) => !only || n.includes(only);
+const want = (n) => !only || only.split(',').some((o) => n.includes(o));
 try {
   const page = await browser.newPage();
   page.on('console', (m) => { if (['error', 'warning'].includes(m.type()) || m.text().startsWith('doors ')) log.push(`${m.type()}: ${m.text()}`); });
@@ -36,7 +36,7 @@ try {
   await page.setViewport({ width: 1280, height: 720 });
   await page.goto('http://localhost:4319/', { waitUntil: 'load' });
   await page.waitForSelector('#play', { timeout: 300000 });
-  await page.click('#play');
+  await page.$eval('#play', (b) => b.click());
   await sleep(1500);
   await page.evaluate(() => {
     const g = window.__game;

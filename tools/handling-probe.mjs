@@ -24,7 +24,7 @@ try {
   await page.setViewport({ width: 640, height: 360 });
   await page.goto('http://localhost:4336/', { waitUntil: 'load' });
   await page.waitForSelector('#play', { timeout: 300000 });
-  await page.click('#play');
+  await page.$eval('#play', (b) => b.click());
   await new Promise((r) => setTimeout(r, 1500));
   const r = await page.evaluate(() => {
     const g = window.__game, W = g.world, { Vehicle, forceVariant } = window.__dbg;

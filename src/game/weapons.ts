@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';   // models are meshopt-compressed (tools/compress-glb.mjs)
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { Effects } from './fx';
+import type { Effects, Surface } from './fx';
+import { SurfaceProbe } from './fx';
 import type { Ped } from './people';
 import type { Vehicle } from './vehicles';
-import type { World } from './world';
+import type { World, Solid } from './world';
 
 export type WeaponId = 'pistol' | 'uzi' | 'shotgun' | 'ak' | 'm416' | 'sniper' | 'minigun' | 'rpg' | 'grenade' | 'sticky';
 interface Def {
@@ -31,6 +33,18 @@ export const WEAPONS: Record<WeaponId, Def> = {
 export const ORDER: WeaponId[] = ['pistol', 'ak', 'sniper', 'rpg', 'grenade', 'uzi', 'shotgun', 'm416', 'minigun', 'sticky'];
 /** grouped like a GTA weapon wheel: handguns, shotgun, rifles, sniper, heavy, throwables (wheel + Q / scroll order) */
 export const WHEEL: WeaponId[] = ['pistol', 'uzi', 'shotgun', 'ak', 'm416', 'sniper', 'minigun', 'rpg', 'grenade', 'sticky'];
+/** The weapon wheel's eight groups, clockwise from the top. A group with more than one weapon remembers the
+ *  one last taken; scroll / Q E switch inside it. null = fists (melee). */
+export const WHEEL_CATS: { key: string; name: string; items: (WeaponId | null)[] }[] = [
+  { key: 'pistol', name: 'Pistols', items: ['pistol'] },
+  { key: 'smg', name: 'SMGs', items: ['uzi'] },
+  { key: 'rifle', name: 'Assault rifles', items: ['ak', 'm416'] },
+  { key: 'shotgun', name: 'Shotguns', items: ['shotgun'] },
+  { key: 'sniper', name: 'Sniper rifles', items: ['sniper'] },
+  { key: 'heavy', name: 'Heavy weapons', items: ['minigun', 'rpg'] },
+  { key: 'explosive', name: 'Explosives', items: ['grenade', 'sticky'] },
+  { key: 'melee', name: 'Melee', items: [null] },
+];
 const THROWN = (id: WeaponId | null) => id === 'grenade' || id === 'sticky';
 const smooth = (t: number) => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t); };
 /** inverse of smooth (so a half-done draw can turn into a holster from the same spot) */
@@ -67,14 +81,32 @@ export const HANDLING: Record<Cat, Handling> = {
   pistol: { draw: 0.32, holster: 0.24, aimIn: 16, aimOut: 7, lower: 1.05, back: 0.045, climb: 0.2, side: 0.04, roll: 0.03, stiff: 170, damp: 19, torso: 0.15, sway: 1, lag: 0.6, turn: 0.9 },
   smg: { draw: 0.36, holster: 0.26, aimIn: 15, aimOut: 7, lower: 0.9, back: 0.022, climb: 0.055, side: 0.045, roll: 0.02, stiff: 230, damp: 24, torso: 0.1, sway: 0.9, lag: 0.7, turn: 0.9 },
   rifle: { draw: 0.5, holster: 0.34, aimIn: 12, aimOut: 7, lower: 0.55, back: 0.032, climb: 0.065, side: 0.028, roll: 0.015, stiff: 180, damp: 21, torso: 0.2, sway: 0.8, lag: 1, turn: 0.72 },
-  shotgun: { draw: 0.52, holster: 0.36, aimIn: 11, aimOut: 7, lower: 0.55, back: 0.085, climb: 0.2, side: 0.03, roll: 0.035, stiff: 110, damp: 15, torso: 0.45, sway: 0.8, lag: 1, turn: 0.72 },
-  sniper: { draw: 0.62, holster: 0.4, aimIn: 9, aimOut: 6, lower: 0.6, back: 0.06, climb: 0.14, side: 0.012, roll: 0.01, stiff: 140, damp: 19, torso: 0.3, sway: 1.3, lag: 1.2, turn: 0.68 },
+  shotgun: { draw: 0.52, holster: 0.36, aimIn: 11, aimOut: 7, lower: 0.55, back: 0.1, climb: 0.25, side: 0.03, roll: 0.035, stiff: 110, damp: 15, torso: 0.45, sway: 0.8, lag: 1, turn: 0.72 },
+  sniper: { draw: 0.62, holster: 0.4, aimIn: 9, aimOut: 6, lower: 0.6, back: 0.07, climb: 0.17, side: 0.012, roll: 0.01, stiff: 140, damp: 19, torso: 0.3, sway: 1.3, lag: 1.2, turn: 0.68 },
   heavy: { draw: 0.85, holster: 0.55, aimIn: 6, aimOut: 5, lower: 0.12, back: 0.01, climb: 0.012, side: 0.018, roll: 0.008, stiff: 260, damp: 26, torso: 0.05, sway: 0.5, lag: 1.6, turn: 0.5 },
   launcher: { draw: 0.75, holster: 0.45, aimIn: 7, aimOut: 5, lower: -0.3, back: 0.1, climb: 0.12, side: 0.02, roll: 0.02, stiff: 90, damp: 13, torso: 0.5, sway: 0.6, lag: 1.4, turn: 0.6 },
   thrown: { draw: 0.25, holster: 0.18, aimIn: 12, aimOut: 8, lower: 0, back: 0, climb: 0, side: 0, roll: 0, stiff: 100, damp: 20, torso: 0, sway: 0.7, lag: 0.6, turn: 0.95 },
 };
-/** per-gun recoil inside its type (the AK kicks more than the M416) */
-const KICK: Partial<Record<WeaponId, number>> = { ak: 1.25, m416: 0.85 };
+/** Impact power: every gun hits twice as hard as before (damage and how hard a hit shoves a person / car). */
+export const IMPACT = 2;
+/** how hard a bullet shoves the person it hits (before IMPACT); a kill above 4 throws the body instead of a crumple */
+const PUSH_CAP = 16;
+/** Per-gun recoil personality inside its type: overall strength, where the muzzle wanders (side drift: + = right,
+ *  the AK climbs up and to the right), how jittery it is side to side, and a fast buzz (the minigun shakes rather
+ *  than kicks). */
+const KICK: Record<WeaponId, { k: number; drift: number; jitter: number; buzz: number }> = {
+  pistol: { k: 1.3, drift: 0.1, jitter: 1, buzz: 0 }, uzi: { k: 1.35, drift: 0, jitter: 1.8, buzz: 0.4 },
+  ak: { k: 1.6, drift: 0.45, jitter: 1.2, buzz: 0 }, m416: { k: 1.1, drift: 0.12, jitter: 0.7, buzz: 0 },
+  shotgun: { k: 1.35, drift: 0, jitter: 1, buzz: 0 }, sniper: { k: 1.3, drift: 0, jitter: 0.5, buzz: 0 },
+  minigun: { k: 1.5, drift: 0, jitter: 1.4, buzz: 1 }, rpg: { k: 1.3, drift: 0, jitter: 1, buzz: 0 },
+  grenade: { k: 0, drift: 0, jitter: 0, buzz: 0 }, sticky: { k: 0, drift: 0, jitter: 0, buzz: 0 },
+};
+/** barrel heat per shot (smoke curls off the muzzle after a long burst) */
+const HEAT: Partial<Record<WeaponId, number>> = { pistol: 0.06, uzi: 0.05, ak: 0.07, m416: 0.06, shotgun: 0.25, sniper: 0.3, minigun: 0.035, rpg: 0.8 };
+/** how bright a gun's tracer streak is */
+const TRACE: Partial<Record<WeaponId, number>> = { pistol: 0.8, uzi: 0.75, ak: 1.1, m416: 1, shotgun: 0.55, sniper: 1.6, minigun: 1.2 };
+/** impact power of one bullet / pellet (sizes the dust, chips and sparks) */
+const HITPOW: Partial<Record<WeaponId, number>> = { pistol: 0.8, uzi: 0.7, ak: 1.15, m416: 1, shotgun: 0.45, sniper: 2.2, minigun: 0.9 };
 /** how each gun reloads: grip = magazine in the pistol grip (+ slide), mag = rifle magazine (+ bolt / charging
  *  handle), box = minigun ammo box, tube = rocket into the front, none = shotgun shells / grenades (own code) */
 const RMODE: Record<WeaponId, 'grip' | 'mag' | 'box' | 'tube' | 'none'> = { pistol: 'grip', uzi: 'grip', ak: 'mag', m416: 'mag', sniper: 'mag', minigun: 'box', rpg: 'tube', shotgun: 'none', grenade: 'none', sticky: 'none' };
@@ -95,7 +127,7 @@ const PAINT: Partial<Record<WeaponId, Record<string, number>>> = {
 /** Gun model normalised so the barrel points along +x, centred, `len` metres long. */
 const guns = new Map<WeaponId, THREE.Object3D>();
 export async function loadGuns(base: string) {
-  const loader = new GLTFLoader();
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   await Promise.all(ORDER.filter((id) => WEAPONS[id].file).map(async (id) => {
     const d = WEAPONS[id];
     try {
@@ -151,13 +183,18 @@ export function npcGun(id: 'pistol' | 'ak'): THREE.Object3D {
 
 export interface Ctx {
   world: World; effects: Effects; peds: Ped[]; vehicles: Vehicle[];
-  sound: { shot(kind: WeaponId): void; spin(on: number): void; boom(dist: number): void; click(): void; pop(): void; magOut(): void; magIn(): void; tink(k?: number): void; equip(cat: string): void; rack(): void; shell(): void };
+  /** for finding the visible face a bullet strikes (SurfaceProbe); without it impacts use the collision outline */
+  renderer?: THREE.WebGLRenderer;
+  sound: { shot(kind: WeaponId): void; spin(on: number): void; boom(dist: number): void; click(): void; pop(): void; magOut(): void; magIn(): void; tink(k?: number): void; equip(cat: string): void; rack(): void; shell(): void;
+    impact(mat: string, pan?: number, dist?: number, power?: number): void; casing(hull?: boolean, k?: number): void };
+  /** where a sound at (x, y, z) is heard from: pan -1..1 and distance from the listener */
+  hear(x: number, y: number, z: number): { pan: number; dist: number };
   onKill(kind: 'ped' | 'cop' | 'vehicle', x: number, z: number): void;
   onShot(x: number, z: number): void;
   hurtPlayer(dmg: number, fromX: number, fromZ: number): void;
   /** a bullet / blast reached the person inside a vehicle */
   hitOccupant(v: Vehicle, dmg: number, head: boolean, x: number, y: number, z: number, dx: number, dz: number): void;
-  player: { x: number; y: number; z: number; vehicle: Vehicle | null };
+  player: { x: number; y: number; z: number; vehicle: Vehicle | null; human?: { group: THREE.Object3D } };
 }
 
 interface Rocket { mesh: THREE.Object3D; x: number; y: number; z: number; vx: number; vy: number; vz: number; t: number }
@@ -328,14 +365,24 @@ export class Arsenal {
   private rv = { back: 0, up: 0, side: 0, roll: 0 };
   get recoil() { return this.rc.up; }
   private kick(id: WeaponId) {
-    const h = HANDLING[CAT[id]], m = KICK[id] ?? 1, w = Math.sqrt(h.stiff) * 2.6, r = () => 0.85 + Math.random() * 0.3;
+    const h = HANDLING[CAT[id]], K = KICK[id], m = K.k, w = Math.sqrt(h.stiff) * 2.6, r = () => 0.85 + Math.random() * 0.3;
     this.rv.back += h.back * m * r() * w;
     this.rv.up += h.climb * m * r() * w;
-    this.rv.side += (Math.random() - 0.5) * 2 * h.side * m * w;
+    this.rv.side += ((Math.random() - 0.5) * 2 * K.jitter + K.drift) * h.side * m * w;
     this.rv.roll += (Math.random() - 0.5) * 2 * h.roll * m * w;
+    this.buzz = Math.max(this.buzz, K.buzz);
   }
+  /** a fast shake in the hands while a heavy gun runs (minigun), 0..1, dies away when it stops */
+  buzz = 0;
+  /** barrel heat: builds with each shot, cools off (smoke curls off the muzzle while it is hot) */
+  heat = 0; private sinceShot = 9; private wispT = 0;
   private stepRecoil(dt: number) {
     const h = this.handling, n = 3, s = dt / n;
+    if (this.buzz > 0) {   // minigun: the whole gun hums and judders while it fires
+      const b = this.buzz * 0.0035;
+      this.rc.up += (Math.random() - 0.4) * b; this.rc.side += (Math.random() - 0.5) * b * 1.4; this.rc.back += (Math.random() - 0.3) * b * 0.6;
+      this.buzz = Math.max(0, this.buzz - dt * 6);
+    }
     for (const k of ['back', 'up', 'side', 'roll'] as const) {
       for (let i = 0; i < n; i++) { this.rv[k] += (-h.stiff * this.rc[k] - h.damp * this.rv[k]) * s; this.rc[k] += this.rv[k] * s; }
     }
@@ -562,6 +609,18 @@ export class Arsenal {
     if (this.current === 'shotgun' && pt0 < 0.32 && this.pumpT >= 0.32) { this.ctx.sound.rack(); this.eject(true); }
     this.updateRockets(dt);
     this.updateBodies(dt);
+    this.sinceShot += dt;
+    this.heat = Math.max(0, this.heat - dt * (0.12 + this.heat * 0.15));
+    // a hot barrel smokes once you stop shooting
+    if (this.heat > 0.25 && this.sinceShot > 0.15 && this.current && this.gun.visible && !THROWN(this.current)) {
+      this.wispT -= dt;
+      if (this.wispT <= 0) {
+        this.wispT = 0.05 + 0.12 / this.heat;
+        this.gun.updateMatrixWorld(true);
+        const m = this.muzzle(new THREE.Vector3());
+        this.ctx.effects.wisp(m.x, m.y, m.z, this.heat);
+      }
+    }
     this.updateStickies(dt);
     this.throwT += dt;
     const id = this.current;
@@ -601,6 +660,7 @@ export class Arsenal {
     this.cool = d.rate;
     this.ammo[id]--;
     this.shots++;
+    this.sinceShot = 0; this.heat = Math.min(1.5, this.heat + (HEAT[id] ?? 0));
     if (THROWN(id)) { this.throwNade(ray, id === 'sticky'); if (this.ammo[id] <= 0) this.reload(); return; }
     this.kick(id);
     if (id === 'shotgun' && this.ammo[id] > 0) this.pumpT = 0;
@@ -624,15 +684,15 @@ export class Arsenal {
       const mesh = new THREE.Mesh(this.rocketGeo, this.rocketMat);
       this.scene.add(mesh);
       this.rockets.push({ mesh, x: mz.x, y: mz.y, z: mz.z, vx: v.x, vy: v.y, vz: v.z, t: 0 });
-      this.ctx.effects.muzzle(mz.x, mz.y, mz.z, -v.x / 55, -v.y / 55, -v.z / 55, true);
+      this.ctx.effects.muzzle(mz.x, mz.y, mz.z, v.x / 55, v.y / 55, v.z / 55, 'rpg');
       this.ammo[id] = 0; this.reload();
       return;
     }
-    this.ctx.effects.muzzle(mz.x, mz.y, mz.z, dir.x, dir.y, dir.z, id === 'sniper' || id === 'shotgun');
+    this.ctx.effects.muzzle(mz.x, mz.y, mz.z, dir.x, dir.y, dir.z, id);
     // spent brass out of the ejection port (the shotgun throws its hull out when it is pumped)
     if (id !== 'shotgun' && (id !== 'minigun' || this.shots % 3 === 0)) this.eject(false);
     const n = d.pellets ?? 1;
-    for (let i = 0; i < n; i++) this.bullet(id, mz, ray.origin, i ? aimDir() : dir, i === 0 || i % 3 === 0);
+    for (let i = 0; i < n; i++) this.bullet(id, mz, ray.origin, i ? aimDir() : dir, id === 'minigun' ? this.shots % 2 === 0 : i === 0 || i % 3 === 0, i === 0);
   }
 
   private casings: Body[] = [];
@@ -640,57 +700,99 @@ export class Arsenal {
   private hullGeo = new THREE.CylinderGeometry(0.0095, 0.0095, 0.06, 8).rotateZ(Math.PI / 2);
   private brassMat = new THREE.MeshStandardMaterial({ color: 0xc9a046, metalness: 0.85, roughness: 0.3 });
   private hullMat = new THREE.MeshStandardMaterial({ color: 0xa3241e, roughness: 0.6 });
+  /** spent cases: a fixed pool of meshes, the oldest one is picked up and reused (no new objects while firing) */
+  private casePool: THREE.Mesh[] = [];
   private eject(hull: boolean) {
     if (!this.gun.visible) return;
-    const mesh = new THREE.Mesh(hull ? this.hullGeo : this.brassGeo, hull ? this.hullMat : this.brassMat);
-    this.scene.add(mesh);
+    let mesh: THREE.Mesh;
+    if (this.casings.length >= 36) { mesh = this.casings.shift()!.mesh as THREE.Mesh; }
+    else if (this.casePool.length) mesh = this.casePool.pop()!;
+    else { mesh = new THREE.Mesh(this.brassGeo, this.brassMat); mesh.castShadow = false; this.scene.add(mesh); }
+    mesh.geometry = hull ? this.hullGeo : this.brassGeo; mesh.material = hull ? this.hullMat : this.brassMat; mesh.visible = true;
+    mesh.userData.hull = hull; mesh.userData.bounces = 0;
     const p = this.gun.position, d = this.gunDir, r = this.gunRight, s = 1.4 + Math.random() * 1.2;
     this.casings.push({ mesh, x: p.x + r.x * 0.03, y: p.y + 0.04, z: p.z + r.z * 0.03,
       vx: r.x * s - d.x * 0.3 + (Math.random() - 0.5) * 0.4, vy: 1.3 + Math.random(), vz: r.z * s - d.z * 0.3 + (Math.random() - 0.5) * 0.4, t: 0, spin: 18 + Math.random() * 10 });
-    if (this.casings.length > 36) this.scene.remove(this.casings.shift()!.mesh);
   }
 
-  /** One bullet / pellet from the crosshair ray: people, vehicles (paint, glass, tyres, driver), walls. */
-  private bullet(id: WeaponId, mz: THREE.Vector3, origin: THREE.Vector3, dir: THREE.Vector3, tracer: boolean) {
+  /** One bullet / pellet from the crosshair ray: people, vehicles (paint, glass, tyres, driver), walls, posts,
+   *  trees and the ground, each with its own impact (from the exact point it struck). `loud` = play the impact
+   *  sound (one per shot: nine shotgun pellets would be a rattle). */
+  private bullet(id: WeaponId, mz: THREE.Vector3, origin: THREE.Vector3, dir: THREE.Vector3, tracer: boolean, loud = true) {
     const d = WEAPONS[id], ray = { origin };
     const hit = this.trace(ray.origin, dir, d.range, true);
     const hp = ray.origin.clone().addScaledVector(dir, hit.dist);
-    if (tracer) this.ctx.effects.tracer(mz.x, mz.y, mz.z, hp.x, hp.y, hp.z);
-    const fx = this.ctx.effects;
+    if (tracer) this.ctx.effects.tracer(mz.x, mz.y, mz.z, hp.x, hp.y, hp.z, TRACE[id] ?? 1);
+    const fx = this.ctx.effects, pow = HITPOW[id] ?? 1;
     const hx = dir.x, hz = dir.z, hl = Math.hypot(hx, hz) || 1;
     // shotgun pellets lose punch with distance (deadly close up, weak across the road)
     const fall = id === 'shotgun' ? Math.max(0.25, 1 - hit.dist / d.range) : 1;
+    const dmg = d.dmg * IMPACT * fall;
+    const sfx = (mat: Surface) => { if (!loud) return; const h = this.ctx.hear(hp.x, hp.y, hp.z); this.ctx.sound.impact(mat, h.pan, h.dist, pow); };
     if (hit.ped) {
       const p = hit.ped;
       fx.blood(hp.x, hp.y, hp.z, hx / hl, hz / hl, id === 'sniper' ? 3 : id === 'shotgun' ? 0.6 : 1);
       const head = hp.y - p.y > 1.45;
-      if (p.damage((head ? d.dmg * 3 : d.dmg) * fall, hx / hl, hz / hl, (d.push ?? 1.5) * fall)) {
+      if (p.damage(head ? dmg * 3 : dmg, hx / hl, hz / hl, Math.min(PUSH_CAP, (d.push ?? 1.5) * IMPACT) * fall)) {
         fx.pool(p.x + hx / hl * 0.6, p.z + hz / hl * 0.6, p.y);
         this.ctx.onKill(p.cop ? 'cop' : 'ped', p.x, p.z);
       }
     } else if (hit.veh) {
-      fx.impact(hp.x, hp.y, hp.z, false);
-      if (id === 'sniper') {   // a heavy round: sparks, the car rocks with the hit, glass goes
-        fx.impact(hp.x, hp.y, hp.z, true);
-        if (!hit.veh.ai || hit.veh.driver !== 'ai') hit.veh.launch(hx / hl * 0.8, 0.25, hz / hl * 0.8, 0.15);
-      }
-      this.damageVehicle(hit.veh, d.dmg * fall * (id === 'sniper' ? 1.4 : 1));
-      // low shot near a corner: the tyre bursts
-      if (hp.y - hit.veh.y < 0.75 && hit.veh.puncture(hp.x, hp.z)) { this.ctx.sound.pop(); fx.impact(hp.x, hp.y, hp.z, true); }
+      const v = hit.veh;
       // bullet holes in the paint, cracked then smashed windows
-      const bh = hit.veh.bulletHit(ray.origin, dir);
-      if (bh === 'glass' || bh === 'smash') { fx.glass(hp.x, hp.y, hp.z, bh === 'smash' ? 2 : 0.6); this.ctx.sound.tink(bh === 'smash' ? 1 : 0.6); }
+      const bh = v.bulletHit(ray.origin, dir);
+      const glass = bh === 'glass' || bh === 'smash';
+      // low shot near a corner: the tyre bursts
+      const tyre = hp.y - v.y < 0.75 && v.puncture(hp.x, hp.z);
+      const n = this.carNormal(v, hp, dir);
+      fx.hit(hp.x, hp.y, hp.z, n.x, n.y, n.z, dir.x, dir.y, dir.z, glass ? 'glass' : tyre ? 'tyre' : 'metal', pow, false);
+      sfx(glass ? 'glass' : tyre ? 'tyre' : 'metal');
+      if (tyre) this.ctx.sound.pop();
+      if (glass) { fx.glass(hp.x, hp.y, hp.z, bh === 'smash' ? 2 : 0.6); this.ctx.sound.tink(bh === 'smash' ? 1 : 0.6); }
+      // heavy rounds rock the car with the hit (the sniper hardest)
+      const shove = id === 'sniper' ? 1.4 : id === 'shotgun' ? 0.35 * fall : id === 'minigun' ? 0.12 : 0;
+      if (shove && (!v.ai || v.driver !== 'ai')) v.launch(hx / hl * shove, shove * 0.3, hz / hl * shove, shove * 0.2);
+      this.damageVehicle(v, dmg * (id === 'sniper' ? 1.4 : 1));
       // ...and on through the window or the door into whoever is driving
-      const occ = hit.veh.occupantHit(ray.origin, dir);
+      const occ = v.occupantHit(ray.origin, dir);
       const pen = bh === 'body' ? (id === 'sniper' || id === 'minigun' ? 1 : id === 'ak' || id === 'm416' ? 0.75 : 0.45) : 1;   // glass / open side: always
       if (occ && occ.t < hit.dist + 3.2 && Math.random() < pen) {
         const op = ray.origin.clone().addScaledVector(dir, occ.t);
-        this.ctx.hitOccupant(hit.veh, d.dmg * fall, occ.head, op.x, op.y, op.z, hx / hl, hz / hl);
+        this.ctx.hitOccupant(v, dmg, occ.head, op.x, op.y, op.z, hx / hl, hz / hl);
       }
     } else if (hit.dist < d.range) {
-      fx.impact(hp.x, hp.y, hp.z);
-      if (id === 'sniper') fx.impact(hp.x, hp.y, hp.z, true);   // a big puff of dust where it lands
+      const mat = hit.mat ?? 'concrete', n = hit.n ?? new THREE.Vector3(0, 1, 0);
+      const strike = (dist: number) => {
+        const p = ray.origin.clone().addScaledVector(dir, dist);
+        fx.hit(p.x, p.y, p.z, n.x, n.y, n.z, dir.x, dir.y, dir.z, mat, pow);
+        if (loud) { const h = this.ctx.hear(p.x, p.y, p.z); this.ctx.sound.impact(mat, h.pan, h.dist, pow); }
+      };
+      // walls / trunks: the hole and the dust go on the face you can see (its outline can be a little off)
+      const probe = hit.solid ? this.surfaceProbe() : null;
+      if (probe) probe.find(ray.origin, dir, hit.dist, strike); else strike(hit.dist);
     }
+  }
+  private probe: SurfaceProbe | null | undefined;
+  /** prepare the impact depth check's shaders (called once during loading) */
+  warmProbe() { try { this.surfaceProbe()?.warm(); } catch { /* not worth stopping the load for */ } }
+  private surfaceProbe() {
+    if (this.probe === undefined) {
+      const r = this.ctx.renderer;
+      this.probe = r ? new SurfaceProbe(r, this.scene, () => {
+        // our own effects, the shooter, the gun in his hands and the car he is shooting from
+        const out: THREE.Object3D[] = [...this.ctx.effects.own, this.gun], pl = this.ctx.player;
+        if (pl.human) out.push(pl.human.group);
+        if (pl.vehicle) out.push(pl.vehicle.group);
+        return out;
+      }) : null;
+    }
+    return this.probe;
+  }
+  /** Rough outward normal of a car body where a bullet struck it (from the car's middle, flattened). */
+  private carNormal(v: Vehicle, p: THREE.Vector3, dir: THREE.Vector3) {
+    const n = new THREE.Vector3(p.x - v.x, (p.y - v.y - 0.9) * 0.6, p.z - v.z);
+    if (n.lengthSq() < 1e-4 || n.dot(dir) > 0) n.set(-dir.x, 0.2, -dir.z);
+    return n.normalize();
   }
 
   /** K: every sticky bomb out there goes off (one stuck to a car wrecks it). */
@@ -756,14 +858,21 @@ export class Arsenal {
     if (v.hp <= 0 && v.burnT < 0) v.burnT = 0;
   }
 
-  /** Ray march against people, vehicles, buildings and the ground. */
-  trace(o: THREE.Vector3, d: THREE.Vector3, range: number, hitPeople: boolean): { dist: number; ped?: Ped; veh?: Vehicle } {
+  /** Ray march against people, vehicles, buildings, posts / trees and the ground. Also says what the bullet
+   *  struck (material) and the surface normal there, for the impact. */
+  trace(o: THREE.Vector3, d: THREE.Vector3, range: number, hitPeople: boolean): { dist: number; ped?: Ped; veh?: Vehicle; mat?: Surface; n?: THREE.Vector3; solid?: boolean } {
     let best = range; let ped: Ped | undefined; let veh: Vehicle | undefined;
-    if (d.y < -1e-4) best = Math.min(best, (o.y - 0) / -d.y);   // ground
+    const w = this.ctx.world;
+    let ground = false;
+    if (d.y < -1e-4) {   // ground: the plane first, then the real surface height there (kerbs, footpaths, floors)
+      let t = o.y / -d.y;
+      for (let k = 0; k < 2; k++) { const gy = w.groundAt(o.x + d.x * t, o.z + d.z * t); t = (o.y - gy) / -d.y; }
+      if (t < best) { best = t; ground = true; }
+    }
     if (hitPeople) for (const p of this.ctx.peds) {
       if (p.killed || !p.human.group.visible) continue;
       const t = rayVsUpright(o, d, p.x, p.y + (p.down > 0 ? 0 : 0.1), p.y + (p.down > 0 ? 0.4 : 1.8), p.z, 0.32);
-      if (t >= 0 && t < best) { best = t; ped = p; veh = undefined; }
+      if (t >= 0 && t < best) { best = t; ped = p; veh = undefined; ground = false; }
     }
     for (const v of this.ctx.vehicles) {
       if (v.dead || v === this.ctx.player.vehicle) continue;
@@ -771,17 +880,46 @@ export class Arsenal {
       const h = v.type === 'bus' ? 3.1 : v.type === 'truck' ? 2.8 : v.type === 'bike' ? 1.2 : 1.6;
       for (const c of v.circles()) {
         const t = rayVsUpright(o, d, c.x, v.y, v.y + h, c.z, c.r * 0.9);
-        if (t >= 0 && t < best) { best = t; veh = v; ped = undefined; }
+        if (t >= 0 && t < best) { best = t; veh = v; ped = undefined; ground = false; }
       }
     }
-    // buildings: march in 1.5 m steps (solids are walls up to ~25 m)
-    const w = this.ctx.world;
+    // buildings, pillars, posts, trees: march in 1.5 m steps (solids are walls up to ~25 m), then home in on the face
+    let solid: Solid | null = null;
     for (let t = 1; t < best; t += 1.5) {
       const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
       if (y > 25) { if (d.y > 0) break; continue; }
-      if (w.solidAt(x, z, 0)) { if (t < best) { best = t; ped = undefined; veh = undefined; } break; }
+      if (w.solidAt(x, z, 0)) {
+        let a = Math.max(0, t - 1.5), b = t;
+        for (let k = 0; k < 7; k++) { const m = (a + b) / 2; if (w.solidAt(o.x + d.x * m, o.z + d.z * m, 0)) b = m; else a = m; }
+        if (b < best) { best = b; ped = undefined; veh = undefined; ground = false; solid = w.solidHere(o.x + d.x * (b + 0.02), o.z + d.z * (b + 0.02), 0); }
+        break;
+      }
     }
-    return { dist: best, ped, veh };
+    if (ped || veh || best >= range) return { dist: best, ped, veh };
+    const x = o.x + d.x * best, z = o.z + d.z * best;
+    if (ground) {
+      const s = w.surfaceAt(x, z, o.y + d.y * best);
+      const mat: Surface = s === 'road' ? 'asphalt' : s === 'path' || w.groundAt(x, z) > 0.02 ? 'concrete' : 'soil';
+      return { dist: best, mat, n: new THREE.Vector3(0, 1, 0) };
+    }
+    // a wall / post / trunk: the normal from its shape (round things from their centre, walls from the nearest edge)
+    const n = new THREE.Vector3(-d.x, 0, -d.z);
+    let mat: Surface = 'concrete';
+    if (solid?.kind === 'circle') {
+      n.set(x - solid.x, 0, z - solid.z);
+      mat = solid.mat === 'wood' ? 'wood' : solid.mat === 'metal' ? 'metal' : 'concrete';
+    } else if (solid) {
+      let bd = Infinity;
+      for (let i = 0; i < solid.pts.length; i++) {
+        const A = solid.pts[i], B = solid.pts[(i + 1) % solid.pts.length], ex = B[0] - A[0], ez = B[1] - A[1], L = Math.hypot(ex, ez) || 1;
+        const u = Math.max(0, Math.min(1, ((x - A[0]) * ex + (z - A[1]) * ez) / (L * L)));
+        const dd = Math.hypot(x - A[0] - ex * u, z - A[1] - ez * u);
+        if (dd < bd) { bd = dd; n.set(ez / L, 0, -ex / L); }
+      }
+      if (n.x * d.x + n.z * d.z > 0) n.negate();   // facing the shooter
+    }
+    if (n.lengthSq() < 1e-6) n.set(-d.x, 0, -d.z);
+    return { dist: best, mat, n: n.normalize(), solid: true };
   }
 
   /** Throw speed: along the crosshair, lobbed up a little. */
@@ -876,11 +1014,16 @@ export class Arsenal {
     while (this.dropped.length && this.dropped[0].t > 25) this.scene.remove(this.dropped.shift()!.mesh);
     for (const b of this.casings) {
       b.t += dt;
-      if (b.t < 2.5) { const hit = this.stepBody(b, dt, false); if (hit > 1.2 && Math.random() < 0.25) this.ctx.sound.tink(0.12); }
+      if (b.t < 2.5) {
+        const hit = this.stepBody(b, dt, false);
+        // the first couple of bounces ring (brass) / thud (shotgun hull); close by only
+        if (hit > 1.2 && b.mesh.userData.bounces++ < 3 && Math.abs(b.x - this.ctx.player.x) + Math.abs(b.z - this.ctx.player.z) < 12)
+          this.ctx.sound.casing(!!b.mesh.userData.hull, Math.min(1, hit / 3));
+      }
       b.mesh.position.set(b.x, b.y, b.z);
       if (b.vy !== 0) { b.mesh.rotation.y += b.spin * dt; b.mesh.rotation.x += b.spin * 0.6 * dt; }
     }
-    while (this.casings.length && this.casings[0].t > 8) this.scene.remove(this.casings.shift()!.mesh);
+    while (this.casings.length && this.casings[0].t > 8) { const m = this.casings.shift()!.mesh as THREE.Mesh; m.visible = false; this.casePool.push(m); }
     for (const g of this.nades) {
       g.t += dt;
       const sub = 3;
@@ -930,22 +1073,23 @@ export class Arsenal {
       if (d > R * 1.8) continue;
       if (d < R) {
         const dx = (p.x - x) / (d || 1), dz = (p.z - z) / (d || 1);
-        if (p.damage(400 * (1 - d / R) + 60, dx, dz, 6 + (R - d))) { c.effects.blood(p.x, p.y + 1, p.z, dx, dz, 1.5); c.effects.pool(p.x, p.z, p.y); c.onKill(p.cop ? 'cop' : 'ped', p.x, p.z); }
+        if (p.damage((400 * (1 - d / R) + 60) * IMPACT, dx, dz, Math.min(18, (6 + (R - d)) * 1.6))) { c.effects.blood(p.x, p.y + 1, p.z, dx, dz, 1.5); c.effects.pool(p.x, p.z, p.y); c.onKill(p.cop ? 'cop' : 'ped', p.x, p.z); }
       } else p.panic(x, z);
     }
     for (const v of c.vehicles) {
       if (v.dead || v.wrecked) continue;
       const d = Math.hypot(v.x - x, v.z - z);
       if (d < R) {
-        this.damageVehicle(v, 260 * (1 - d / R) + 30);
+        this.damageVehicle(v, (260 * (1 - d / R) + 30) * IMPACT);
         // blast throws it: up, away from the centre, spinning (lighter vehicles fly further)
         const k = (1 - d / R) * size / Math.sqrt(v.mass), dx = (v.x - x) / (d || 1), dz = (v.z - z) / (d || 1);
-        if (d < R * 0.75) c.hitOccupant(v, 300 * (1 - d / R) + 40, false, v.x, v.y + 1, v.z, dx, dz);
+        if (d < R * 0.75) c.hitOccupant(v, (300 * (1 - d / R) + 40) * IMPACT, false, v.x, v.y + 1, v.z, dx, dz);
         if (v.ai) { v.ai = null; if (v.driver === 'ai') v.driver = null; }
         if (d < R * 0.7) for (let k = 0; k < 2; k++) v.puncture(v.x + (Math.random() - 0.5) * 6, v.z + (Math.random() - 0.5) * 6);
         if (d < R * 0.8) { v.smashGlass(); c.effects.glass(v.x, v.y + 1.2, v.z, 1.5); }
         v.dent(x, v.y + 0.7, z, 0.18 * (1 - d / R));
-        v.launch(dx * Math.min(9, 6 * k), Math.min(10, 3 + 5 * k), dz * Math.min(9, 6 * k), Math.min(5, 3 * k));   // car ~3-4 m, bike ~5 m, bus ~1.5 m
+        // thrown up and away, spinning (twice the old blast force, but lighter vehicles still fly further than a bus)
+        v.launch(dx * Math.min(12, 6 * k * 1.5), Math.min(12, 3 + 5 * k * 1.5), dz * Math.min(12, 6 * k * 1.5), Math.min(6.5, 3 * k * 1.5));
         // right next to a rocket / grenade blast: the fuel catches, it burns briefly and goes up too
         if (d < R * 0.4 && size >= 0.95 && v.burnT < 0) v.burnT = 4.4;
       }

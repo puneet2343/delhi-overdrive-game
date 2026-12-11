@@ -2,7 +2,8 @@
  *  normalised to the game's frame: forward = +x, up = +y, ground at y = 0, centred on x/z. */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';   // models are meshopt-compressed (tools/compress-glb.mjs)
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
 import type { VType } from './vehicles';
 import { clamp } from './util';
@@ -27,43 +28,57 @@ interface Variant {
   opaque?: boolean;
   /** a motorbike whose wheels are not separate parts: tyre + rim triangles are cut out around each axle so they roll */
   bikeWheels?: { r: number };
+  /** three-wheeler (auto-rickshaw): the single centre wheel stays one part, the other axle is cut left / right */
+  trike?: boolean;
   /** moving parts kept as their own pivots (helicopter rotors): name -> mesh name test */
   parts?: Record<string, RegExp>;
+  /** the steering wheel's parts (name of the part or a parent): turned with the front wheels */
+  steerRe?: RegExp;
+  /** dial needles: [test for the needle's own node (its origin is the hub), calibration: [reading (km/h or rpm),
+   *  degrees clockwise from the needle's modelled position, as the driver sees it], ascending] */
+  needles?: { speedo?: [RegExp, [number, number][]]; tacho?: [RegExp, [number, number][]] };
 }
 
 /* Luxury cars only (the city traffic of this map): each is a real model with its own handling (see vehicles.ts). */
 const VARIANTS: Record<VType, Variant[]> = {
   car: [
-    { file: 'rangerover', name: 'Range Rover', length: 4.97, doors: 4, head: 0.53, tail: 0.6, opaque: true },
+    // Range Rover Sport SVR: real front doors (the rear doors are part of the body shell in this model)
+    { file: 'rangerover', name: 'Range Rover Sport SVR', length: 4.88, doors: 2, doorRe: /(^|\s)r?:?Door[LR](6|_Glass4)/i, steerRe: /^r:?SteeringWheel5/i },
     { file: 'rolls', name: 'Rolls-Royce Ghost', length: 5.4, doors: 4, coach: true, flip: true },
-    { file: 'gclass', name: 'Mercedes G-Class', length: 4.82, doors: 4, head: 0.5, tail: 0.45, flip: true },
-    { file: 'sclass', name: 'Mercedes S-Class', length: 5.1, doors: 4, doorRe: /sw221_door(panel|glass)?_(F|R)[LR]/i },
+    // AMG G 63: four real doors (skin, trim panel, glass), steering wheel and cluster needles
+    { file: 'gclass', name: 'Mercedes-AMG G 63', length: 4.87, doors: 4, doorRe: /^G-class_((FL|FR|RL|RR)_door|doorglass_(FL|FR|RL|RR)|(FL|FR|RL|RR)_doorpanel)/i, steerRe: /^G-class_steeringwheel/i },
+    { file: 'sclass', name: 'Mercedes S-Class', length: 5.1, doors: 4, doorRe: /sw221_door(panel|glass)?_(F|R)[LR]/i, steerRe: /^sw221_steer\b/i, needles: {
+      // read off the cluster in the game (the modelled needles rest at 140 km/h and 1000 rpm)
+      speedo: [/^sw221_needle_speedo$/i, [[0, -135], [18, -120], [45, -80], [95, -40], [140, 0], [185, 40], [235, 80], [262, 120]]],
+      tacho: [/^sw221_needle_tacho$/i, [[0, -20], [1000, 0], [3000, 40], [5900, 80], [7200, 120]]] } },
     { file: 'bmw7', name: 'BMW 7 Series', length: 5.07, doors: 4, flip: true },
     { file: 'urus', name: 'Lamborghini Urus', length: 5.11, doors: 4, flip: true },
     // everyday Delhi sedan (and the Ola / Uber cab): a model with real separate doors
-    { file: 'ciaz', name: 'Maruti Suzuki Ciaz', length: 4.49, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
-    { file: 'wagonr', name: 'Maruti Suzuki WagonR', length: 3.6, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
-    { file: 'polo', name: 'Volkswagen Polo', length: 3.97, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
+    { file: 'ciaz', name: 'Maruti Suzuki Ciaz', length: 4.49, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i, steerRe: /^steer2?$/i },
+    { file: 'wagonr', name: 'Maruti Suzuki WagonR', length: 3.6, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i, steerRe: /^steering_ok$/i },
+    { file: 'polo', name: 'Volkswagen Polo', length: 3.97, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i, steerRe: /^steering_ok$/i, needles: { speedo: [/^speedook$/i, [[0, 0], [40, 60], [90, 120], [160, 180], [230, 240], [245, 255]]] } },
     { file: 'superb', name: 'Skoda Superb', length: 4.86, flip: true, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
     { file: 'fortuner', name: 'Toyota Fortuner', length: 4.8, flip: true, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
-    { file: 'endeavour', name: 'Ford Endeavour', length: 4.9, flip: true, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i },
+    { file: 'endeavour', name: 'Ford Endeavour', length: 4.9, flip: true, doors: 4, doorRe: /door_(lf|rf|lr|rr)_dummy/i, steerRe: /^volante$/i },
   ],
   police: [{ file: 'dpolice', name: 'Police Car', length: 4.9, wheelRe: /^Object_(29|31|33|35)$/, doors: 4, flip: true }],   // Delhi PCR-style car
   sport: [
-    { file: 'lambo', name: 'Lamborghini Aventador Roadster', length: 4.8, skip: /^roof \d/i, doors: 2, scissor: true, doorRe: /_Door[LR]_Set/i },   // open roof: leave the hardtop panels out
+    { file: 'lambo', name: 'Lamborghini Aventador Roadster', length: 4.8, skip: /^roof \d/i, doors: 2, scissor: true, doorRe: /_Door[LR]_Set/i, steerRe: /^SteeringWheel[ _]\d+$/i },   // open roof: leave the hardtop panels out
     { file: 'bmw', name: 'BMW M4', length: 4.7, doors: 2 },
     { file: 'merc', name: 'Mercedes SL 65 AMG', length: 4.6, doors: 2 },
   ],
   heli: [{ file: 'ec135', name: 'Helicopter (EC135-type)', length: 12.2, skip: /pilot|^human$|shoes|tops|bottoms|helmet|body7/i,
     parts: { rotor: /^Object_9$/, tail: /^Object_7$/ } }],
-  bus: [{ file: 'service', node: 'citybus', length: 11 }],
-  truck: [{ file: 'truck', length: 6.5 }],
-  auto: [{ file: 'auto1', length: 2.6, flip: true }, { file: 'auto2', length: 2.7, flip: true }],
+  // Indian city bus with its own interior, steering wheel and wheels (HXOBLADE, CC-BY)
+  bus: [{ file: 'bluebus', name: 'City Bus', length: 10.5, flip: true, steerRe: /^SteeringWheel_Pivot/i }],
+  truck: [{ file: 'truck', length: 6.5, steerRe: /^LCT300095_Steering_Wheel$/i }],
+  // CNG auto-rickshaw in Delhi green and yellow (alnmathew, CC-BY; repainted by tools/repaint-auto.mjs)
+  auto: [{ file: 'auto3', name: 'Auto Rickshaw', length: 2.65, flip: true, trike: true, wheelRe: /^Rin/i }],
   erick: [{ file: 'auto2', length: 2.7, flip: true }],
   bike: [{ file: 'pulsar', name: 'Motorbike', length: 2.0, bikeWheels: { r: 0.3 } }],   // Indian 135 cc commuter bike
 };
 /** Types whose models are loaded at start (the rest are not used on this map). */
-const LOAD: VType[] = ['car', 'police', 'sport', 'heli', 'bike'];
+const LOAD: VType[] = ['car', 'police', 'sport', 'heli', 'bike', 'bus', 'auto'];
 
 export const FLIPS: Record<string, boolean> = {};   // tuned after looking at screenshots
 const templates = new Map<VType, THREE.Group[]>();
@@ -120,6 +135,7 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
     if (v.wheelRe) return v.wheelRe.test(m.name);
     return /wheel|tire|tyre|rim\d*mtl|wh(rear|front)/i.test(n) && !/steer/i.test(n);
   };
+  const needleHub: Record<string, THREE.Vector3> = {};
   for (const m of meshes) {
     let geo = m.geometry.clone();
     if ((m as THREE.SkinnedMesh).isSkinnedMesh) {
@@ -133,7 +149,18 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
     }
     geo.applyMatrix4(m.matrixWorld);
     const mesh = new THREE.Mesh(geo, m.material);
+    let chainS = '';
+    if (v.steerRe) for (let o: THREE.Object3D | null = m, i = 0; o && i < 6; i++, o = o.parent) if (v.steerRe.test(o.name)) { chainS = o.name; break; }
+    if (v.needles) for (const [key, spec] of Object.entries(v.needles)) {
+      for (let o: THREE.Object3D | null = m, i = 0; o && i < 4; i++, o = o.parent) if (spec && spec[0].test(o.name)) {
+        mesh.userData.needle = key;
+        (needleHub[key] ??= new THREE.Vector3().setFromMatrixPosition(o.matrixWorld));
+        break;
+      }
+    }
     if (isWheel(m)) mesh.userData.wheel = true;
+    else if (mesh.userData.needle) { /* own pivot below */ }
+    else if (chainS) mesh.userData.steerPart = true;
     else if (v.doorRe) {
       let chain = '', o: THREE.Object3D | null = m;
       for (let i = 0; o && i < 8; i++, o = o.parent) chain += o.name + ' ';
@@ -156,6 +183,7 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
   const ang = 0.5 * Math.atan2(2 * sxz, sxx - szz);
   const rot = new THREE.Matrix4().makeRotationY(ang);
   for (const c of g.children) (c as THREE.Mesh).geometry.applyMatrix4(rot);
+  for (const h of Object.values(needleHub)) h.applyMatrix4(rot);
   // size, centre, ground
   const bb = new THREE.Box3().setFromObject(g);
   const size = bb.getSize(new THREE.Vector3());
@@ -165,6 +193,7 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
   const ctr = bb.getCenter(new THREE.Vector3());
   const fix = new THREE.Matrix4().makeScale(s, s, s).multiply(new THREE.Matrix4().makeTranslation(-ctr.x, -bb.min.y, -ctr.z));
   for (const c of g.children) (c as THREE.Mesh).geometry.applyMatrix4(fix);
+  for (const h of Object.values(needleHub)) h.applyMatrix4(fix);
   for (const c of g.children) { const geo = (c as THREE.Mesh).geometry; geo.computeBoundingBox(); geo.computeBoundingSphere(); }
   g.userData.height = size.y * s;
   g.userData.length = len * s;
@@ -177,9 +206,31 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
   for (const w of parts) g.remove(w);
   const named = g.children.filter((c) => c.userData.part) as THREE.Mesh[];
   for (const m of named) g.remove(m);
+  const steerParts = g.children.filter((c) => c.userData.steerPart) as THREE.Mesh[];
+  for (const m of steerParts) g.remove(m);
+  const needleParts = g.children.filter((c) => c.userData.needle) as THREE.Mesh[];
+  for (const m of needleParts) g.remove(m);
+  // (before the doors and the body merge: it takes the hub, spokes and buttons inside the rim off the body too)
+  const steerWheel = steerParts.length ? steeringPivot(steerParts, g, v.flip || !!FLIPS[g.userData.key]) : null;
   const doors = v.doorRe ? namedDoors(g, v, size.y * s) : v.doors ? cutDoors(g, parts, v, size.y * s) : [];
   const out = mergeByMaterial(g);
   for (const d of doors) out.add(d);
+  if (steerWheel) out.add(steerWheel);
+  // dial needles: each on a pivot at its hub, turning in the dial's plane (the needle's flat face)
+  for (const [key, hub] of Object.entries(needleHub)) {
+    const ms = needleParts.filter((m) => m.userData.needle === key);
+    const spec = v.needles![key as 'speedo' | 'tacho']!;
+    if (!ms.length) continue;
+    const pts: THREE.Vector3[] = [];
+    for (const m of ms) { const pa = m.geometry.attributes.position; for (let i = 0; i < pa.count; i++) pts.push(new THREE.Vector3().fromBufferAttribute(pa, i)); }
+    const nrm = thinAxis(pts, v.flip || !!FLIPS[g.userData.key]);
+    const tmp = new THREE.Group();
+    for (const m of ms) { m.geometry.translate(-hub.x, -hub.y, -hub.z); m.userData = {}; tmp.add(m); }
+    const piv = mergeByMaterial(tmp);
+    piv.position.copy(hub);
+    piv.userData = { needle: key, axis: [nrm.x, nrm.y, nrm.z], table: spec[1] };
+    out.add(piv);
+  }
   // moving parts (rotors): one pivot each, at the middle of the part
   const byPart = new Map<string, THREE.Mesh[]>();
   for (const m of named) { const k = m.userData.part as string; if (!byPart.has(k)) byPart.set(k, []); byPart.get(k)!.push(m); }
@@ -197,13 +248,20 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
     out.add(pivot);
   }
   const corners = new Map<string, THREE.Mesh[]>();
+  // a three-wheeler: the end whose wheel parts sit closest to the centre line has the single wheel
+  let single = 0;
+  if (v.trike) {
+    const sum = [0, 0], cnt = [0, 0];
+    for (const w of parts) { const p = w.geometry.attributes.position; for (let i = 0; i < p.count; i++) { const e = p.getX(i) > 0 ? 0 : 1; sum[e] += Math.abs(p.getZ(i)); cnt[e]++; } }
+    single = sum[0] / Math.max(1, cnt[0]) < sum[1] / Math.max(1, cnt[1]) ? 1 : -1;
+  }
   for (const w of parts) {
     const geo = w.geometry.index ? w.geometry.toNonIndexed() : w.geometry;
     const pos = geo.attributes.position;
     const byCorner = new Map<string, number[]>();
     for (let t = 0; t < pos.count; t += 3) {
       const cx = (pos.getX(t) + pos.getX(t + 1) + pos.getX(t + 2)) / 3, cz = (pos.getZ(t) + pos.getZ(t + 1) + pos.getZ(t + 2)) / 3;
-      const k = (cx > 0 ? 'f' : 'r') + (v.bikeWheels ? '' : cz > 0 ? 'R' : 'L');
+      const k = (cx > 0 ? 'f' : 'r') + (v.bikeWheels || (single && Math.sign(cx) === single) ? '' : cz > 0 ? 'R' : 'L');
       let a = byCorner.get(k); if (!a) byCorner.set(k, a = []); a.push(t);
     }
     for (const [k, tris] of byCorner) {
@@ -219,7 +277,7 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
       list.push(new THREE.Mesh(part, w.material));
     }
   }
-  if (corners.size !== (v.bikeWheels ? 2 : 4)) {   // unexpected layout: keep the wheels as they were (static)
+  if (corners.size !== (v.bikeWheels ? 2 : v.trike ? 3 : 4)) {   // unexpected layout: keep the wheels as they were (static)
     for (const w of parts) { w.userData = {}; out.add(w); }
     return out;
   }
@@ -237,6 +295,77 @@ function extract(scene: THREE.Object3D, v: Variant): THREE.Group | null {
     out.add(pivot);
   }
   return out;
+}
+
+/** The direction a flat set of points spreads least (the normal of a disc / a flat needle), pointing back towards
+ *  the driver (the rear of the car). */
+function thinAxis(pts: THREE.Vector3[], flip: boolean): THREE.Vector3 {
+  const c = new THREE.Vector3();
+  for (const p of pts) c.add(p);
+  c.multiplyScalar(1 / Math.max(1, pts.length));
+  const C = [0, 0, 0, 0, 0, 0];
+  for (const p of pts) { const x = p.x - c.x, y = p.y - c.y, z = p.z - c.z; C[0] += x * x; C[1] += x * y; C[2] += x * z; C[3] += y * y; C[4] += y * z; C[5] += z * z; }
+  const tr = C[0] + C[3] + C[5];
+  let n = new THREE.Vector3(1, 0.3, 0.1).normalize();
+  for (let i = 0; i < 60; i++) n = new THREE.Vector3(
+    (tr - C[0]) * n.x - C[1] * n.y - C[2] * n.z,
+    -C[1] * n.x + (tr - C[3]) * n.y - C[4] * n.z,
+    -C[2] * n.x - C[4] * n.y + (tr - C[5]) * n.z).normalize();
+  if (n.x * (flip ? -1 : 1) > 0) n.negate();
+  return n;
+}
+
+/** The steering wheel on its own pivot. The named rim gives the disc: its plane (the direction the points spread
+ *  least, from their covariance), its centre (the middle of the rim's extent in that plane, so a heavy bottom
+ *  spoke does not pull it off) and radius. Everything else lying inside that disc (airbag / hub, spokes, buttons,
+ *  badge) turns with it; the column and the dashboard behind it stay. The axis points back at the driver. */
+function steeringPivot(rim: THREE.Mesh[], g: THREE.Group, flip: boolean): THREE.Object3D | null {
+  const pts: THREE.Vector3[] = [];
+  const sample = (m: THREE.Mesh, max: number, out: THREE.Vector3[]) => {
+    const pos = m.geometry.attributes.position, step = Math.max(1, Math.floor(pos.count / max));
+    for (let i = 0; i < pos.count; i += step) out.push(new THREE.Vector3().fromBufferAttribute(pos, i));
+  };
+  for (const m of rim) sample(m, 800, pts);
+  if (pts.length < 12) return null;
+  const c = new THREE.Vector3();
+  for (const p of pts) c.add(p);
+  c.multiplyScalar(1 / pts.length);
+  const C = [0, 0, 0, 0, 0, 0];   // xx xy xz yy yz zz
+  for (const p of pts) { const x = p.x - c.x, y = p.y - c.y, z = p.z - c.z; C[0] += x * x; C[1] += x * y; C[2] += x * z; C[3] += y * y; C[4] += y * z; C[5] += z * z; }
+  // smallest-spread direction = largest of (trace I - C): power iteration
+  const tr = C[0] + C[3] + C[5];
+  const M = (q: THREE.Vector3) => new THREE.Vector3(
+    (tr - C[0]) * q.x - C[1] * q.y - C[2] * q.z,
+    -C[1] * q.x + (tr - C[3]) * q.y - C[4] * q.z,
+    -C[2] * q.x - C[4] * q.y + (tr - C[5]) * q.z);
+  let n = new THREE.Vector3(1, 0.3, 0.1).normalize();
+  for (let i = 0; i < 60; i++) n = M(n).normalize();
+  if (n.x * (flip ? -1 : 1) > 0) n.negate();   // towards the driver = towards the back of the car
+  // centre: middle of the rim's extent along two directions in its plane
+  const u = new THREE.Vector3(0, 1, 0).projectOnPlane(n).normalize(), w = new THREE.Vector3().crossVectors(n, u);
+  let u0 = Infinity, u1 = -Infinity, w0 = Infinity, w1 = -Infinity, a = 0;
+  for (const p of pts) { const d = p.clone().sub(c); const pu = d.dot(u), pw = d.dot(w); u0 = Math.min(u0, pu); u1 = Math.max(u1, pu); w0 = Math.min(w0, pw); w1 = Math.max(w1, pw); a += d.dot(n); }
+  const ctr = c.clone().addScaledVector(u, (u0 + u1) / 2).addScaledVector(w, (w0 + w1) / 2).addScaledVector(n, a / pts.length);
+  const R = Math.max(u1 - u0, w1 - w0) / 2;
+  // parts inside the disc: (nearly) every point within the rim and just in front of / behind its plane
+  const inside: THREE.Mesh[] = [];
+  for (const ch of [...g.children]) {
+    const m = ch as THREE.Mesh;
+    if (!m.isMesh || m.userData.wheel || m.userData.doorPart || m.userData.part || m.userData.steerPart) continue;
+    const bb = m.geometry.boundingBox ?? (m.geometry.computeBoundingBox(), m.geometry.boundingBox!);
+    if (bb.getSize(new THREE.Vector3()).length() > R * 2.4 || bb.distanceToPoint(ctr) > R) continue;
+    const q: THREE.Vector3[] = []; sample(m, 300, q);
+    let ok = 0;
+    for (const p of q) { const d = p.clone().sub(ctr), ax = d.dot(n), rad = Math.sqrt(Math.max(0, d.lengthSq() - ax * ax)); if (rad <= R * 1.03 && ax > -0.07 && ax < 0.11) ok++; }
+    if (q.length && ok >= q.length * 0.97) inside.push(m);
+  }
+  for (const m of inside) g.remove(m);
+  const tmp = new THREE.Group();
+  for (const m of [...rim, ...inside]) { m.geometry.translate(-ctr.x, -ctr.y, -ctr.z); m.userData = {}; tmp.add(m); }
+  const pivot = mergeByMaterial(tmp);
+  pivot.position.copy(ctr);
+  pivot.userData = { steer: true, axis: [n.x, n.y, n.z], hubParts: inside.length, radius: +R.toFixed(3) };
+  return pivot;
 }
 
 /** Cut each wheel (tyre, rim, disc) of a one-piece motorbike out of the frame: triangles inside the wheel circle
@@ -320,7 +449,7 @@ function mergeByMaterial(g: THREE.Group): THREE.Group {
 }
 
 export async function loadVehicleModels(base: string) {
-  const loader = new GLTFLoader();
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const files = new Set<string>();
   LOAD.forEach((t) => VARIANTS[t].forEach((v) => files.add(v.file)));
   const scenes = new Map<string, THREE.Object3D>();
@@ -358,7 +487,10 @@ export async function loadVehicleModels(base: string) {
       seen.add(mat);
       mat.opacity = Math.min(mat.opacity, 0.4);
       mat.depthWrite = false;
-      mat.roughness = Math.min(mat.roughness, 0.1); mat.metalness = Math.max(mat.metalness, 0.3);   // still shiny
+      // window glass modelled near-white (Range Rover Sport) reads as frosted from inside: give it a dark tint
+      if (!/light|lamp|signal|indicator/i.test(mat.name) && !mat.map && mat.color.r + mat.color.g + mat.color.b > 0.9) mat.color.setRGB(0.1, 0.12, 0.13);
+      // still shiny, but as glass (Fresnel), not a metal mirror: a metallic window shows the bright sky as milky haze from inside
+      mat.roughness = Math.min(mat.roughness, 0.1); mat.metalness = /light|lamp|signal|indicator/i.test(mat.name) ? Math.max(mat.metalness, 0.3) : 0.15;
     }
   });
 }
@@ -592,6 +724,51 @@ function tintOf(mat: THREE.Material): THREE.Color {
  * triangles, tiny bits dropped. `flat`: the whole car is one mesh with its colours baked in (one draw call, far cars);
  * otherwise textured / see-through parts keep their own material and all plain parts are merged into one baked mesh.
  */
+/** Weld vertices that share a position (and the same uv / colour) within tol: a fast stand-in for mergeVertices
+ *  (numeric position keys, one pass; a clash in the other attributes falls back to a string key), so the simplifier
+ *  sees one connected surface. Positions come out as plain floats. */
+function weld(g: THREE.BufferGeometry, tol: number): THREE.BufferGeometry {
+  const pa = g.attributes.position, n = pa.count, inv = 1 / tol;
+  const extra = Object.keys(g.attributes).filter((a) => a !== 'position').map((name) => ({ name, a: g.attributes[name] as THREE.BufferAttribute }));
+  const outs = extra.map((e) => new Float32Array(n * e.a.itemSize));
+  const remap = new Uint32Array(n), pos = new Float32Array(n * 3);
+  const map = new Map<number, number>(), clash = new Map<string, number>();
+  const same = (i: number, j: number) => {
+    for (let e = 0; e < extra.length; e++) {
+      const a = extra[e].a, o = outs[e], sz = a.itemSize;
+      for (let c = 0; c < sz; c++) if (Math.abs(a.getComponent(i, c) - o[j * sz + c]) > 1e-3) return false;
+    }
+    return true;
+  };
+  let k = 0;
+  for (let i = 0; i < n; i++) {
+    const x = pa.getX(i), y = pa.getY(i), z = pa.getZ(i);
+    // +2^16 keeps each quantised coordinate positive within +-6.5 m at 0.1 mm (cars are smaller): fits a double exactly
+    const qx = Math.round(x * inv) + 65536, qy = Math.round(y * inv) + 65536, qz = Math.round(z * inv) + 65536;
+    const key = (qx * 131072 + qy) * 131072 + qz;
+    let j = map.get(key);
+    if (j !== undefined && extra.length && !same(i, j)) {
+      let sk = key + '';
+      for (const e of extra) for (let c = 0; c < e.a.itemSize; c++) sk += ',' + Math.round(e.a.getComponent(i, c) * 1000);
+      j = clash.get(sk);
+      if (j === undefined) clash.set(sk, j = k);
+    } else if (j === undefined) map.set(key, j = k);
+    if (j === k) {
+      pos[k * 3] = x; pos[k * 3 + 1] = y; pos[k * 3 + 2] = z;
+      for (let e = 0; e < extra.length; e++) { const a = extra[e].a, sz = a.itemSize; for (let c = 0; c < sz; c++) outs[e][k * sz + c] = a.getComponent(i, c); }
+      k++;
+    }
+    remap[i] = j;
+  }
+  const src = g.index ? g.index.array : null, m = src ? src.length : n, idx = new Uint32Array(m);
+  for (let i = 0; i < m; i++) idx[i] = remap[src ? src[i] : i];
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos.slice(0, k * 3), 3));
+  extra.forEach((e, q) => out.setAttribute(e.name, new THREE.BufferAttribute(outs[q].slice(0, k * e.a.itemSize), e.a.itemSize)));
+  out.setIndex(new THREE.BufferAttribute(idx, 1));
+  return out;
+}
+
 function buildLod(holder: THREE.Group, ratio = 0.06, minPart = 0.06, shadow = false, flat = true): THREE.Group | null {
   if (!MeshoptSimplifier.supported) return null;
   holder.updateMatrixWorld(true);
@@ -601,8 +778,14 @@ function buildLod(holder: THREE.Group, ratio = 0.06, minPart = 0.06, shadow = fa
     const m = o as THREE.Mesh;
     if (!m.isMesh || !m.visible) return;
     const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.Material;
-    let g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
-    for (const n of Object.keys(g.attributes)) if (n !== 'position' && n !== 'uv') g.deleteAttribute(n);
+    // only position (+ uv) of the part, its own index kept (un-indexing and welding back was most of the load time)
+    const src = m.geometry, g = new THREE.BufferGeometry();
+    // plain floats (a file may store positions packed in 16 bits, which the transform below would overflow)
+    const sp = src.attributes.position, fp = new Float32Array(sp.count * 3);
+    for (let i = 0; i < sp.count; i++) { fp[i * 3] = sp.getX(i); fp[i * 3 + 1] = sp.getY(i); fp[i * 3 + 2] = sp.getZ(i); }
+    g.setAttribute('position', new THREE.BufferAttribute(fp, 3));
+    if (src.attributes.uv) g.setAttribute('uv', src.attributes.uv.clone());
+    if (src.index) g.setIndex(src.index.clone());
     g.morphAttributes = {};
     g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld));
     if (!byMat.has(mat)) byMat.set(mat, []);
@@ -635,13 +818,13 @@ function buildLod(holder: THREE.Group, ratio = 0.06, minPart = 0.06, shadow = fa
     if (!kept.length) continue;
     const hasUv = kept.every((x) => x.attributes.uv);
     if (!hasUv) for (const x of kept) x.deleteAttribute('uv');
+    // all indexed or none (mergeGeometries needs the same)
+    if (kept.some((x) => !x.index)) for (const x of kept) if (x.index) { const ni = x.toNonIndexed(); x.setIndex(null); for (const n of Object.keys(ni.attributes)) x.setAttribute(n, ni.attributes[n]); }
     let g = kept.length > 1 ? mergeGeometries(kept, false) : kept[0];
     if (!g) continue;
-    g = mergeVertices(g, 1e-4);
+    g = weld(g, 1e-4);
     const idx = new Uint32Array(g.index!.array);
-    // positions may be stored packed (16-bit) in the file: the simplifier wants plain floats
-    const pa = g.attributes.position, pos = new Float32Array(pa.count * 3);
-    for (let i = 0; i < pa.count; i++) { pos[i * 3] = pa.getX(i); pos[i * 3 + 1] = pa.getY(i); pos[i * 3 + 2] = pa.getZ(i); }
+    const pos = g.attributes.position.array as Float32Array;
     const tris = idx.length / 3;
     const target = Math.min(idx.length, Math.max(36, Math.floor(tris * ratio)) * 3);
     const [cut] = MeshoptSimplifier.simplify(idx, pos, 3, target, 0.02, ['Prune']);
@@ -748,8 +931,14 @@ import { clone as skClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 type Family = 'rp' | 'mx' | 'hik';
 export const TURN: Record<Family, number> = { rp: Math.PI / 2, mx: Math.PI / 2, hik: Math.PI / 2 };
-type ClipName = 'walk' | 'idle' | 'run' | 'death';
-interface HumanTemplate { scene: THREE.Object3D; family: Family; name: string; clips: Partial<Record<ClipName, THREE.AnimationClip>> }
+type ClipName = 'walk' | 'idle' | 'run' | 'death' | 'pickup';
+interface HumanTemplate {
+  scene: THREE.Object3D; family: Family; name: string; clips: Partial<Record<ClipName, THREE.AnimationClip>>;
+  /** Indian people models (family 'mx', public/assets/models/people): their own facing, role and sex; clips baked on first use */
+  turn?: number; role?: CastRole; female?: boolean; baked?: boolean;
+}
+/** what a person model is dressed as (public/assets/models/people/people.json) */
+export type CastRole = 'police' | 'officer' | 'traffic' | 'security' | 'mp' | 'staff' | 'civil';
 const humanTemplates: HumanTemplate[] = [];
 const clips: Partial<Record<'rpWalk' | 'rpIdle', THREE.AnimationClip>> = {};
 let mocap: { scene: THREE.Object3D; clips: Map<string, THREE.AnimationClip> } | null = null;
@@ -771,9 +960,33 @@ const canon = (n: string) => {
   return RP2C[k2] ?? k2;
 };
 const hikKey = canon;
+/** Walk / idle / run / fall / get-up for one of the Indian people models, baked the first time it is used (~40 ms). */
+function bakeCast(t: HumanTemplate) {
+  if (t.baked) return;
+  t.baked = true;
+  try {
+    const eric = humanTemplates.find((x) => x.name === 'rp_eric');
+    if (eric && clips.rpWalk) t.clips.walk = bakeRetarget(eric.scene, retarget(clips.rpWalk, eric.scene), t.scene);
+    if (eric && clips.rpIdle && t.female) t.clips.idle = bakeRetarget(eric.scene, retarget(clips.rpIdle, eric.scene), t.scene);
+    if (mocap) {
+      const want: ClipName[] = t.clips.idle ? ['run', 'death', 'pickup'] : ['idle', 'run', 'death', 'pickup'];
+      for (const c of want) { const clip = mocap.clips.get(c === 'pickup' ? 'picking_up' : c); if (clip) t.clips[c] = bakeRetarget(mocap.scene, clip, t.scene, c === 'death' || c === 'pickup', c === 'death'); }
+    }
+  } catch (e) { console.warn('bake failed', t.name, e); }
+}
+/** Names of the Indian people models for a role (police, mp, staff ...), optionally only women / only men. */
+export function castNames(role: CastRole, female?: boolean): string[] {
+  return humanTemplates.filter((t) => t.role === role && (female === undefined || !!t.female === female)).map((t) => t.name);
+}
+export function castRole(name: string): CastRole | null { return humanTemplates.find((t) => t.name === name)?.role ?? null; }
+/** Is this person model a woman? (RenderPeople scans and the Indian people models) */
+export function isFemaleModel(name: string): boolean {
+  const t = humanTemplates.find((x) => x.name === name);
+  return t?.female ?? /^rp_(carla|claudia|sophia)$/.test(name);
+}
 
 export async function loadHumanModels(base: string) {
-  const loader = new GLTFLoader();
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const files: [string, Family | null][] = [['mafia', 'hik'], ['rp_eric', 'rp'], ['rp_carla', 'rp'], ['rp_claudia', 'rp'], ['rp_nathan', 'rp'], ['rp_sophia', 'rp'], ['anim_bearded', null]];
   await Promise.all(files.map(async ([f, fam]) => {
     try {
@@ -784,17 +997,36 @@ export async function loadHumanModels(base: string) {
       if (fam) humanTemplates.push({ scene: g.scene, family: fam, name: f, clips: {} });
     } catch (e) { console.warn('human model failed', f, e); }
   }));
+  // the Indian people models: police, Parliament security, MPs in kurta / saree, staff, people on the street
+  try {
+    const list = await (await fetch(`${base}/assets/models/people/people.json`)).json() as { n: string; role: CastRole; f?: number }[];
+    await Promise.all(list.map(async (e) => {
+      try {
+        const g = await loader.loadAsync(`${base}/assets/models/people/${e.n}.glb`);
+        g.scene.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh) return;
+          const mt = m.material as THREE.MeshStandardMaterial;
+          if (mt.map) mt.map.anisotropy = 4;
+          if (mt.alphaTest > 0) mt.alphaToCoverage = true;   // hair cards: soft edges with MSAA
+        });
+        humanTemplates.push({ scene: g.scene, family: 'mx', name: e.n, clips: {}, role: e.role, female: !!e.f, turn: facingTurn(g.scene) });
+      } catch (err) { console.warn('person model failed', e.n, err); }
+    }));
+  } catch (err) { console.warn('people list failed', err); }
   const eric = humanTemplates.find((t) => t.name === 'rp_eric');
   for (const t of humanTemplates) {
     try {
       t.scene.traverse((o) => { if ((o as THREE.Mesh).isMesh) fixOpaque(o as THREE.Mesh); });
+      if (t.family === 'mx') continue;   // baked on first use (bakeCast)
       if (t.family === 'rp') {
         if (clips.rpWalk) t.clips.walk = retarget(clips.rpWalk, t.scene);
         if (clips.rpIdle) t.clips.idle = retarget(clips.rpIdle, t.scene);
       }
       if (mocap) {   // motion-capture pack (Mixamo rig): run + death for everyone, full set for the player
-        const want: ClipName[] = t.family === 'hik' ? ['walk', 'idle', 'run', 'death'] : ['run', 'death'];
-        for (const c of want) { const clip = mocap.clips.get(c); if (clip) t.clips[c] = bakeRetarget(mocap.scene, clip, t.scene, c === 'death'); }
+        // pickup (bend down, stand back up): the second half is how someone knocked down gets back on their feet
+        const want: ClipName[] = t.family === 'hik' ? ['walk', 'idle', 'run', 'death', 'pickup'] : ['run', 'death', 'pickup'];
+        for (const c of want) { const clip = mocap.clips.get(c === 'pickup' ? 'picking_up' : c); if (clip) t.clips[c] = bakeRetarget(mocap.scene, clip, t.scene, c === 'death' || c === 'pickup', c === 'death'); }
       } else if (t.family === 'hik' && eric) {
         if (clips.rpWalk) t.clips.walk = bakeRetarget(eric.scene, retarget(clips.rpWalk, eric.scene), eric.scene === t.scene ? t.scene : t.scene);
       }
@@ -830,7 +1062,7 @@ function facingTurn(scene: THREE.Object3D) {
   return Math.atan2(f.z, f.x);
 }
 /** Bake `clip` (which drives srcScene's own bones) onto tgtScene's skeleton. keepHips: also copy hip height (falls). */
-function bakeRetarget(srcScene: THREE.Object3D, clip: THREE.AnimationClip, tgtScene: THREE.Object3D, keepHips = false): THREE.AnimationClip {
+function bakeRetarget(srcScene: THREE.Object3D, clip: THREE.AnimationClip, tgtScene: THREE.Object3D, keepHips = false, trim = keepHips): THREE.AnimationClip {
   const src = skClone(srcScene), tgt = skClone(tgtScene);
   src.updateMatrixWorld(true); tgt.updateMatrixWorld(true);
   const S = boneMap(src, canon), T = boneMap(tgt, canon);
@@ -888,7 +1120,7 @@ function bakeRetarget(srcScene: THREE.Object3D, clip: THREE.AnimationClip, tgtSc
     times.push(t);
   }
   let dur = clip.duration;
-  if (keepHips) {   // a death clip may loop back to standing: end it where the body has come to rest on the ground
+  if (keepHips && trim) {   // a death clip may loop back to standing: end it where the body has come to rest on the ground
     const ys = hipVals.filter((_, i) => i % 3 === 1);
     let lo = 0; ys.forEach((y, i) => { if (y < ys[lo]) lo = i; });
     const tol = (Math.max(...ys) - ys[lo]) * 0.08;
@@ -931,6 +1163,8 @@ export interface RealHuman {
   root: THREE.Group; mixer: THREE.AnimationMixer | null;
   walk: THREE.AnimationAction | null; idle: THREE.AnimationAction | null; run: THREE.AnimationAction | null; death: THREE.AnimationAction | null;
   walkSpeed: number; runSpeed: number;
+  /** bend down and stand up again (getting up after being knocked over) and the time of its lowest crouch (s) */
+  pickup: THREE.AnimationAction | null; pickupLow: number;
   /** template file it was made from (to build the same person again, e.g. in a driver's seat) */
   name: string;
 }
@@ -942,8 +1176,9 @@ export function humanModel(player = false, name?: string): RealHuman | null {
   if (!humanTemplates.length) return null;
   const named = name ? humanTemplates.filter((t) => t.name === name) : [];
   const pool = named.length ? named : player ? humanTemplates.filter((t) => t.family === 'hik' && t.clips.walk).concat(humanTemplates.filter((t) => t.name === 'rp_eric')).slice(0, 1)
-    : humanTemplates.filter((t) => t.family === 'rp');
+    : humanTemplates.filter((t) => t.family === 'rp' || t.role === 'civil');
   const t = (pool.length ? pool : humanTemplates)[Math.floor(Math.random() * (pool.length || humanTemplates.length))];
+  if (t.family === 'mx') bakeCast(t);
   const inner = skClone(t.scene) as THREE.Object3D;
   inner.traverse((o) => {
     const m = o as THREE.SkinnedMesh;
@@ -952,13 +1187,13 @@ export function humanModel(player = false, name?: string): RealHuman | null {
   inner.updateMatrixWorld(true);
   const bb = new THREE.Box3().setFromObject(inner, true);
   const size = bb.getSize(new THREE.Vector3());
-  const h = player ? 1.8 : 1.58 + Math.random() * 0.24;
+  const h = player ? 1.8 : t.family === 'mx' ? (t.female ? 1.52 + Math.random() * 0.14 : 1.63 + Math.random() * 0.17) : 1.58 + Math.random() * 0.24;
   const s = size.y > 0.01 ? h / size.y : 1;
   inner.scale.multiplyScalar(s);
   inner.position.set(0, -bb.min.y * s, 0);
   const root = new THREE.Group();
   const turn = new THREE.Group();
-  turn.rotation.y = TURN[t.family];   // the game uses +x as forward
+  turn.rotation.y = t.turn ?? TURN[t.family];   // the game uses +x as forward
   turn.add(inner);
   root.add(turn);
   const mixer = new THREE.AnimationMixer(inner);
@@ -966,9 +1201,22 @@ export function humanModel(player = false, name?: string): RealHuman | null {
   const walk = act(t.clips.walk), idle = act(t.clips.idle), run = act(t.clips.run), death = act(t.clips.death);
   for (const a of [walk, idle, run]) if (a) { a.play(); a.time = Math.random() * a.getClip().duration; a.setEffectiveWeight(0); }
   if (death) { death.setLoop(THREE.LoopOnce, 1); death.clampWhenFinished = true; }
+  const pickup = act(t.clips.pickup);
+  if (pickup) { pickup.setLoop(THREE.LoopOnce, 1); pickup.clampWhenFinished = true; }
   const mocapWalk = t.family === 'hik' && !!mocap;
-  return { root, mixer, walk, idle, run, death, walkSpeed: mocapWalk ? 1.45 : 1.35, runSpeed: 4.6, name: t.name };
+  if (t.role) root.userData.role = t.role;
+  return { root, mixer, walk, idle, run, death, pickup, pickupLow: lowestHips(t.clips.pickup), walkSpeed: mocapWalk ? 1.45 : 1.35, runSpeed: 4.6, name: t.name };
 }
+/** Time at which a clip's hips are lowest (the deepest crouch of a pick-up). */
+function lowestHips(c?: THREE.AnimationClip): number {
+  const tr = c?.tracks.find((k) => k.name.endsWith('.position'));
+  if (!tr) return 0;
+  let lo = 0;
+  for (let i = 1; i < tr.times.length; i++) if (tr.values[i * 3 + 1] < tr.values[lo * 3 + 1]) lo = i;
+  return tr.times[lo];
+}
+/** A person's bones by body part ('hips', 'leftarm', 'rightleg', 'head' ...), whatever rig the model uses. */
+export function rigBones(root: THREE.Object3D): Map<string, THREE.Object3D> { return boneMap(root, canon); }
 
 /* --- aiming pose: arms point the gun along the aim direction (applied after the animation) --- */
 export interface ArmRig {
@@ -1107,7 +1355,7 @@ export function aimArms(rig: ArmRig, dir: THREE.Vector3, twoHand: boolean, gunLe
 
 
 /* --- seated drivers: a person posed once (no animation running) to sit at the wheel or on a scooter --- */
-export type SeatKind = 'car' | 'bike' | 'auto' | 'desk';
+export type SeatKind = 'car' | 'bike' | 'auto' | 'desk' | 'lap';
 /** Where a rider's hands and feet go, in the seat's own frame (x forward, y up from the ground, z right). */
 export interface Reach { hands: [THREE.Vector3, THREE.Vector3]; feet: [THREE.Vector3, THREE.Vector3] }
 export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?: string, reach?: Reach): THREE.Object3D | null {
@@ -1125,6 +1373,10 @@ export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?:
   const B = (n: string) => m.get(n);
   const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).normalize();
   const point = (a: string, b: string, d: THREE.Vector3) => { const x = B(a), y = B(b); if (x && y) pointBone(x, y, d, 1); };
+  // standing pose (for getting in / out of a car: see sitBlend)
+  const sitBones = [...new Set(m.values())];
+  const q0 = sitBones.map((b) => b.quaternion.clone());
+  const hp0 = B('hips')?.getWorldPosition(new THREE.Vector3()) ?? new THREE.Vector3(0, 0.95, 0);
   // +x forward, +y up, +z the person's right
   const bike = kind === 'bike';
   point('spine', 'spine1', V(bike ? 0.35 : -0.12, 1, 0));
@@ -1133,9 +1385,10 @@ export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?:
     point(`${side}leg`, `${side}foot`, bike ? V(0.05, -1, sz * 0.05) : V(0.8, -0.62, 0));   // feet forward on the pedals, above the floor
     point(`${side}foot`, `${side}toebase`, V(1, -0.15, 0));
     // at a desk: elbows in at the sides, forearms resting on the desk top, hands towards each other
-    const desk = kind === 'desk';
-    point(`${side}arm`, `${side}forearm`, bike ? V(0.75, -0.45, sz * 0.28) : desk ? V(0.3, -1, sz * 0.12) : V(0.55, -0.6, sz * 0.1));
-    point(`${side}forearm`, `${side}hand`, bike ? V(1, -0.2, sz * 0.05) : desk ? V(1, 0.02, -sz * 0.32) : V(1, 0.18, -sz * 0.18));
+    // 'lap' (a sofa, a chair with no desk): upper arms down by the sides, hands resting on the thighs
+    const desk = kind === 'desk', lap = kind === 'lap';
+    point(`${side}arm`, `${side}forearm`, bike ? V(0.75, -0.45, sz * 0.28) : desk ? V(0.3, -1, sz * 0.12) : lap ? V(0.18, -1, sz * 0.1) : V(0.55, -0.6, sz * 0.1));
+    point(`${side}forearm`, `${side}hand`, bike ? V(1, -0.2, sz * 0.05) : desk ? V(1, 0.02, -sz * 0.32) : lap ? V(1, -0.42, -sz * 0.12) : V(1, 0.18, -sz * 0.18));
   }
   root.updateMatrixWorld(true);
   const hips = B('hips');
@@ -1144,6 +1397,7 @@ export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?:
   root.position.set(-hp.x, hipY - hp.y, -hp.z);
   holder.add(root);
   holder.userData.shared = true;   // geometry is shared with the people templates: never dispose
+  holder.userData.look = hm.name;  // which person this is (someone climbing out keeps their own look)
   if (reach) {
     // hands round the grips (elbows bent, out and down), feet on the pegs (knees forward and a little out)
     holder.updateMatrixWorld(true);
@@ -1157,7 +1411,36 @@ export function seatedHuman(kind: SeatKind, hipY: number, player = false, name?:
     }
     holder.updateMatrixWorld(true);
   }
+  // getting in / out: standing (k 0), sat on the seat edge with the shins down and hands on the knees (k 1),
+  // seated (k 2). Bone rotations are blended between them by sitBlend.
+  if (!reach) {
+    const q1 = sitBones.map((b) => b.quaternion.clone());
+    holder.updateMatrixWorld(true);
+    for (const [side, sz] of [['left', -1], ['right', 1]] as const) {
+      point(`${side}leg`, `${side}foot`, V(0.14, -1, sz * 0.05));
+      point(`${side}foot`, `${side}toebase`, V(1, -0.12, 0));
+      point(`${side}arm`, `${side}forearm`, V(0.3, -1, sz * 0.22));
+      point(`${side}forearm`, `${side}hand`, V(1, -0.45, -sz * 0.08));
+    }
+    const qE = sitBones.map((b) => b.quaternion.clone());
+    sitBones.forEach((b, i) => b.quaternion.copy(q1[i]));
+    holder.updateMatrixWorld(true);
+    holder.userData.sit = { bones: sitBones, q0, qE, q1, r0: new THREE.Vector3(-hp0.x, 0, -hp0.z), r1: root.position.clone(), k: 2 };
+  }
   return holder;
+}
+/**
+ * Pose a seated person (from seatedHuman) between standing (k 0, feet at the holder's y 0, hips over its origin),
+ * sitting on the seat edge (k 1) and fully seated (k 2). Used for climbing in and out of cars.
+ */
+export function sitBlend(holder: THREE.Object3D, k: number) {
+  const S = holder.userData.sit as { bones: THREE.Object3D[]; q0: THREE.Quaternion[]; qE: THREE.Quaternion[]; q1: THREE.Quaternion[]; r0: THREE.Vector3; r1: THREE.Vector3; k: number } | undefined;
+  if (!S || S.k === k) return;
+  S.k = k = Math.max(0, Math.min(2, k));
+  const a = k <= 1 ? S.q0 : S.qE, b = k <= 1 ? S.qE : S.q1, u = k <= 1 ? k : k - 1;
+  for (let i = 0; i < S.bones.length; i++) S.bones[i].quaternion.slerpQuaternions(a[i], b[i], u);
+  // hips drop onto the seat in the first half of the sit (knees bend), then stay
+  holder.children[0]?.position.lerpVectors(S.r0, S.r1, Math.min(1, k));
 }
 
 /* ================= uniforms: the same real people, dressed for the job ================= */
@@ -1205,36 +1488,95 @@ function heightMap(m: THREE.Mesh, S = 256): HTMLCanvasElement | null {
   return cv;
 }
 const dressMats = new Map<string, THREE.Material>();
+/** Which pixels of a person's texture are clothes (dress-independent, so worked out once per texture):
+    pixel index, brightness 0..1, upper body (1) or legs (0). */
+interface DressMask { W: number; H: number; idx: Uint32Array; lum: Float32Array; up: Uint8Array }
+const dressMasks = new Map<string, DressMask | null>();
+const maskJobs = new Map<string, Generator<void, DressMask | null>>();
+function* maskSteps(m: THREE.Mesh, mat: THREE.MeshStandardMaterial): Generator<void, DressMask | null> {
+  const img = mat.map?.image as CanvasImageSource & { width: number; height: number } | undefined;
+  const hm = heightMap(m);
+  if (!img || !hm) return null;
+  yield;
+  const W = Math.min(1024, img.width), H = Math.min(1024, img.height);
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const c = cv.getContext('2d', { willReadFrequently: true })!;
+  c.drawImage(img, 0, 0, W, H);
+  const p = c.getImageData(0, 0, W, H).data;
+  const hc = hm.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, hm.width, hm.height).data, HS = hm.width;
+  const colOf = new Int32Array(W); for (let x = 0; x < W; x++) colOf[x] = Math.floor((x / W) * HS);
+  const idx = new Uint32Array(W * H), lum = new Float32Array(W * H), up = new Uint8Array(W * H);
+  let n = 0;
+  for (let y = 0; y < H; y++) {
+    if ((y & 31) === 31) yield;
+    const row = Math.floor((y / H) * HS) * HS;
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      const hh = hc[(row + colOf[x]) * 4];
+      if (hh < 3) continue;                       // not on the body
+      const h = (hh - 3) / 250;
+      if (h > 0.84 || h < 0.07) continue;         // head / hair, shoes
+      const r = p[i], g = p[i + 1], b = p[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      const skin = r > 70 && g > 35 && b > 18 && r > g && g >= b * 0.85 && r - b > 28 && mx - mn > 22 && r - g < 90;
+      if (skin && (h > 0.62 || h < 0.5)) continue;  // hands, arms, face kept (shirt band can't be mistaken for skin much)
+      idx[n] = i; lum[n] = (0.3 * r + 0.59 * g + 0.11 * b) / 255; up[n] = h >= 0.5 ? 1 : 0; n++;
+    }
+  }
+  return { W, H, idx: idx.slice(0, n), lum: lum.slice(0, n), up: up.slice(0, n) };
+}
+function dressMask(m: THREE.Mesh, mat: THREE.MeshStandardMaterial): DressMask | null {
+  const known = dressMasks.get(mat.uuid);
+  if (known !== undefined) return known;
+  const job = maskJobs.get(mat.uuid) ?? maskSteps(m, mat);
+  let st = job.next(); while (!st.done) st = job.next();
+  maskJobs.delete(mat.uuid); dressMasks.set(mat.uuid, st.value);
+  return st.value;
+}
+/** Work out the clothes masks of every loaded person model in the background, `budgetMs` a frame (so the first
+    uniformed driver or guard of each model costs a few ms instead of ~50 ms). True when all are done. */
+let maskQueue: [THREE.Mesh, THREE.MeshStandardMaterial][] | null = null;
+export function prepareDressMasks(budgetMs: number): boolean {
+  if (!maskQueue) {
+    maskQueue = [];
+    for (const t of humanTemplates) if (t.family !== 'mx') t.scene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      for (const mat of (Array.isArray(m.material) ? m.material : [m.material]) as THREE.MeshStandardMaterial[]) if (mat.map) maskQueue!.push([m, mat]);
+    });
+  }
+  const t0 = performance.now();
+  while (maskQueue.length && performance.now() - t0 < budgetMs) {
+    const [m, mat] = maskQueue[0];
+    if (dressMasks.has(mat.uuid)) { maskQueue.shift(); continue; }
+    let job = maskJobs.get(mat.uuid);
+    if (!job) maskJobs.set(mat.uuid, job = maskSteps(m, mat));
+    const st = job.next();
+    if (st.done) { maskJobs.delete(mat.uuid); dressMasks.set(mat.uuid, st.value); maskQueue.shift(); }
+  }
+  return !maskQueue.length;
+}
 /** Recolour the clothes in a person's texture (skin, hair and shoes kept): shirt (and trousers) in the uniform colour. */
 function dressMaterial(m: THREE.Mesh, mat: THREE.MeshStandardMaterial, d: Dress): THREE.Material {
   const key = mat.uuid + d;
   const hit = dressMats.get(key);
   if (hit) return hit;
   const img = mat.map?.image as CanvasImageSource & { width: number; height: number } | undefined;
-  const hm = heightMap(m);
-  if (!img || !hm) { const c = mat.clone(); c.color.setHex(DRESS[d].top); dressMats.set(key, c); return c; }
-  const W = Math.min(1024, img.width), H = Math.min(1024, img.height);
+  const mk = img ? dressMask(m, mat) : null;
+  if (!img || !mk) { const c = mat.clone(); c.color.setHex(DRESS[d].top); dressMats.set(key, c); return c; }
+  const { W, H } = mk;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const c = cv.getContext('2d', { willReadFrequently: true })!;
   c.drawImage(img, 0, 0, W, H);
   const px = c.getImageData(0, 0, W, H), p = px.data;
-  const hc = hm.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, hm.width, hm.height).data, HS = hm.width;
   const D = DRESS[d], top = new THREE.Color(D.top), bot = D.bottom !== null ? new THREE.Color(D.bottom) : null;
   const brand = d === 'zomato' || d === 'swiggy' || d === 'rapido';
   const T = [top.r, top.g, top.b].map((x) => Math.pow(x, 1 / 2.2) * 255), B = bot ? [bot.r, bot.g, bot.b].map((x) => Math.pow(x, 1 / 2.2) * 255) : null;
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const i = (y * W + x) * 4;
-    const hh = hc[((Math.floor((y / H) * HS)) * HS + Math.floor((x / W) * HS)) * 4];
-    if (hh < 3) continue;                       // not on the body
-    const h = (hh - 3) / 250;
-    if (h > 0.84 || h < 0.07) continue;         // head / hair, shoes
-    const r = p[i], g = p[i + 1], b = p[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-    const skin = r > 70 && g > 35 && b > 18 && r > g && g >= b * 0.85 && r - b > 28 && mx - mn > 22 && r - g < 90;
-    if (skin && (h > 0.62 || h < 0.5)) continue;  // hands, arms, face kept (shirt band can't be mistaken for skin much)
-    const lum = (0.3 * r + 0.59 * g + 0.11 * b) / 255;
-    const upper = h >= 0.5, C = upper ? T : B;
+  const { idx, lum, up } = mk;
+  for (let q = 0; q < idx.length; q++) {
+    const C = up[q] ? T : B;
     if (!C) continue;
-    const k = brand ? clamp(0.62 + lum * 0.5, 0.55, 1.0) : clamp(0.55 + lum * 0.9, 0.45, 1.25);
+    const l = lum[q], i = idx[q];
+    const k = brand ? clamp(0.62 + l * 0.5, 0.55, 1.0) : clamp(0.55 + l * 0.9, 0.45, 1.25);
     p[i] = Math.min(255, C[0] * k); p[i + 1] = Math.min(255, C[1] * k); p[i + 2] = Math.min(255, C[2] * k);
   }
   c.putImageData(px, 0, 0);

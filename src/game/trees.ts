@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';   // models are meshopt-compressed (tools/compress-glb.mjs)
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MeshoptSimplifier } from 'meshoptimizer';
 
@@ -11,7 +12,7 @@ let parts: { geo: THREE.BufferGeometry; mat: THREE.Material }[] = [];
 export async function loadTree(base: string) {
   try {
     await MeshoptSimplifier.ready.catch(() => undefined);
-    const g = await new GLTFLoader().loadAsync(`${base}/assets/models/acacia.glb`);
+    const g = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(`${base}/assets/models/acacia.glb`);
     g.scene.updateMatrixWorld(true);
     const list: { geo: THREE.BufferGeometry; mat: THREE.Material }[] = [];
     g.scene.traverse((o) => {

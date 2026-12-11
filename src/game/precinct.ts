@@ -9,22 +9,29 @@
  */
 import * as THREE from 'three';
 import { Human } from './people';
-import { crowdNames, seatedHuman, humanModel, findArms, armIK, type ArmRig } from './models';
-import { mpOutfit, seatedBake, wearOutfit, staffOutfit, isFemale, sizeTo, sariDrape, type Outfit } from './attire';
+import { seatedHuman, humanModel, findArms, armIK, castNames, type ArmRig } from './models';
+import { seatedBake, wearOutfit, isFemale, sizeTo, sariDrape, mpLook, staffLook, civilLook, type Outfit, type Look } from './attire';
 import type { Estate } from './parliament';
+import type { Wing, WingRoom, Seat } from './wings';
 import type { World } from './world';
 import { pointInPoly, type P2 } from './util';
 
 interface Host {
   scene: THREE.Scene; world: World; t: number; camera: THREE.PerspectiveCamera;
   hiddenAt(x: number, z: number, far?: number): boolean;
+  assembly?: { houses: { shown: boolean; cx: number; cz: number }[] } | null;
 }
 const FLOOR = 0.13;
 const V1 = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
 const W = (b: THREE.Object3D) => b.getWorldPosition(new THREE.Vector3());
 
 /** a person in a given look: a Human whose model is swapped to `name`, sized and dressed */
-function person(name: string | null, o: Outfit | null, L?: number): Human | null {
+function person(name: string | null, o: Outfit | null, L?: number): Human | null;
+function person(look: Look, L?: number): Human | null;
+function person(a: string | null | Look, b?: Outfit | null | number, c?: number): Human | null {
+  const look = a && typeof a === 'object' ? a : null;
+  const name = look ? look.name : a as string | null, o = look ? look.o : b as Outfit | null, L = look ? b as number | undefined : c;
+  Human.nextModel = name;   // built as this person straight away (not a random one first, then swapped)
   const hu = new Human();
   if (!hu.real) return null;
   if (name && hu.real.name !== name) {
@@ -52,8 +59,12 @@ function handMic(color: number) {
   return g;
 }
 
-interface Walker { hu: Human; at: number; path: P2[]; pi: number; wait: number; speed: number; to: number }
+interface Walker { hu: Human; at: number; path: P2[]; pi: number; wait: number; speed: number; to: number; want?: number }
 interface Office { c: P2; built: number; group: THREE.Group; staff: Human | null; visitor: THREE.Object3D | null; vt: number }
+/** the people of one room off the corridors: seated copies (near and light sets), the staff on their feet */
+interface RoomLife { r: WingRoom; wing: Wing; state: 0 | 1 | 2; group: THREE.Group; near: THREE.InstancedMesh[]; far: THREE.InstancedMesh[];
+  todo: { look: PoolLook; seats: Seat[] }[]; staff: Human[]; standTodo: number }
+interface PoolLook extends Look { L: number }
 
 export class Precinct {
   private group = new THREE.Group();
@@ -64,6 +75,9 @@ export class Precinct {
     cams: { hu: Human; rig: ArmRig | null; h: number }[]; on: boolean; t: number; next: number;
   } | null = null;
   private walkers: Walker[] = [];
+  private rooms: RoomLife[] = [];
+  private pools: Record<'member' | 'staff' | 'civil', PoolLook[]> | null = null;
+  private warm: [PoolLook, 'desk' | 'lap'][] | null = null; private warmT = 0;
   private paths = new Map<string, P2[] | null>();
   private queue: [number, number][] = [];
   private job: { a: number; b: number; it: Generator<void, P2[] | null> } | null = null;
@@ -72,7 +86,7 @@ export class Precinct {
   constructor(private g: Host, private estate: Estate) {}
 
   build() {
-    const t0 = performance.now(), E = this.estate, names = crowdNames();
+    const t0 = performance.now(), E = this.estate, names = castNames('mp');
     if (!names.length) return;
     this.g.scene.add(this.group);
     const sp = E.staffSpots.map((s) => s.p);
@@ -80,6 +94,10 @@ export class Precinct {
     this.buildGalleries(names);
     for (const o of E.offices) { const g = new THREE.Group(); g.visible = false; this.group.add(g); this.offices.push({ c: o.c, built: 0, group: g, staff: null, visitor: null, vt: 0 }); }
     this.buildMedia(names);
+    for (const w of E.wings) for (const r of w.rooms) if (r.seats.length || r.stand.length) {
+      const g = new THREE.Group(); g.visible = false; this.group.add(g);
+      this.rooms.push({ r, wing: w, state: 0, group: g, near: [], far: [], todo: [], staff: [], standTodo: r.stand.length });
+    }
     this.buildMs = performance.now() - t0;
   }
 
@@ -90,12 +108,11 @@ export class Precinct {
       const seats = E.galleries.filter((s) => pointInPoly(s.x, s.z, c.room));
       if (!seats.length) continue;
       const group = new THREE.Group(); group.visible = false; this.group.add(group);
-      const NV = 8, vars: { name: string; o: Outfit; L: number }[] = [];
+      const NV = 10, vars: { name: string; o: Outfit | null; L: number }[] = [];
       for (let i = 0; i < NV; i++) {
-        const name = names[(i * 3 + (c.kind === 'lok' ? 0 : 1)) % names.length];
-        // the press in everyday clothes (shirts, kurtas), visitors in their best
-        const o: Outfit = i < 3 ? { g: 'staff', main: [0xdfe7f0, 0xf2efe6, 0xcfd8c8][i], second: [0x2b3442, 0x3b3226, 0x1d1d21][i], skin: 1 + (i % 3), hair: 0x120f0d } : mpOutfit(name);
-        vars.push({ name, o, L: (isFemale(name) ? 0.56 : 0.6) * (0.96 + Math.random() * 0.08) });
+        // the press in everyday clothes, visitors in their best (sarees, kurtas)
+        const { name, o } = i < 4 ? civilLook(Math.random, i === 3) : i < 6 ? staffLook() : mpLook(Math.random, i % 2 === 0);
+        vars.push({ name, o, L: (isFemale(name) ? 0.56 : 0.6) * [0.96, 1, 1.04][Math.floor(Math.random() * 3)] });
       }
       const pick = seats.map((s) => (Math.random() < (s.press ? 0.72 : 0.5) ? Math.floor(Math.random() * NV) : -1));
       const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), S = new THREE.Vector3(1, 1, 1);
@@ -121,16 +138,17 @@ export class Precinct {
   private buildOffice(i: number, names: string[]) {
     const o = this.estate.offices[i], of = this.offices[i];
     of.built++;
-    const nm = names[(i * 5 + 2) % names.length], fem = isFemale(nm);
-    const minister = of.built === 1 ? seatedHuman('desk', 0.6, false, nm) : null;
+    const ml = mpLook(Math.random, i % 3 === 1);
+    if (ml.o && ml.o.g === 'kurta') ml.o = { ...ml.o, g: 'jacket' };   // ministers at the desk: Nehru jacket
+    const minister = of.built === 1 ? seatedHuman('desk', 0.6, false, ml.name) : null;
     if (minister) {
-      wearOutfit(minister.children[0], fem ? { ...mpOutfit(nm), g: 'sari' } : { ...mpOutfit(nm), g: i % 2 ? 'bandhgala' : 'jacket' });
+      wearOutfit(minister.children[0], ml.o);
       minister.position.set(o.seat[0], FLOOR, o.seat[1]); minister.rotation.y = o.face;
       of.group.add(minister);
     }
     // the private secretary standing by the desk with the day's files
     if (of.built !== 2) return;
-    const st = person(names[(i * 7 + 4) % names.length], i % 3 === 2 ? { ...staffOutfit(), g: 'bandhgala', main: 0x23283a } : staffOutfit());
+    const st = person(staffLook(Math.random, i % 3 === 2));
     if (st) {
       st.group.position.set(o.staff[0], FLOOR, o.staff[1]);
       st.group.rotation.y = -Math.atan2(o.seat[1] - o.staff[1], o.seat[0] - o.staff[0]);
@@ -142,13 +160,101 @@ export class Precinct {
     const o = this.estate.offices[i], of = this.offices[i];
     if (of.visitor) { of.group.remove(of.visitor); of.visitor = null; }
     if (!on) return;
-    const nm = names[Math.floor(Math.random() * names.length)];
-    const v = seatedHuman('desk', 0.6, false, nm);
+    const vl = Math.random() < 0.6 ? mpLook() : civilLook();
+    const v = seatedHuman('desk', 0.6, false, vl.name);
     if (!v) return;
-    wearOutfit(v.children[0], mpOutfit(nm));
+    wearOutfit(v.children[0], vl.o);
     const p = o.visit[Math.floor(Math.random() * o.visit.length)];
     v.position.set(p[0], FLOOR - 0.08, p[1]); v.rotation.y = -Math.atan2(o.n[1], o.n[0]);
     of.group.add(v); of.visitor = v;
+  }
+
+  /* ---------------- rooms off the corridors (committee rooms, library, cafeteria, press room, lounges) ---------------- */
+  private pool() {
+    if (this.pools) return this.pools;
+    const sz = (l: Look): PoolLook => ({ ...l, L: (isFemale(l.name) ? 0.56 : 0.6) * [0.96, 1, 1.04][Math.floor(Math.random() * 3)] });
+    return (this.pools = {
+      member: Array.from({ length: 10 }, (_, i) => sz(mpLook(Math.random, i % 3 === 0))),
+      staff: Array.from({ length: 4 }, (_, i) => sz(staffLook(Math.random, i === 0))),
+      civil: Array.from({ length: 5 }, (_, i) => sz(civilLook(Math.random, i === 4))),
+    });
+  }
+  /** who sits where: decided once, the first time the camera comes near (a committee not meeting stays empty) */
+  private planRoom(rl: RoomLife) {
+    const r = rl.r, P = this.pool();
+    const fill = r.kind === 'committee' ? (r.no % 3 === 2 ? 0 : 0.85) : r.kind === 'library' ? 0.4 : r.kind === 'cafeteria' ? 0.45 : r.kind === 'press' ? 0.6 : 0.85;
+    const by = new Map<PoolLook, Seat[]>();
+    for (const s of r.seats) {
+      const always = r.kind === 'committee' && fill > 0 && (s.role === 'chair' || s.role === 'staff');
+      if (!always && Math.random() >= fill) continue;
+      const list = s.role === 'staff' ? P.staff : s.role === 'civil' ? P.civil : P.member;
+      const look = list[Math.floor(Math.random() * list.length)];
+      if (!by.has(look)) by.set(look, []);
+      by.get(look)!.push(s);
+    }
+    rl.todo = [...by].map(([look, seats]) => ({ look, seats }));
+    if (r.kind === 'committee' && fill === 0) rl.standTodo = 0;
+  }
+  /** one look's seats of a room: its seated copies, both the full and the light set */
+  private seatGroup(rl: RoomLife, look: PoolLook, seats: Seat[]) {
+    const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), S = new THREE.Vector3(1, 1, 1);
+    for (const lap of [false, true]) {
+      const mine = seats.filter((s) => !!s.lap === lap);
+      if (!mine.length) continue;
+      for (const part of seatedBake(look.name, look.o, look.L, 0.6, lap ? 'lap' : 'desk')) for (const far of [false, true]) {
+        const im = new THREE.InstancedMesh(far ? part.far : part.mid, part.mat, mine.length);
+        mine.forEach((s, k) => {
+          Q.setFromAxisAngle(UP, Math.atan2(-s.fz, s.fx));
+          M.compose(V1.set(s.x, s.y + 0.06 - 0.6, s.z), Q, S);
+          im.setMatrixAt(k, M);
+        });
+        im.castShadow = false; im.visible = far;
+        (far ? rl.far : rl.near).push(im); rl.group.add(im);
+      }
+    }
+  }
+  /** bake the pool's seated people ahead, one every 0.3 s while the camera is around (no hitch at a room's door) */
+  private prewarm(dt: number) {
+    if ((this.warmT -= dt) > 0) return;
+    this.warmT = 0.3;
+    if (!this.warm) { const P = this.pool(); this.warm = [...P.member.map((l) => [l, 'desk'] as [PoolLook, 'desk']), ...P.staff.map((l) => [l, 'desk'] as [PoolLook, 'desk']),
+      ...P.civil.map((l) => [l, 'desk'] as [PoolLook, 'desk']), ...P.member.map((l) => [l, 'lap'] as [PoolLook, 'lap'])]; }
+    const w = this.warm.shift();
+    if (w) seatedBake(w[0].name, w[0].o, w[0].L, 0.6, w[1]);
+  }
+  /** the wing corridor or room the camera is in, if any (set each frame) */
+  private at: { w: Wing; room: WingRoom | null } | null = null;
+  private locate(cam: THREE.Vector3) {
+    this.at = null;
+    for (const w of this.estate.wings) {
+      if (pointInPoly(cam.x, cam.z, w.rect)) { this.at = { w, room: null }; return; }
+      for (const r of w.rooms) if (pointInPoly(cam.x, cam.z, r.rect)) { this.at = { w, room: r }; return; }
+    }
+  }
+  private inWing(x: number, z: number, w: Wing) { return pointInPoly(x, z, w.rect) || w.rooms.some((r) => pointInPoly(x, z, r.rect)); }
+  private updateRooms(dt: number, cam: THREE.Vector3) {
+    if (this.warm === null || this.warm.length) this.prewarm(dt);
+    let work = 0;
+    for (const rl of this.rooms) {
+      const r = rl.r, d = Math.hypot(cam.x - r.c[0], cam.z - r.c[1]);
+      if (d < 32 && work === 0) {
+        if (rl.state === 0) { this.planRoom(rl); rl.state = 1; work++; }
+        else if (rl.todo.length) { const t = rl.todo.shift()!; this.seatGroup(rl, t.look, t.seats); work++; }
+        else if (rl.standTodo > 0) {
+          const st = r.stand[r.stand.length - rl.standTodo--], hu = person(staffLook(Math.random, r.kind === 'library'));
+          if (hu) { hu.group.position.set(st.p[0], FLOOR, st.p[1]); hu.group.rotation.y = -Math.atan2(st.f[1], st.f[0]); rl.group.add(hu.group); rl.staff.push(hu); }
+          work++;
+        } else rl.state = 2;
+      }
+      // walls all round: seen from inside it, at its door, or through its door from its own corridor
+      const inside = pointInPoly(cam.x, cam.z, r.rect) || Math.hypot(cam.x - r.door[0], cam.z - r.door[1]) < 3;
+      rl.group.visible = inside || (d < 24 && this.at?.w === rl.wing && !this.at.room);
+      if (!rl.group.visible) continue;
+      // fuller copies only when the camera is in the room (or at its door), the light copies otherwise
+      for (const im of rl.near) im.visible = inside;
+      for (const im of rl.far) im.visible = !inside;
+      for (const hu of rl.staff) hu.animate(dt, 0);
+    }
   }
 
   /* ---------------- the media point ---------------- */
@@ -159,6 +265,7 @@ export class Precinct {
     const reps: NonNullable<Precinct['media']>['reps'] = [], cams: NonNullable<Precinct['media']>['cams'] = [];
     const colors = [0xd32f2f, 0x1565c0, 0xf9a825, 0x2e7d32, 0x6a1b9a, 0xef6c00];
     m.reporters.forEach((r, i) => {
+      Human.nextModel = civilLook(Math.random, i % 3 === 1).name || null;
       const hu = new Human();           // the press in their own everyday clothes
       if (!hu.real) return;
       hu.group.position.set(r.x, 0.06, r.z); hu.group.rotation.y = -r.h;
@@ -166,14 +273,14 @@ export class Precinct {
       reps.push({ hu, rig: findArms(hu.real.root), mic, up: 0 });
     });
     for (const c of m.cams) {
+      Human.nextModel = civilLook(Math.random, false).name || null;   // camera crews
       const hu = new Human();
       if (!hu.real) continue;
       hu.group.position.set(c.x, 0.06, c.z); hu.group.rotation.y = -c.h;
       group.add(hu.group);
       cams.push({ hu, rig: findArms(hu.real.root), h: c.h });
     }
-    const nm = names[Math.floor(Math.random() * names.length)];
-    const speaker = person(nm, mpOutfit(nm));
+    const speaker = person(mpLook());
     if (speaker) {
       speaker.group.position.set(m.speaker[0], 0.06, m.speaker[1]);
       speaker.group.rotation.y = -Math.atan2(m.dz, m.dx);
@@ -326,9 +433,7 @@ export class Precinct {
     if (S.length < 2) return;
     {
       const i = this.hired - 1;
-      const nm = names[(i * 3 + 1) % names.length];
-      const o: Outfit = i < 4 ? staffOutfit() : i < 6 ? { ...staffOutfit(), g: 'bandhgala', main: [0x23283a, 0x2a2f38][i % 2] } : mpOutfit(nm);
-      const hu = person(nm, o);
+      const hu = person(i < 4 ? staffLook() : i < 6 ? staffLook(Math.random, true) : mpLook());
       if (!hu) return;
       const at = i % S.length;
       hu.group.position.set(S[at].p[0], FLOOR, S[at].p[1]);
@@ -340,17 +445,21 @@ export class Precinct {
     const S = this.estate.staffSpots;
     for (const w of this.walkers) {
       const g = w.hu.group;
-      const seen = Math.hypot(g.position.x - cam.x, g.position.z - cam.z) < 70;
+      // from a wing: only the ones in it (the rest are behind walls)
+      const seen = Math.hypot(g.position.x - cam.x, g.position.z - cam.z) < 70 && (!this.at || this.inWing(g.position.x, g.position.z, this.at.w));
       g.visible = seen;
       if (w.to < 0) {
         w.wait -= dt;
         if (seen) w.hu.animate(dt, 0);
         if (w.wait > 0) continue;
         // where next: another spot, preferably a different kind of place
-        const b = Math.floor(Math.random() * S.length);
+        // a way still being worked out: wait for that one (asking for a new place every time only grew the queue,
+        // and the path searches then ran every frame for minutes)
+        const b = w.want ?? Math.floor(Math.random() * S.length);
         if (b === w.at) continue;
         const p = this.route(w.at, b);
-        if (p === undefined) { w.wait = 0.5; continue; }
+        if (p === undefined) { w.want = b; w.wait = 0.5; continue; }
+        w.want = undefined;
         if (!p) { w.wait = 2; continue; }
         w.to = b; w.path = p; w.pi = 1;
         continue;
@@ -375,10 +484,12 @@ export class Precinct {
   /* ---------------- every frame ---------------- */
   update(dt: number) {
     if (!this.estate.chambers.length) return;
-    const cam = this.g.camera.position, names = crowdNames();
+    const cam = this.g.camera.position, names = castNames('mp');
     const dC = Math.hypot(cam.x - this.centre[0], cam.z - this.centre[1]);
-    // galleries: only from inside the House or near its doors
-    for (const gl of this.gal) gl.group.visible = Math.hypot(cam.x - gl.cx, cam.z - gl.cz) < 45;
+    if (dC < 160) this.locate(cam); else this.at = null;
+    // galleries: with their House (drawn from inside it or at its doors), else from close by
+    const H = this.g.assembly?.houses;
+    for (const gl of this.gal) gl.group.visible = H ? H.some((h) => h.shown && Math.hypot(h.cx - gl.cx, h.cz - gl.cz) < 60) : Math.hypot(cam.x - gl.cx, cam.z - gl.cz) < 45;
     // offices: built on the first visit, drawn when the camera is close
     let builds = 0;
     this.offices.forEach((of, i) => {
@@ -389,11 +500,13 @@ export class Precinct {
       of.vt -= dt;
       if (of.vt <= 0 && d > 18 && d < 70 && builds++ === 0) { of.vt = 40 + Math.random() * 60; if (of.built >= 2) this.officeVisitor(i, names, Math.random() < 0.6); }
     });
+    if (this.rooms.length && dC < 140) this.updateRooms(dt, cam);
+    else for (const rl of this.rooms) rl.group.visible = false;
     // the media point
     if (this.media) {
       const m = this.estate.media!;
       const d = Math.hypot(cam.x - m.mic[0], cam.z - m.mic[1]);
-      this.media.group.visible = d < 110;
+      this.media.group.visible = d < 110 && !this.at;   // out on the lawns: not seen from a wing's rooms
       this.updateMedia(dt, d < 70);
     }
     // corridor staff: hired when the camera first comes near the building, moved while it is near
