@@ -15,11 +15,12 @@ export const HERO = { name: 'Puneet Superstar', line: 'Born in the lanes of Old 
 
 /* ---------------------------------------------------------------- shared bits */
 
-export function Wordmark({ size = 'l' }: { size?: 's' | 'l' }) {
+export function Wordmark({ size = 'l', heading }: { size?: 's' | 'l'; heading?: boolean }) {
+  const Title = heading ? 'h1' : 'div';   // the loading screen carries the page's one main heading
   return (
     <div className={`wordmark ${size}`}>
       <div className="wm-kicker">NEW DELHI</div>
-      <div className="wm-title">DELHI <span>OVERDRIVE</span></div>
+      <Title className="wm-title">DELHI <span>OVERDRIVE</span></Title>
       <div className="wm-rule" />
     </div>
   );
@@ -27,6 +28,11 @@ export function Wordmark({ size = 'l' }: { size?: 's' | 'l' }) {
 
 export function DevCredit() {
   return <div className="devcredit">Developed by <b>Puneet</b></div>;
+}
+
+/** Opens in a new tab so the game keeps loading. Also how search engines reach the information pages. */
+function AboutLink() {
+  return <a className="linkbtn" href="/delhi-game" target="_blank" rel="noopener">About the game</a>;
 }
 
 /* ---------------------------------------------------------------- loading */
@@ -80,7 +86,7 @@ export function LoadingScreen({ prog, leaving }: { prog: LoadProgress | null; le
         {!clips.length && <div className="ls-empty" />}
       </div>
       <div className="ls-scrim" />
-      <div className="ls-top"><Wordmark size="s" /></div>
+      <div className="ls-top"><Wordmark size="s" heading /><p className="ls-about">Free open-world driving game set in New Delhi</p></div>
       {clip && <div className="ls-place" key={clip.place}><div>{clip.place}</div><small>{clip.sub}</small></div>}
       <div className="ls-bottom">
         <div className="ls-tip"><span>TIP</span>{TIPS[tip]}</div>
@@ -92,7 +98,7 @@ export function LoadingScreen({ prog, leaving }: { prog: LoadProgress | null; le
           {STAGES.map((s) => <li key={s.id} className={prog?.state[s.id] ?? 'wait'}>{s.label}</li>)}
         </ol>
         <div className="ls-bar"><i style={{ transform: `scaleX(${(prog?.overall ?? 0).toFixed(4)})` }} /></div>
-        <div className="ls-foot"><DevCredit /><span>Map data © OpenStreetMap contributors</span></div>
+        <div className="ls-foot"><DevCredit /><span><AboutLink /> · Map data © OpenStreetMap contributors</span></div>
       </div>
     </div>
   );
@@ -133,7 +139,7 @@ export function GpuNotice({ cap, fatal, onRetry, onContinue, checking }: { cap: 
           <button data-nav className="btn primary" onClick={onRetry} disabled={checking}>{checking ? 'Checking…' : 'Check again'}</button>
           {onContinue && <button data-nav className="btn" onClick={onContinue}>Continue anyway with Low settings</button>}
         </div>
-        <div className="gn-foot"><DevCredit /></div>
+        <div className="gn-foot"><DevCredit /><AboutLink /></div>
       </div>
     </div>
   );
@@ -179,7 +185,7 @@ export interface MenuProps {
   onNew: () => void;
   onSettings: () => void;
   onControls: () => void;
-  onCredits: () => void;
+  onPlayer?: () => void; onCredits: () => void;
   onSupport: () => void;
   /** ask before replacing a save (off for browser automation, whose tools click #play once) */
   confirmNew: boolean;
@@ -218,7 +224,7 @@ export function MainMenu(p: MenuProps) {
       <div className="mm-foot">
         <DevCredit />
         <div className="mm-hints"><span className="kb-hint"><kbd>↑</kbd><kbd>↓</kbd> Select <kbd>Enter</kbd> Confirm</span><span className="pad-hint"><i className="pb">A</i> Select <i className="pb b">B</i> Back</span></div>
-        <div className="mm-legal">Map data © OpenStreetMap contributors · <button className="linkbtn" onClick={p.onCredits}>Credits</button></div>
+        <div className="mm-legal"><AboutLink /> · Map data © OpenStreetMap contributors · <button className="linkbtn" onClick={p.onCredits}>Credits</button></div>
       </div>
     </div>
   );

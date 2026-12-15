@@ -1,0 +1,31 @@
+/* Reading pages (about the game, places, how to play). Same charcoal + muted gold as the menus.
+   The game locks scrolling and text selection on html/body: give both back here. */
+html:has(.site), body:has(.site) { height: auto; min-height: 100%; overflow: visible; touch-action: auto; user-select: text; -webkit-user-select: text; background: var(--ink); }
+.site { max-width: 860px; margin: 0 auto; padding: 28px 22px 60px; color: var(--txt); font: 400 17px/1.7 var(--ui); }
+.site a { color: var(--accent); text-underline-offset: 3px; }
+.si-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px 28px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.site .si-brand { font: 700 26px/1 var(--display); letter-spacing: 1px; color: var(--txt); text-decoration: none; }
+.si-brand span { font-weight: 400; letter-spacing: 3px; }
+.si-head nav { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.site .si-head nav a { color: var(--txt-2); font-size: 14px; line-height: 1; padding: 8px 0; text-decoration: none; }
+.site .si-head nav a:hover { color: var(--txt); }
+.site h1 { font: 600 52px/1.04 var(--display); letter-spacing: .5px; margin: 44px 0 18px; text-wrap: balance; color: var(--txt); text-shadow: none; }
+.site h2 { font: 600 30px/1.15 var(--display); letter-spacing: .4px; margin: 44px 0 12px; }
+.site h3 { font: 600 17px/1.4 var(--ui); margin: 20px 0 4px; }
+.site p { margin: 0 0 14px; color: rgba(238, 240, 243, .84); }
+.site .si-lead { font-size: 19px; color: var(--txt); }
+.site ul, .site ol { padding-left: 22px; margin: 0 0 14px; }
+.site li { margin: 6px 0; color: rgba(238, 240, 243, .84); }
+.site figure { margin: 26px 0; }
+.site figure img { display: block; width: 100%; height: auto; border-radius: 4px; }
+.site figcaption { margin-top: 8px; font-size: 14px; color: var(--txt-2); }
+.site .si-play { margin: 24px 0; }
+.site .si-play .btn { display: inline-block; color: var(--ink); font-size: 15px; padding: 15px 26px; }
+.site .ctl-grid { margin: 22px 0; }
+.site .ctl-col h3 { font: 600 14px/1 var(--ui); letter-spacing: .5px; text-transform: none; margin: 0 0 12px; }
+.site .ctl-col p { margin: 0; }
+.si-foot { margin-top: 60px; padding-top: 20px; border-top: 1px solid var(--line); }
+.site .si-foot p { font-size: 14px; line-height: 1.6; margin: 0 0 6px; color: var(--txt-2); }
+/* Devanagari needs more line height than the condensed Latin headings */
+.site [lang="hi"] h1, .site [lang="hi"] h2 { line-height: 1.35; letter-spacing: 0; }
+@media (max-width: 600px) { .site { font-size: 16px; } .site h1 { font-size: 40px; margin-top: 32px; } .site h2 { font-size: 26px; } }
