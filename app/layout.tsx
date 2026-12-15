@@ -17,6 +17,7 @@ export const metadata: Metadata = {
   authors: [AUTHOR],
   creator: AUTHOR.name,
   category: 'games',
+  verification: { google: 'pY5GFAI9NcC4i3_ZB6ZCvzAMM1Hg1Tzs-3fYoH7-JSg' },   // Google Search Console ownership: keep it, removing it loses access
   robots: { index: true, follow: true, 'max-image-preview': 'large' },
   openGraph: {
     title: 'Delhi Overdrive: free open-world game in New Delhi',
