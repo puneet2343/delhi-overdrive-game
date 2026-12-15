@@ -407,3 +407,17 @@ body.pad .kb-hint { display: none; }
 @media (prefers-reduced-motion: reduce) {
   #loadscreen *, .menu-scrim, #mainmenu, #pausemenu, .mm-left, .pm-left, .panel, .st-card, .namecard, #intro .bars, .devcard, .sp-text, .sp-qr { animation: none !important; transition: none !important; }
 }
+
+/* ---------------------------------------------------------------- player card (name + stats question) */
+#playercard { position: fixed; right: 5vw; bottom: 9vh; z-index: 13; width: min(360px, 88vw); padding: 18px 20px; background: var(--panel-solid); border: 1px solid var(--line-2); border-radius: 4px; animation: fe-fade .5s .4s ease both; }
+#playercard label { display: block; font: 600 13px/1 var(--ui); color: var(--txt); margin-bottom: 8px; }
+#playercard label small { font-weight: 400; color: var(--txt-2); }
+#playercard input { width: 100%; padding: 9px 11px; font: 400 16px/1.2 var(--ui); color: var(--txt); background: rgba(255, 255, 255, .05); border: 1px solid var(--line-2); border-radius: 3px; user-select: text; -webkit-user-select: text; }
+#playercard input:focus { outline: none; border-color: var(--accent); }
+#playercard p { margin: 12px 0 14px; font: 400 12px/1.55 var(--ui); color: var(--txt-2); }
+#playercard p b { color: var(--txt); font-weight: 600; }
+.pc-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+@media (max-width: 760px), (max-height: 560px) {
+  #playercard { right: 10px; bottom: 10px; padding: 12px 14px; }
+  #playercard p { margin: 8px 0 10px; line-height: 1.45; }
+}

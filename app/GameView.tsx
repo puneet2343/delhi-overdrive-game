@@ -14,6 +14,9 @@ import { loadGraphics, saveGraphics, loadPrefs, savePrefs, presetSettings, type 
 import { loadSave, ago, type SaveData } from '@/game/save';
 import { LoadingScreen, GpuNotice, IntroOverlay, MainMenu, PauseMenu, Panel, ControlsBody, CreditsBody, SupportBody } from './ui/screens';
 import { GraphicsSetup, SettingsBody, type Bench } from './ui/Settings';
+import { PlayerCard } from './ui/player';
+import { agree, countAnon, decline, loadProfile, setLoadTime, startStats, statsOn, type Profile } from '@/telemetry';
+import { stat } from '@/game/stats';
 import './ui/ui.css';
 
 type Phase = 'boot' | 'gpu' | 'loading' | 'intro' | 'setup' | 'menu' | 'playing' | 'error';
@@ -34,6 +37,9 @@ export default function GameView() {
   const [bench, setBench] = useState<Bench | null>(null);
   const [save, setSave] = useState<SaveData | null>(null);
   const [err, setErr] = useState('');
+  /** player card; null = stats are not used here (static build, tests) */
+  const [player, setPlayer] = useState<{ profile: Profile | null; open: boolean } | null>(null);
+  const loadMs = useRef(0);
   const auto = useRef(false);
   const started = useRef(false);
 
@@ -52,7 +58,8 @@ export default function GameView() {
     if (started.current) return;
     started.current = true;
     setPhase('loading');
-    const p = new LoadProgress();
+    const p = new LoadProgress(), t0 = performance.now();
+    startStats(c, () => gameRef.current);
     setProg(p);
     p.begin('app', 'Loading the game code');
     await p.install(process.env.NEXT_PUBLIC_BASE_PATH || '');
@@ -74,6 +81,9 @@ export default function GameView() {
       p.restoreFetch();
       if (!pf.guide) document.getElementById('guide')?.classList.add('hidden');
       setSave(loadSave());
+      loadMs.current = performance.now() - t0;
+      setLoadTime(loadMs.current);
+      if (statsOn()) { const pr = loadProfile(); setPlayer({ profile: pr, open: !pr }); if (!pr) countAnon('open'); }
       const wantIntro = !auto.current && (!pf.introSeen || pf.playIntro);
       const wantSetup = !auto.current && !pf.setupDone;
       game.onIntroEnd = () => setPhase(wantSetup ? 'setup' : 'menu');
@@ -87,6 +97,7 @@ export default function GameView() {
     } catch (e) {
       console.error(e);
       p.restoreFetch();
+      stat('error', `could not start: ${e instanceof Error ? e.message : String(e)}`);
       setErr(e instanceof Error ? e.message : String(e));
       setPhase('error');
     }
@@ -214,7 +225,12 @@ export default function GameView() {
         <>
           <div className="menu-scrim" />
           <MainMenu hidden={overlay !== null} save={saveInfo} onContinue={() => play(save)} onNew={() => play(null)}
-            onSettings={() => setOverlay('settings')} onControls={() => setOverlay('controls')} onCredits={() => setOverlay('credits')} onSupport={() => setOverlay('support')} confirmNew={!auto.current} />
+            onSettings={() => setOverlay('settings')} onControls={() => setOverlay('controls')} onCredits={() => setOverlay('credits')} onSupport={() => setOverlay('support')} onPlayer={player ? () => setPlayer({ ...player, open: true }) : undefined} confirmNew={!auto.current} />
+          {player?.open && overlay === null && cap && (
+            <PlayerCard profile={player.profile} onClose={player.profile ? () => setPlayer({ ...player, open: false }) : undefined}
+              onYes={(name) => { const profile = agree(name); startStats(cap, () => gameRef.current); setLoadTime(loadMs.current); setPlayer({ profile, open: false }); }}
+              onNo={() => setPlayer({ profile: decline(), open: false })} />
+          )}
         </>
       )}
 

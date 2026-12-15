@@ -30,6 +30,7 @@ import { Director } from './cinematic';
 import { LoadProgress, nextFrame } from './progress';
 import { applyTextureQuality } from './texq';
 import { type SaveData, writeSave } from './save';
+import { stat } from './stats';
 
 /** half-size of the box round the player that gets sun shadows, metres (graphics setting "Shadow distance") */
 let SHADOW_R = 48;
@@ -653,6 +654,7 @@ export class Game {
       this.introT = -1;
     }
     this.everStarted = true;
+    stat('game', fresh ? 'New game' : 'Continue');
     document.body.classList.remove('menu');
     this.watchLock();
     this.lockMouse();
@@ -1116,8 +1118,8 @@ export class Game {
 
     const res0 = this.police.update(dt, pl.x, pl.z, pl.vehicle ? Math.abs(pl.vehicle.speed) : 99, this.t);
     const res = this.updateCops(dt) ?? res0;
-    if (res === 'busted' && this.bustedT < 0) { this.bustedT = 0; this.banner('BUSTED', 2.6); this.sound.beep(220, 0.5); }
-    if (res === 'evaded') { this.banner('LOST THEM', 1.8); this.sound.beep(1200, 0.15); }
+    if (res === 'busted' && this.bustedT < 0) { stat('arrest'); this.bustedT = 0; this.banner('BUSTED', 2.6); this.sound.beep(220, 0.5); }
+    if (res === 'evaded') { stat('escape'); this.banner('LOST THEM', 1.8); this.sound.beep(1200, 0.15); }
 
     this.vehicleCollisions(dt);
     this.updatePeds(dt);
@@ -2698,6 +2700,7 @@ export class Game {
   }
 
   private onKill(kind: 'ped' | 'cop' | 'vehicle', x: number, z: number) {
+    stat(`kill_${kind}`);
     for (const p of this.peds) if (Math.hypot(p.x - x, p.z - z) < 70) p.panic(x, z);
     this.police.chasers = this.police.chasers.filter((c) => !c.wrecked);
     if (kind === 'ped') this.crime(2, 'Murder', true);
@@ -2763,6 +2766,7 @@ export class Game {
       if (pl.vehicle) { pl.vehicle.setDriver(null); pl.vehicle = null; }
       this.arsenal.select(null, true);
       this.downT = 0;
+      stat('death');
       this.banner('YOU ARE DOWN', 3.4);
     }
   }
@@ -2777,7 +2781,7 @@ export class Game {
     if (want <= before) return;
     if (escalate) this.escalateT = this.t + 6;
     this.police.addStar(Math.min(5, want) - before);
-    if (this.police.stars > before) { this.banner(why.toUpperCase(), 1.4, true); this.sound.beep(660, 0.2); }
+    if (this.police.stars > before) { stat('crime', why); this.banner(why.toUpperCase(), 1.4, true); this.sound.beep(660, 0.2); }
   }
 
   private vehicleCollisions(dt = 1 / 60) {

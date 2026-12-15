@@ -6,7 +6,8 @@
    - limits the game uses (largest texture, MSAA samples, anisotropic filtering, float render targets);
    - the renderer name where the browser shows it (a hint only: it may be hidden or generic);
    - screen size, device pixel ratio and logical CPU cores.
-   No VRAM or exact GPU model is claimed: browsers do not expose them. Nothing here is sent anywhere.
+   No VRAM or exact GPU model is claimed: browsers do not expose them. It is sent only with
+   the player stats, and only if the player agreed (src/telemetry.ts).
    The frame-time benchmark that picks a profile runs later, on the real city (game.benchmark). */
 
 export type Accel = 'hardware' | 'software' | 'unknown';

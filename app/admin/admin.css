@@ -1,0 +1,81 @@
+/* Admin page: the game's charcoal and gold, set for reading tables. */
+.adm {
+  --bg: #0d0f12; --card: #14171c; --line: rgba(255, 255, 255, .11); --txt: #eef0f3; --dim: rgba(238, 240, 243, .66); --gold: #c9a86a; --bad: #e48a7a;
+  position: fixed; inset: 0; overflow: auto; background: var(--bg); color: var(--txt); padding: 24px max(20px, calc((100vw - 1280px) / 2)) 60px;
+  font: 400 14px/1.5 var(--font-ui), system-ui, sans-serif; touch-action: auto; user-select: text; -webkit-user-select: text;
+}
+.adm [hidden] { display: none; }
+.adm h1 { font: 700 26px/1.1 var(--font-display), sans-serif; text-transform: uppercase; letter-spacing: .5px; }
+.adm h1 span { font-weight: 400; color: var(--gold); }
+.adm h2 { font-size: 15px; font-weight: 600; margin-bottom: 14px; }
+.adm :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.adm summary { cursor: pointer; }
+.adm input, .adm select { font: inherit; font-size: 16px; color: var(--txt); background: #1b1f25; border: 1px solid var(--line); border-radius: 4px; padding: 8px 11px; }
+.a-dim { color: var(--dim); }
+.a-empty { margin-top: 12px; }
+.a-err { color: var(--bad); margin-bottom: 14px; }
+.a-on::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #8fc79a; margin-right: 6px; }
+
+.a-head, .a-actions, .a-bar-top, .a-pages, .a-danger { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.a-head { justify-content: space-between; margin-bottom: 22px; }
+.a-btn { display: inline-block; padding: 8px 14px; font-family: inherit; font-size: 13px; font-weight: 500; line-height: 1.3; color: var(--txt); background: rgba(255, 255, 255, .05); border: 1px solid var(--line); border-radius: 4px; text-decoration: none; cursor: pointer; }
+.a-btn:hover:not(:disabled) { background: rgba(255, 255, 255, .11); }
+.a-btn:disabled { opacity: .45; cursor: default; }
+.a-btn.main { background: var(--txt); color: var(--bg); padding: 11px; font-weight: 600; }
+.a-btn.main:hover:not(:disabled) { background: #fff; }
+.a-btn.bad { border-color: var(--bad); color: var(--bad); }
+.a-link { border: 0; background: none; padding: 0; color: var(--txt); font: inherit; font-weight: 600; text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; cursor: pointer; }
+
+.a-center { display: flex; align-items: center; justify-content: center; }
+.a-login { width: min(340px, 100%); display: flex; flex-direction: column; gap: 16px; }
+.a-login h1 { margin-bottom: 8px; }
+.a-login label { display: flex; flex-direction: column; gap: 6px; color: var(--dim); }
+.a-login .a-err { margin: 0; }
+
+.a-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-bottom: 18px; }
+.a-tile { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px; }
+.a-tile div { color: var(--dim); font-size: 13px; }
+.a-tile b { font-size: 21px; white-space: nowrap; font-weight: 600; }
+.a-card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 18px; margin-bottom: 18px; min-width: 0; }
+.a-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 18px; margin-bottom: 18px; }
+.a-grid .a-card { margin: 0; }
+
+.a-chart { position: relative; height: 180px; margin: 10px 0 34px 40px; }
+.a-tick { position: absolute; left: 0; right: 0; border-top: 1px solid rgba(255, 255, 255, .07); }
+.a-tick span { position: absolute; right: calc(100% + 8px); top: -9px; font-size: 12px; line-height: 18px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.a-cols { position: absolute; inset: 0; display: flex; }
+.a-col { position: relative; flex: 1; display: flex; align-items: flex-end; justify-content: center; padding: 0 1px; }
+.a-col i { width: 100%; max-width: 24px; background: var(--gold); border-radius: 4px 4px 0 0; }
+.a-col.on { background: rgba(255, 255, 255, .06); }
+.a-col small { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 12px; color: var(--dim); }
+.a-tip { position: absolute; top: 0; z-index: 2; display: flex; flex-direction: column; background: #232831; border: 1px solid var(--line); border-radius: 4px; padding: 8px 12px; font-size: 13px; white-space: nowrap; pointer-events: none; }
+.a-card > details:not(.a-visit) { margin-top: 10px; color: var(--dim); }
+
+.a-bar { display: grid; grid-template-columns: minmax(90px, 38%) 1fr auto; gap: 12px; align-items: center; padding: 5px 0; }
+.a-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-bar i { display: block; height: 10px; min-width: 2px; background: var(--gold); border-radius: 0 4px 4px 0; }
+.a-bar b { font-weight: 500; font-variant-numeric: tabular-nums; }
+
+.a-bar-top { margin-bottom: 14px; }
+.a-bar-top h2 { margin: 0 auto 0 0; }
+.a-bar-top input { flex: 0 1 290px; min-width: 0; }
+.a-scroll { overflow-x: auto; }
+.adm table { width: 100%; border-collapse: collapse; white-space: nowrap; font-size: 13px; }
+.adm th { text-align: left; font-weight: 500; color: var(--dim); }
+.adm th, .adm td { padding: 9px 18px 9px 0; border-bottom: 1px solid var(--line); }
+.adm .r { text-align: right; font-variant-numeric: tabular-nums; }
+.adm td small, .a-name small { color: var(--dim); font-weight: 400; }
+.a-rows tbody tr { cursor: pointer; }
+.a-rows tbody tr:hover { background: rgba(255, 255, 255, .04); }
+.a-pages { justify-content: center; margin-top: 16px; }
+
+.adm .a-name { font-size: 22px; margin: 6px 0 16px; }
+.a-name .a-on { font-size: 14px; font-weight: 400; margin-left: 8px; }
+.a-facts div { display: grid; grid-template-columns: 120px 1fr; gap: 12px; padding: 5px 0; }
+.a-facts dt { color: var(--dim); }
+.a-facts dd { overflow-wrap: anywhere; }
+.a-visit { border-top: 1px solid var(--line); padding: 11px 0; }
+.a-visit .a-facts { margin: 10px 0 10px 16px; }
+.a-log { margin: 0 0 6px 16px; padding: 10px 12px; list-style: none; max-height: 260px; overflow: auto; background: rgba(0, 0, 0, .25); border-radius: 4px; font-size: 13px; }
+.a-log time { display: inline-block; min-width: 92px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.a-log .bad { color: var(--bad); }

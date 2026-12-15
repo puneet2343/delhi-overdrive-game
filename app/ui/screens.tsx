@@ -185,7 +185,7 @@ export interface MenuProps {
   onNew: () => void;
   onSettings: () => void;
   onControls: () => void;
-  onPlayer?: () => void; onCredits: () => void;
+  onCredits: () => void; onPlayer?: () => void;
   onSupport: () => void;
   /** ask before replacing a save (off for browser automation, whose tools click #play once) */
   confirmNew: boolean;
@@ -224,7 +224,7 @@ export function MainMenu(p: MenuProps) {
       <div className="mm-foot">
         <DevCredit />
         <div className="mm-hints"><span className="kb-hint"><kbd>↑</kbd><kbd>↓</kbd> Select <kbd>Enter</kbd> Confirm</span><span className="pad-hint"><i className="pb">A</i> Select <i className="pb b">B</i> Back</span></div>
-        <div className="mm-legal"><AboutLink /> · Map data © OpenStreetMap contributors · <button className="linkbtn" onClick={p.onCredits}>Credits</button></div>
+        <div className="mm-legal"><AboutLink /> · Map data © OpenStreetMap contributors · <button className="linkbtn" onClick={p.onCredits}>Credits</button>{p.onPlayer && <> · <button className="linkbtn" id="playerbtn" onClick={p.onPlayer}>Player &amp; privacy</button></>}</div>
       </div>
     </div>
   );

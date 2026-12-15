@@ -57,6 +57,7 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   const p = url.pathname;
+  if (p.startsWith('/admin') || p.startsWith('/api/')) return;   // admin page and server answers: never kept on disk
   if (p.startsWith('/_next/static/')) e.respondWith(fromDiskFirst(req, CODE));
   else if (p.startsWith('/assets/') || /\.(json|glb|webp|jpg|png|hdr|ktx2|bin|wasm)$/.test(p)) e.respondWith(diskThenRefresh(e, req));
   else if (req.mode === 'navigate' || p.endsWith('.html') || p === '/') e.respondWith(serverFirst(req));
