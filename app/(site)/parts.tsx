@@ -4,6 +4,7 @@ export function Play({ children = 'Play free now' }: { children?: React.ReactNod
   return <p className="si-play"><a className="btn primary" href="/">{children}</a></p>;
 }
 
+/** 16:9 pictures only (the size below just reserves the space) */
 export function Shot({ src, alt, caption, first }: { src: string; alt: string; caption: string; first?: boolean }) {
   return (
     <figure>

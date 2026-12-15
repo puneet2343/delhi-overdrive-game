@@ -1,18 +1,18 @@
 import { pageMeta } from '../../site';
 import { PageLd, Play, Shot } from '../parts';
 
-const TITLE = 'Indian Driving Game Online: Cars, Bikes, Autos and Buses';
+const TITLE = 'Indian Car Game Online: Free 3D Driving Game, No Download';
 export const metadata = pageMeta('/indian-driving-game', TITLE,
-  'A free Indian driving game for PC and phone browsers. Drive cars, bikes, auto rickshaws and buses through New Delhi traffic, with no download.');
+  'Play a free Indian car driving game online in 3D. Hatchbacks, SUVs, luxury cars and supercars on New Delhi roads, in your PC or phone browser. No download.');
 
 export default function Page() {
   return (
     <main>
       <PageLd path="/indian-driving-game" title={TITLE} />
-      <h1>An Indian driving game on the roads of New Delhi</h1>
-      <p className="si-lead">Delhi Overdrive is an open-world driving game set in India. There is no track and no timer: pick a vehicle, join the traffic on the left, and drive.</p>
+      <h1>An Indian car driving game you can play online</h1>
+      <p className="si-lead">Delhi Overdrive is a free open-world car game set in India. There is no track and no timer: pick a vehicle, join the traffic on the left, and drive.</p>
       <Play />
-      <Shot first src="/cine/car.webp" alt="Auto rickshaw driving through New Delhi in an Indian driving game" caption="Autos are slow, light and quick to turn." />
+      <Shot first src="/pages/car.webp" alt="Yellow sports car on a New Delhi road in a free online Indian car driving game" caption="A sports car at a New Delhi roundabout." />
 
       <h2>Vehicles you can drive</h2>
       <h3>Everyday cars</h3>
@@ -22,13 +22,13 @@ export default function Page() {
       <h3>Sports cars and supercars</h3>
       <p>The fastest way around the map. Use the handbrake to drift, and brake early.</p>
       <h3>Motorbikes and scooters</h3>
-      <p>Narrow enough to slip between cars when the road is full.</p>
+      <p>Narrow enough to slip between cars when the road is full. More in <a href="/indian-bike-game">the bike game</a>.</p>
       <h3>Auto rickshaws and buses</h3>
-      <p>An auto has three wheels and little power. A city bus is long and heavy, so corners need planning.</p>
+      <p>An auto has three wheels and little power. A city bus is long and heavy, so corners need planning. Read about <a href="/auto-rickshaw-game">driving the auto</a> and <a href="/indian-bus-game">driving the bus</a>.</p>
 
       <h2>How the driving works</h2>
       <p>Each type of vehicle has its own weight, grip, braking and engine power. You can use the horn, headlights, indicators and hazard lights, open the doors, look behind you, and change the camera.</p>
-      <p>Cause trouble near the police and they come after you. The more stars you collect, the harder they try.</p>
+      <p>Break the law and <a href="/delhi-police-game">the police come after you</a>. The more stars you have, the sooner they arrive.</p>
 
       <h2>What you need</h2>
       <ul>

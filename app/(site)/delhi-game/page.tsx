@@ -24,10 +24,10 @@ export default function Page() {
 
       <h2>What you can do</h2>
       <ul>
-        <li>Drive hatchbacks, SUVs, luxury cars, supercars, motorbikes, buses and auto rickshaws.</li>
+        <li>Drive <a href="/indian-driving-game">hatchbacks, SUVs, luxury cars and supercars</a>, <a href="/indian-bike-game">motorbikes</a>, <a href="/indian-bus-game">buses</a> and <a href="/auto-rickshaw-game">auto rickshaws</a>.</li>
         <li>Walk the pavements, and go inside Parliament House.</li>
         <li>Fly a helicopter over the city, and jump out with a parachute.</li>
-        <li>Get into trouble and try to lose the police as your wanted stars go up.</li>
+        <li>Get into trouble and try to <a href="/delhi-police-game">lose the police</a> as your wanted stars go up.</li>
         <li>Switch between day and night, and play as a passer-by standing near you.</li>
       </ul>
 
