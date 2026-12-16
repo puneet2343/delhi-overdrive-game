@@ -137,7 +137,7 @@ export default function GameView() {
     }
   };
 
-  /** the game starts only after "Yes, allow" on the player card */
+  /** the game starts only after "Let’s start" on the player card */
   const locked = !!player && !player.profile?.ok;
   const play = (s: SaveData | null) => {
     const g = gameRef.current; if (!g || locked) return;

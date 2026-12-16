@@ -175,7 +175,7 @@ function Chart({ days }: { days: Day[] }) {
           </div>
         )}
       </div>
-      <p className="a-dim">Everyone must press “Yes, allow” before playing, with or without a name. In these 30 days the menu was opened {many(open, 'time')} by people who had not agreed yet (some of them then did).</p>
+      <p className="a-dim">Everyone must press “Let’s start” before playing, with or without a name. In these 30 days the menu was opened {many(open, 'time')} by people who had not agreed yet (some of them then did).</p>
       <details><summary>Show as a table</summary>
         <div className="a-scroll"><table>
           <thead><tr><th>Day</th><th className="r">Unique IPs</th><th className="r">Website visits</th><th className="r">Players</th><th className="r">Game visits</th><th className="r">Menu opened, not agreed yet</th></tr></thead>
@@ -229,7 +229,7 @@ function Players({ tick, fail, onOpen }: { tick: number; fail: (e: unknown) => v
             <td>{place(p)}</td><td>{p.ip}</td><td>{p.device.model || p.device.type} · {p.device.os} · {p.device.browser}</td><td>{when(p.first)}</td>
           </tr>))}</tbody>
       </table></div>
-      {data && !data.rows.length && <p className="a-dim a-empty">{q ? 'No player matches this search.' : 'No players yet. They appear here after pressing “Yes, allow” in the game menu.'}</p>}
+      {data && !data.rows.length && <p className="a-dim a-empty">{q ? 'No player matches this search.' : 'No players yet. They appear here after pressing “Let’s start” in the game menu.'}</p>}
       {pages > 1 && (
         <div className="a-pages">
           <button className="a-btn" disabled={!page} onClick={() => setPage(page - 1)}>Previous</button>
@@ -257,7 +257,7 @@ function Ips({ tick, fail }: { tick: number; fail: (e: unknown) => void }) {
         <tbody>{d.rows.map((r) => <tr key={r._id}><td>{r._id}</td><td>{place(r)}</td><td className="r">{n(r.visits)}</td><td className="r">{n(r.games)}</td><td className="r">{n(r.players)}</td><td>{when(r.last)}</td></tr>)}</tbody>
       </table></div>}
       {d && d.total > d.rows.length && <p className="a-dim a-empty">Showing the {n(d.rows.length)} with the most visits.</p>}
-      {d && <p className="a-dim a-empty">{d.hidden.ips ? `Also ${many(d.hidden.ips, 'IP')} with ${many(d.hidden.visits, 'website visit')} from people who have not pressed “Yes, allow”: counted, address not kept.` : d.rows.length ? 'Everyone who visited has pressed “Yes, allow”.' : 'No visitors yet.'} Website visits are counted from 16 Dec 2026, once per browser tab.</p>}
+      {d && <p className="a-dim a-empty">{d.hidden.ips ? `Also ${many(d.hidden.ips, 'IP')} with ${many(d.hidden.visits, 'website visit')} from people who have not pressed “Let’s start”: counted, address not kept.` : d.rows.length ? 'Everyone who visited has pressed “Let’s start”.' : 'No visitors yet.'} Website visits are counted from 16 Dec 2026, once per browser tab.</p>}
     </section>
   );
 }

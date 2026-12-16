@@ -11,9 +11,9 @@ export default function Page() {
     <main>
       <PageLd path="/privacy" title={TITLE} />
       <h1>Privacy Policy</h1>
-      <p className="si-lead">When you press “Yes, allow” and play, the game saves your IP address, city, device and play stats. You can delete them yourself at any time.</p>
+      <p className="si-lead">When you press “Let’s start” and play, the game saves your IP address, city, device and play stats. You can delete them yourself at any time.</p>
 
-      <h2>What is saved after you press “Yes, allow”</h2>
+      <h2>What is saved after you press “Let’s start”</h2>
       <ul>
         <li><b>Your IP address</b>, and the city, region and country it points to.</li>
         <li><b>Your device:</b> type and model, system, browser, graphics card, processor cores, memory, screen size, language, time zone and connection type.</li>

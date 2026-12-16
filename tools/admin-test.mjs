@@ -44,6 +44,7 @@ try {
   await sleep(1500); await page.screenshot({ path: path.join(shots, '1-card.png') });
   ok('before agreeing: only an anonymous count is sent', [...sent].sort().join() === '{"anon":"open"},{"hit":true}', sent);
   ok('before agreeing: no player stored', (await db.collection('players').countDocuments()) === 0);
+  ok('the button says Let’s start', (await page.$eval('#playercard button[type=submit]', (e) => e.textContent)) === 'Let’s start');
   const policy = await page.$eval('#playercard .pc-legal a', (e) => e.getAttribute('href'));
   ok('the card links to the privacy policy, which names the IP address', policy === '/privacy' && /saves your IP address, city, device/.test(await (await fetch(B + policy)).text()));
   const playing = () => page.evaluate(() => document.body.classList.contains('ingame'));
