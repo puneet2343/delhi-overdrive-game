@@ -18,8 +18,8 @@ function saveProfile(p: Profile) { try { localStorage.setItem(KEY, JSON.stringif
 
 const post = (body: unknown) => fetch('/api/t', { method: 'POST', body: JSON.stringify(body), keepalive: true }).then((r) => r.ok).catch(() => false);
 
-/** one anonymous tick: the menu was reached without an answer ('open'), or the player said no ('no') */
-export const countAnon = (kind: 'open' | 'no') => { if (statsOn()) void post({ anon: kind }); };
+/** one anonymous tick: the menu was reached by someone who has not agreed */
+export const countAnon = (kind: 'open') => { if (statsOn()) void post({ anon: kind }); };
 
 interface Ev { at: number; k: string; d: string }
 
@@ -132,11 +132,11 @@ export function agree(name: string): Profile {
   if (tracker) { tracker.profile = p; void tracker.send(); }
   return p;
 }
-/** no, or taken back: stop sending, and ask the server to remove what it has */
+/** taken back: stop sending, and ask the server to remove what it has */
 export function decline(): Profile {
   const old = loadProfile();
   tracker?.stop(); tracker = null;
   try { sessionStorage.removeItem(VISIT); } catch { /* storage off */ }
-  if (old?.ok) void post({ forget: true, pid: old.id }); else if (!old) countAnon('no');
+  if (old?.ok) void post({ forget: true, pid: old.id });
   return saveProfile({ ok: false, id: '', name: '' });
 }

@@ -1,6 +1,6 @@
 /* Player stats from the game. Only browsers whose player agreed send anything about themselves; the others add one to
    a plain daily count. Each post carries the visit's totals so far, so a lost or repeated post does no harm. */
-import { COUNTS, allow, dayIST, store, where } from '@/server/db';
+import { COUNTS, allow, dayIST, playerId, store, where } from '@/server/db';
 import { clean, isId } from '@/server/ingest';
 
 const done = (status = 204) => new Response(null, { status });
@@ -30,13 +30,14 @@ export async function POST(req: Request) {
     }
     if (body.forget === true) {   // the player took their agreement back: remove everything about them
       if (!isId(body.pid)) return done(400);
-      await Promise.all([db.sessions.deleteMany({ pid: body.pid }), db.players.deleteOne({ _id: body.pid })]);
+      const id = (await db.players.findOne({ $or: [{ _id: body.pid }, { ids: body.pid }] }, { projection: { _id: 1 } }))?._id ?? body.pid;
+      await Promise.all([db.sessions.deleteMany({ pid: id }), db.players.deleteOne({ _id: id })]);
       return done();
     }
 
     const c = clean(body, req.headers.get('user-agent') ?? '');
     if (!isId(c.pid) || !isId(c.sid)) return done(400);
-    const now = new Date(), { pid, sid, device, s } = c;
+    const now = new Date(), { sid, device, s } = c, pid = await playerId(c.pid, at.ip, device, c.name);
     const old = await db.sessions.findOneAndUpdate({ _id: sid, pid },
       { $set: { ...s, ...at, device, last: now }, $setOnInsert: { start: now }, $push: { ev: { $each: c.ev, $slice: -300 } } },
       { upsert: true, returnDocument: 'before' });
@@ -44,7 +45,7 @@ export async function POST(req: Request) {
     const inc: Record<string, number> = { play: s.play - (old?.play ?? 0), dist: s.dist - (old?.dist ?? 0), visits: old ? 0 : 1 };
     for (const k of COUNTS) { const d = (s.n[k] ?? 0) - (old?.n?.[k] ?? 0); if (d) inc[`n.${k}`] = d; }
     const r = await db.players.updateOne({ _id: pid },
-      { $set: { ...at, device, name: c.name, last: now }, $setOnInsert: { first: now }, $inc: inc, $max: { top: s.top } }, { upsert: true });
+      { $set: { ...at, device, last: now, ...(c.name || pid === c.pid ? { name: c.name } : {}) }, $setOnInsert: { first: now }, $inc: inc, $max: { top: s.top } }, { upsert: true });
     if (r.upsertedCount) {
       const next = await db.counters.findOneAndUpdate({ _id: 'player' }, { $inc: { n: 1 } }, { upsert: true, returnDocument: 'after' });
       await db.players.updateOne({ _id: pid }, { $set: { num: 1000 + (next?.n ?? 0) } });

@@ -1,5 +1,5 @@
 /* MongoDB (Atlas, free tier). Collections:
-   players  one per browser (its random id): name, device, last place/IP, running totals
+   players  one per player (the first random id of their browser; later ids of the same player are in `ids`): name, device, last place/IP, running totals
    sessions one per visit: IP, city, device, counts, seconds per vehicle and place, event log
    daily    visits by people who have not agreed to stats: a plain count per day, nothing about who
    counters player numbers;  rate  request limits (removed by itself) */
@@ -16,7 +16,7 @@ export interface Device {
 export interface Where { ip: string; city: string; region: string; country: string }
 export interface Totals { play: number; dist: number; n: Counts }
 export interface PlayerDoc extends Totals, Where {
-  _id: string; num?: number; name: string; first: Date; last: Date; visits: number; top: number; device: Device;
+  _id: string; num?: number; ids?: string[]; name: string; first: Date; last: Date; visits: number; top: number; device: Device;
 }
 export interface EventRow { t: Date; k: string; d: string }
 export interface SessionDoc extends Totals, Where {
@@ -39,6 +39,8 @@ async function connect(): Promise<Db> {
     db.collection('sessions').createIndex({ pid: 1, start: -1 }),
     db.collection('sessions').createIndex({ start: -1 }),
     db.collection('players').createIndex({ last: -1 }),
+    db.collection('players').createIndex({ ids: 1 }),
+    db.collection('players').createIndex({ ip: 1, last: -1 }),
     db.collection('rate').createIndex({ until: 1 }, { expireAfterSeconds: 0 }),
   ]);
   return db;
@@ -54,6 +56,22 @@ export async function store() {
     counters: db.collection<CounterDoc>('counters'),
     rate: db.collection<RateDoc>('rate'),
   };
+}
+
+/** who this browser is. A browser id seen for the first time (storage was cleared, private window) belongs to the player
+    last seen on the same IP with the same device, if there is one: they keep their number and totals. The IP alone is not
+    enough, as a whole mobile network or home can share one. Not matched: someone playing right now, or another name. */
+export async function playerId(pid: string, ip: string, d: Device, name: string): Promise<string> {
+  const { players } = await store();
+  const known = await players.findOne({ $or: [{ _id: pid }, { ids: pid }] }, { projection: { _id: 1 } });
+  if (known || !ip) return known?._id ?? pid;
+  const turned = d.screen.split('x').reverse().join('x');   // a phone held the other way
+  const same = await players.findOneAndUpdate({
+    ip, last: { $lt: new Date(Date.now() - 40_000) }, ...(name ? { name: { $in: ['', name] } } : {}),
+    'device.type': d.type, 'device.os': d.os, 'device.model': d.model, 'device.gpu': d.gpu, 'device.cores': d.cores,
+    'device.tz': d.tz, 'device.screen': { $in: [d.screen, turned] },
+  }, { $addToSet: { ids: pid } }, { sort: { last: -1 }, projection: { _id: 1 } });
+  return same?._id ?? pid;
 }
 
 /** true while `key` has been used at most `max` times in the current window */

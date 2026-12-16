@@ -410,6 +410,8 @@ body.pad .kb-hint { display: none; }
 
 /* ---------------------------------------------------------------- player card (name + stats question) */
 #playercard { position: fixed; right: 5vw; bottom: 9vh; z-index: 13; width: min(360px, 88vw); padding: 18px 20px; background: var(--panel-solid); border: 1px solid var(--line-2); border-radius: 4px; animation: fe-fade .5s .4s ease both; }
+#playercard h2 { margin: 0 0 14px; font: 600 17px/1.3 var(--ui); color: var(--txt); outline: none; }
+#playercard.must { right: 50%; bottom: 50%; translate: 50% 50%; }
 #playercard label { display: block; font: 600 13px/1 var(--ui); color: var(--txt); margin-bottom: 8px; }
 #playercard label small { font-weight: 400; color: var(--txt-2); }
 #playercard input { width: 100%; padding: 9px 11px; font: 400 16px/1.2 var(--ui); color: var(--txt); background: rgba(255, 255, 255, .05); border: 1px solid var(--line-2); border-radius: 3px; user-select: text; -webkit-user-select: text; }
@@ -418,6 +420,7 @@ body.pad .kb-hint { display: none; }
 #playercard p b { color: var(--txt); font-weight: 600; }
 .pc-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 @media (max-width: 760px), (max-height: 560px) {
-  #playercard { right: 10px; bottom: 10px; padding: 12px 14px; }
+  #playercard { right: 10px; bottom: 10px; padding: 12px 14px; max-height: calc(100dvh - 20px); overflow-y: auto; }
+  #playercard h2 { margin-bottom: 8px; font-size: 15px; }
   #playercard p { margin: 8px 0 10px; line-height: 1.45; }
 }

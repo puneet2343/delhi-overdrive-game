@@ -145,7 +145,7 @@ function Chart({ days }: { days: Day[] }) {
   const [at, setAt] = useState<number | null>(null);
   const peak = Math.max(...days.map((d) => d.players)), step = STEPS.find((s) => s * 4 >= peak) ?? Math.ceil(peak / 4);
   const cur = at === null ? null : days[at];
-  const open = days.reduce((a, d) => a + d.open, 0), no = days.reduce((a, d) => a + d.no, 0);
+  const open = days.reduce((a, d) => a + d.open, 0);
   return (
     <section className="a-card">
       <h2>Players per day, last 30 days</h2>
@@ -166,11 +166,11 @@ function Chart({ days }: { days: Day[] }) {
           </div>
         )}
       </div>
-      <p className="a-dim">Only people who pressed “Yes, allow” are listed. In these 30 days the menu was also opened {many(open, 'time')} before any answer, and {many(no, 'person').replace('persons', 'people')} said no.</p>
+      <p className="a-dim">Everyone must press “Yes, allow” before playing, with or without a name. In these 30 days the menu was opened {many(open, 'time')} by people who had not agreed yet (some of them then did).</p>
       <details><summary>Show as a table</summary>
         <div className="a-scroll"><table>
-          <thead><tr><th>Day</th><th className="r">Players</th><th className="r">Visits</th><th className="r">Menu opened, no answer yet</th><th className="r">Said no</th></tr></thead>
-          <tbody>{[...days].reverse().map((d) => <tr key={d.d}><td>{day(d.d)}</td><td className="r">{n(d.players)}</td><td className="r">{n(d.visits)}</td><td className="r">{n(d.open)}</td><td className="r">{n(d.no)}</td></tr>)}</tbody>
+          <thead><tr><th>Day</th><th className="r">Players</th><th className="r">Visits</th><th className="r">Menu opened, not agreed yet</th></tr></thead>
+          <tbody>{[...days].reverse().map((d) => <tr key={d.d}><td>{day(d.d)}</td><td className="r">{n(d.players)}</td><td className="r">{n(d.visits)}</td><td className="r">{n(d.open)}</td></tr>)}</tbody>
         </table></div>
       </details>
     </section>

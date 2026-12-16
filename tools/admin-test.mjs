@@ -44,6 +44,10 @@ try {
   await sleep(1500); await page.screenshot({ path: path.join(shots, '1-card.png') });
   ok('before agreeing: only an anonymous count is sent', sent.length === 1 && sent[0] === '{"anon":"open"}', sent);
   ok('before agreeing: no player stored', (await db.collection('players').countDocuments()) === 0);
+  const playing = () => page.evaluate(() => document.body.classList.contains('ingame'));
+  ok('the card has no way around it', (await page.$$('#playercard button')).length === 1 && await page.$eval('#mainmenu', (e) => e.classList.contains('away')));
+  await page.evaluate(() => document.getElementById('play').click()); await page.keyboard.press('Space'); await page.keyboard.press('Escape'); await sleep(800);
+  ok('no Yes, no game', !(await playing()) && !!(await page.$('#playercard')) && (await db.collection('players').countDocuments()) === 0);
   await page.type('#pc-name', 'टेस्ट Raj');
   await page.click('#playercard button[type=submit]');
   await sleep(1500);
@@ -89,8 +93,29 @@ try {
   ok('repeat posts do not double the totals', one.play === 320 && one.visits === 1 && one.n.arrest === 1, { play: one.play });
   const past = await db.collection('sessions').find({ ip: /^203/ }).toArray();
   for (const [i, s] of past.entries()) await db.collection('sessions').updateOne({ _id: s._id }, { $set: { start: new Date(Date.now() - ((i * i) % 29) * 86400e3) } });
-  let last = 0; for (let i = 0; i < 125; i++) last = (await post('/api/t', { anon: 'no' }, { 'x-real-ip': '198.51.100.9' })).status;
-  ok('flooding is stopped (429)', last === 429, last);
+  // the limit counts per clock minute: start early in one and post in parallel, so the burst stays inside it
+  if (Date.now() % 60000 > 40000) await sleep(60100 - Date.now() % 60000);
+  const burst = await Promise.all(Array.from({ length: 130 }, () => post('/api/t', { anon: 'open' }, { 'x-real-ip': '198.51.100.9' }).then((r) => r.status)));
+  ok('flooding is stopped (429)', burst.filter((s) => s === 429).length === 10, burst.filter((s) => s === 429).length);
+
+  /* ---- the same player with a new browser id (storage cleared): same IP + same device = the same player */
+  const P = db.collection('players'), ip = '192.0.2.7', dev = { gpu: 'Mali', cores: 8, screen: '412x915', tz: 'Asia/Kolkata', model: 'SM-A556E' };
+  const visit = (pid, over = {}, name = '', from = ip) => post('/api/t', { pid, sid: crypto.randomUUID(), name, dev: { ...dev, ...over }, s: { play: 50, n: {} }, ev: [] }, { 'user-agent': uas[0], 'x-real-ip': from });
+  const away = () => P.updateMany({ ip }, { $set: { last: new Date(Date.now() - 120e3) } }), many = () => P.countDocuments({ ip });
+  const [p1, p2, p3, p4, p5, p6] = Array.from({ length: 6 }, () => crypto.randomUUID());
+  await visit(p1); const first = await P.findOne({ _id: p1 });
+  ok('no name: still gets a number', first?.num > 1000 && first.name === '', first?.num);
+  await visit(p2); ok('someone else playing at the same moment is a new player', (await many()) === 2);
+  await P.deleteOne({ _id: p2 }); await away();
+  await visit(p3, { screen: '915x412' }); let back = await P.findOne({ _id: p1 });
+  ok('back with a new id: same player, totals go on', (await many()) === 1 && back.num === first.num && back.visits === 2 && back.play === 100, { num: back.num, visits: back.visits, play: back.play });
+  await visit(p3); ok('and stays the same player', (await many()) === 1 && (await P.findOne({ _id: p1 })).visits === 3);
+  await away(); await visit(p4, { model: 'Pixel 9', gpu: 'Adreno' }); ok('same IP, other device: a new player', (await many()) === 2);
+  await visit(p5, {}, '', '192.0.2.8'); ok('same device, other IP: a new player', (await P.countDocuments({ ip: '192.0.2.8' })) === 1);
+  await visit(p3, {}, 'Amit'); await away(); await visit(p6, {}, 'Neha'); ok('same phone, other name: a new player', (await many()) === 3);
+  await post('/api/t', { forget: true, pid: p3 }, { 'x-real-ip': ip });
+  ok('delete works from the newer id too', !(await P.findOne({ _id: p1 })) && (await db.collection('sessions').countDocuments({ pid: p1 })) === 0);
+  await P.deleteMany({ ip: /^192/ }); await db.collection('sessions').deleteMany({ ip: /^192/ });
 
   /* ---- the admin */
   const a = await (await browser.createBrowserContext()).newPage(); const aerr = [];
@@ -129,7 +154,9 @@ try {
   await page.evaluate(() => document.querySelectorAll('#playercard .btn')[1].click()); await sleep(2000);
   ok('stop and delete: gone', (await db.collection('players').countDocuments({ name: /Raj/ })) === 0);
   const m = await ctx.newPage(); await m.setViewport({ width: 844, height: 390, isMobile: true, hasTouch: true });
-  await m.goto(`${B}/?track=1`); await m.waitForSelector('#playerbtn', { timeout: 240000 }); await m.evaluate(() => document.getElementById('playerbtn').click()); await sleep(1500);
+  ok('stop and delete: the game asks again before playing', await page.$eval('#playercard', (e) => e.classList.contains('must')));
+  await m.goto(`${B}/?track=1`); await m.waitForSelector('#playercard', { timeout: 240000 }); await sleep(1500);
+  ok('phone: Yes button is on the screen', await m.$eval('#playercard button[type=submit]', (e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }));
   await m.screenshot({ path: path.join(shots, '8-card-phone.png') });
 } catch (e) { bad++; console.error(e); }
 await browser.close();

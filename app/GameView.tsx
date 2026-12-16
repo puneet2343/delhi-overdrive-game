@@ -83,7 +83,7 @@ export default function GameView() {
       setSave(loadSave());
       loadMs.current = performance.now() - t0;
       setLoadTime(loadMs.current);
-      if (statsOn()) { const pr = loadProfile(); setPlayer({ profile: pr, open: !pr }); if (!pr) countAnon('open'); }
+      if (statsOn()) { const pr = loadProfile(); setPlayer({ profile: pr, open: !pr?.ok }); if (!pr?.ok) countAnon('open'); }
       const wantIntro = !auto.current && (!pf.introSeen || pf.playIntro);
       const wantSetup = !auto.current && !pf.setupDone;
       game.onIntroEnd = () => setPhase(wantSetup ? 'setup' : 'menu');
@@ -137,8 +137,10 @@ export default function GameView() {
     }
   };
 
+  /** the game starts only after "Yes, allow" on the player card */
+  const locked = !!player && !player.profile?.ok;
   const play = (s: SaveData | null) => {
-    const g = gameRef.current; if (!g) return;
+    const g = gameRef.current; if (!g || locked) return;
     setOverlay(null);
     setPhase('playing');
     g.start(s);
@@ -224,12 +226,12 @@ export default function GameView() {
       {phase === 'menu' && (
         <>
           <div className="menu-scrim" />
-          <MainMenu hidden={overlay !== null} save={saveInfo} onContinue={() => play(save)} onNew={() => play(null)}
+          <MainMenu hidden={overlay !== null || locked} save={saveInfo} onContinue={() => play(save)} onNew={() => play(null)}
             onSettings={() => setOverlay('settings')} onControls={() => setOverlay('controls')} onCredits={() => setOverlay('credits')} onSupport={() => setOverlay('support')} onPlayer={player ? () => setPlayer({ ...player, open: true }) : undefined} confirmNew={!auto.current} />
-          {player?.open && overlay === null && cap && (
-            <PlayerCard profile={player.profile} onClose={player.profile ? () => setPlayer({ ...player, open: false }) : undefined}
+          {player && (player.open || locked) && overlay === null && cap && (
+            <PlayerCard profile={player.profile} onClose={!locked ? () => setPlayer({ ...player, open: false }) : undefined}
               onYes={(name) => { const profile = agree(name); startStats(cap, () => gameRef.current); setLoadTime(loadMs.current); setPlayer({ profile, open: false }); }}
-              onNo={() => setPlayer({ profile: decline(), open: false })} />
+              onStop={() => setPlayer({ profile: decline(), open: true })} />
           )}
         </>
       )}
