@@ -5,7 +5,7 @@ export const SITE = 'https://delhioverdrive.vercel.app';
 export const NAME = 'Delhi Overdrive';
 export const AUTHOR = { name: 'Puneet', url: 'https://portfolio-gilt-six-32.vercel.app' };
 /** Last real change to the text of the information pages (sitemap). Update it when the text changes. */
-export const UPDATED = '2026-12-15';
+export const UPDATED = '2026-12-16';
 
 /** Every reading page (footer, sitemap). `top` ones are also in the header. One page per thing people search for:
  *  add a page only when it has its own facts and picture, never a copy with the words swapped (Google treats
@@ -20,6 +20,7 @@ export const PAGES: { path: string; label: string; top?: boolean; images: string
   { path: '/indian-open-world-game', label: 'Indian open world game', images: ['/pages/car.webp'] },
   { path: '/places', label: 'Places in the game', top: true, images: ['/cine/parliament.webp', '/cine/flag.webp', '/cine/flyover.webp'] },
   { path: '/how-to-play', label: 'How to play', top: true, images: [] },
+  { path: '/privacy', label: 'Privacy Policy', images: [] },
   { path: '/hi', label: 'हिन्दी', top: true, images: ['/pages/auto.webp', '/cine/parliament.webp', '/pages/bus.webp'] },
 ];
 

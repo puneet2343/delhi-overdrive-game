@@ -1,6 +1,6 @@
 'use client';
 /* The "player" card on the main menu: an optional name, and the question whether play stats (including the IP address)
-   may be kept. The game starts only after "Yes, allow", and the card says so. Opened again from the menu's foot to change
+   may be kept; the linked Privacy Policy lists them. The game starts only after "Yes, allow", and the card says so. Opened again from the menu's foot to change
    the name, or to stop and delete everything (the game then asks again before playing). */
 import { useRef, useState } from 'react';
 import type { Profile } from '@/telemetry';
@@ -19,16 +19,14 @@ export function PlayerCard({ profile, onYes, onStop, onClose }: { profile: Profi
       <label htmlFor="pc-name">Your name <small>(optional)</small></label>
       <input id="pc-name" value={name} maxLength={24} autoComplete="nickname" placeholder="Player"
         onKeyDown={(e) => e.stopPropagation()} onKeyUp={(e) => e.stopPropagation()} onChange={(e) => setName(e.target.value)} />
-      <p>
-        The developer sees your <b>IP address, city, device</b> and what you do in the game (play time, vehicles, places, arrests,
-        errors), to improve it and to know you when you come back. {on ? 'If you stop, all of it is deleted and the game asks again before you play.'
-          : 'The game needs this to start. You can delete your data any time from “Player & privacy”.'}
-      </p>
+      <p>Welcome to Delhi Overdrive! <b>Enjoy the game and give us your feedback.</b></p>
       <div className="pc-btns">
         <button data-nav type="submit" className="btn primary">{on ? 'Save' : 'Yes, allow'}</button>
         {on && <button data-nav type="button" className="btn" onClick={onStop}>Stop and delete my data</button>}
         {onClose && <button data-nav type="button" className="linkbtn" onClick={onClose}>Close</button>}
       </div>
+      {/* this link is how players learn that the IP address is saved: keep it, and keep app/(site)/privacy true */}
+      <p className="pc-legal">{on ? 'What we save: ' : 'By pressing Yes you accept our '}<a className="linkbtn" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></p>
     </form>
   );
 }
