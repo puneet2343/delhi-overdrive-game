@@ -1,12 +1,12 @@
-/* Player stats for the owner's admin page. Nothing about a player is sent before they agree on the menu card
-   (app/ui/player.tsx). Then, every 30 s while the page is visible and once when it is left, the totals of this visit go
+/* Player stats for the owner's admin page. Before a player agrees on the menu card (app/ui/player.tsx), only plain counts
+   are sent (a visit, the menu opened). Then, every 30 s while the page is visible and once when it is left, the totals of this visit go
    to /api/t: play time, vehicles, places, arrests, errors, device. Off in static builds and in automated tests
    (add ?track=1 to test it). */
 import type { Game } from './game/game';
 import type { Capabilities } from './game/capability';
 import { onStat } from './game/stats';
 
-const KEY = 'delhi-overdrive.player.v1', VISIT = 'delhi-overdrive.visit.v1';
+const KEY = 'delhi-overdrive.player.v1', VISIT = 'delhi-overdrive.visit.v1', HIT = 'delhi-overdrive.hit.v1';
 export interface Profile { ok: boolean; id: string; name: string }
 
 export const statsOn = () => process.env.NEXT_PUBLIC_STATS === '1' && (!navigator.webdriver || /[?&]track=1\b/.test(location.search));
@@ -20,6 +20,13 @@ const post = (body: unknown) => fetch('/api/t', { method: 'POST', body: JSON.str
 
 /** one anonymous tick: the menu was reached by someone who has not agreed */
 export const countAnon = (kind: 'open') => { if (statsOn()) void post({ anon: kind }); };
+
+/** one website visit per browser tab, on any page: a plain count, nothing about who */
+export function countHit() {
+  if (!statsOn()) return;
+  try { if (sessionStorage.getItem(HIT)) return; sessionStorage.setItem(HIT, '1'); } catch { /* storage off */ }
+  void post({ hit: true });
+}
 
 interface Ev { at: number; k: string; d: string }
 

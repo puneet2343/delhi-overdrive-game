@@ -26,7 +26,7 @@ const exe = ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Progra
 const browser = await puppeteer.launch({ executablePath: exe, headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio', '--window-size=1600,900'] });
 try {
   /* ---- closed doors */
-  for (const p of ['overview', 'players', 'players/11111111-1111-4111-8111-111111111111', 'export']) ok(`no login: ${p} is 401`, (await fetch(`${B}/api/admin/${p}`)).status === 401);
+  for (const p of ['overview', 'ips', 'players', 'players/11111111-1111-4111-8111-111111111111', 'export']) ok(`no login: ${p} is 401`, (await fetch(`${B}/api/admin/${p}`)).status === 401);
   ok('forged cookie is 401', (await fetch(`${B}/api/admin/overview`, { headers: { cookie: `do_admin=${Date.now() + 1e9}.${'a'.repeat(64)}` } })).status === 401);
   ok('wrong password is 401', (await post('/api/admin/login', { user: 'puneet', pass: 'wrong' })).status === 401);
   ok('bad stats are refused', (await post('/api/t', '{bad')).status === 400 && (await post('/api/t', { pid: { $ne: 1 }, sid: 'x' })).status === 400);
@@ -42,7 +42,7 @@ try {
   await page.goto(`${B}/?track=1`);
   await page.waitForSelector('#playercard', { timeout: 240000 });
   await sleep(1500); await page.screenshot({ path: path.join(shots, '1-card.png') });
-  ok('before agreeing: only an anonymous count is sent', sent.length === 1 && sent[0] === '{"anon":"open"}', sent);
+  ok('before agreeing: only an anonymous count is sent', [...sent].sort().join() === '{"anon":"open"},{"hit":true}', sent);
   ok('before agreeing: no player stored', (await db.collection('players').countDocuments()) === 0);
   const playing = () => page.evaluate(() => document.body.classList.contains('ingame'));
   ok('the card has no way around it', (await page.$$('#playercard button')).length === 1 && await page.$eval('#mainmenu', (e) => e.classList.contains('away')));
@@ -115,6 +115,15 @@ try {
   await visit(p3, {}, 'Amit'); await away(); await visit(p6, {}, 'Neha'); ok('same phone, other name: a new player', (await many()) === 3);
   await post('/api/t', { forget: true, pid: p3 }, { 'x-real-ip': ip });
   ok('delete works from the newer id too', !(await P.findOne({ _id: p1 })) && (await db.collection('sessions').countDocuments({ pid: p1 })) === 0);
+
+  /* ---- website visitors: exact number of different IPs, and visits of each */
+  const H = db.collection('hits'); await H.deleteMany({});
+  for (const [from, times] of [['203.0.113.1', 3], ['203.0.113.2', 1], ['198.51.100.50', 2]]) for (let i = 0; i < times; i++) await post('/api/t', { hit: true }, { 'x-real-ip': from });
+  await H.insertOne({ ...(await H.findOne({ n: 3 })), _id: 'other-day', day: '2026-12-01', n: 4 });
+  const kept = JSON.stringify(await H.find().toArray());
+  ok('visits are kept without the IP', !/203\.0|198\.51/.test(kept) && (await H.countDocuments()) === 4);
+  const site = await browser.newPage(); await site.goto(`${B}/delhi-game?track=1`); await sleep(1200); await site.reload(); await sleep(1200);
+  ok('an SEO page counts one visit, a reload does not', (await H.countDocuments({ n: 1 })) === 2 && (await H.countDocuments()) === 5); await site.close();
   await P.deleteMany({ ip: /^192/ }); await db.collection('sessions').deleteMany({ ip: /^192/ });
 
   /* ---- the admin */
@@ -127,6 +136,11 @@ try {
   await a.$eval('[name=pass]', (e) => { e.value = ''; }); await a.type('[name=pass]', process.env.ADMIN_TEST_PASS); await a.keyboard.press('Enter');
   await a.waitForSelector('.a-rows tbody tr'); await sleep(500);
   ok('login works and lists 50 of 61', (await a.$$('.a-rows tbody tr')).length === 50, await a.$eval('.a-bar-top h2', (e) => e.textContent));
+  const ov = await a.evaluate(() => fetch('/api/admin/overview').then((r) => r.json())), il = await a.evaluate(() => fetch('/api/admin/ips').then((r) => r.json()));
+  ok('unique IPs and visits are exact', ov.siteIps === 4 && ov.siteVisits === 11 && ov.siteIpsToday === 4 && ov.siteVisitsToday === 7, { ips: ov.siteIps, visits: ov.siteVisits, today: [ov.siteIpsToday, ov.siteVisitsToday] });
+  const of = (ip) => il.rows.find((r) => r._id === ip);
+  ok('each IP has its own count, once', of('203.0.113.1')?.visits === 7 && of('203.0.113.2')?.visits === 1 && new Set(il.rows.map((r) => r._id)).size === il.rows.length && il.total === 61, { total: il.total });
+  ok('no Yes: counted, IP not shown', il.hidden.ips === 1 && il.hidden.visits === 2 && !JSON.stringify(il).includes('198.51.100.50'), il.hidden);
   await (await a.$$('.a-col'))[20].hover(); await a.screenshot({ path: path.join(shots, '3-home.png') });
   const full = await a.$eval('.adm', (e) => e.scrollHeight);
   await a.setViewport({ width: 1440, height: full }); await sleep(300); await a.screenshot({ path: path.join(shots, '4-home-full.png') });

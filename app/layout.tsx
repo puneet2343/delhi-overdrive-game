@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { Barlow_Condensed, Inter } from 'next/font/google';
 import { AUTHOR, NAME, SITE } from './site';
+import { SiteHit } from './ui/hit';
 import './globals.css';
 
 // display face for titles and numbers, a clean sans for everything else (self-hosted by Next at build time)
@@ -46,7 +47,7 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${display.variable} ${ui.variable}`}>
-      <body>{children}</body>
+      <body>{children}<SiteHit /></body>
     </html>
   );
 }

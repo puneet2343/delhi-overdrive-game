@@ -2,7 +2,9 @@
    players  one per player (the first random id of their browser; later ids of the same player are in `ids`): name, device, last place/IP, running totals
    sessions one per visit: IP, city, device, counts, seconds per vehicle and place, event log
    daily    visits by people who have not agreed to stats: a plain count per day, nothing about who
+   hits     website visits: one row per day and IP code (see ipCode), so different IPs can be counted without keeping them
    counters player numbers;  rate  request limits (removed by itself) */
+import { createHmac } from 'node:crypto';
 import { MongoClient, type Db } from 'mongodb';
 
 export const COUNTS = ['arrest', 'death', 'kill_ped', 'kill_cop', 'kill_vehicle', 'escape', 'crime', 'error', 'game'] as const;
@@ -24,6 +26,7 @@ export interface SessionDoc extends Totals, Where {
   device: Device; veh: Record<string, number>; places: Record<string, number>; ev: EventRow[];
 }
 export interface DailyDoc { _id: string; open?: number; no?: number }
+export interface HitDoc { _id: string; day: string; h: string; n: number }
 interface RateDoc { _id: string; n: number; until: Date }
 interface CounterDoc { _id: string; n: number }
 
@@ -41,6 +44,8 @@ async function connect(): Promise<Db> {
     db.collection('players').createIndex({ last: -1 }),
     db.collection('players').createIndex({ ids: 1 }),
     db.collection('players').createIndex({ ip: 1, last: -1 }),
+    db.collection('hits').createIndex({ h: 1 }),
+    db.collection('hits').createIndex({ day: 1 }),
     db.collection('rate').createIndex({ until: 1 }, { expireAfterSeconds: 0 }),
   ]);
   return db;
@@ -53,9 +58,18 @@ export async function store() {
     players: db.collection<PlayerDoc>('players'),
     sessions: db.collection<SessionDoc>('sessions'),
     daily: db.collection<DailyDoc>('daily'),
+    hits: db.collection<HitDoc>('hits'),
     counters: db.collection<CounterDoc>('counters'),
     rate: db.collection<RateDoc>('rate'),
   };
+}
+
+/** An IP as a code that is always the same for that IP but cannot be turned back without ADMIN_SECRET. Changing that
+    secret makes every visitor look new in the website counts. */
+export function ipCode(ip: string) {
+  const key = process.env.ADMIN_SECRET;
+  if (!key) throw new Error('ADMIN_SECRET is not set');
+  return createHmac('sha256', key).update(`ip:${ip}`).digest('hex').slice(0, 32);
 }
 
 /** who this browser is. A browser id seen for the first time (storage was cleared, private window) belongs to the player

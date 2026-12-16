@@ -8,11 +8,13 @@ type Json<T> = T extends Date ? string : T extends (infer U)[] ? Json<U>[] : T e
 type Player = Json<PlayerDoc>;
 type Visit = Json<SessionDoc>;
 interface Row { _id: string; n: number }
-interface Day { d: string; players: number; visits: number; open: number; no: number }
+interface Day { d: string; players: number; visits: number; open: number; no: number; ips: number; hits: number }
 interface Overview {
+  siteIps: number; siteVisits: number; siteIpsToday: number; siteVisitsToday: number;
   total: number; online: number; newToday: number; visitsToday: number; play: number; visits: number; arrests: number; deaths: number;
   days: Day[]; vehicles: Row[]; places: Row[]; cities: Row[]; devices: Row[]; systems: Row[];
 }
+interface IpList { total: number; rows: { _id: string; city: string; country: string; visits: number; games: number; players: number; last: string }[]; hidden: { ips: number; visits: number } }
 interface List { total: number; size: number; rows: Player[] }
 interface Detail { player: Player; visits: Visit[]; ips: { _id: string; city: string; country: string; n: number; last: string }[]; vehicles: Row[]; places: Row[] }
 
@@ -116,11 +118,17 @@ const Tile = ({ label, children }: { label: string; children: ReactNode }) => <d
 function Home({ ov, tick, fail, onOpen }: { ov: Overview; tick: number; fail: (e: unknown) => void; onOpen: (id: string) => void }) {
   return (
     <>
+      <section className="a-tiles" id="site">
+        <Tile label="Unique IPs">{n(ov.siteIps)}</Tile>
+        <Tile label="Site visits">{n(ov.siteVisits)}</Tile>
+        <Tile label="Unique IPs today">{n(ov.siteIpsToday)}</Tile>
+        <Tile label="Site visits today">{n(ov.siteVisitsToday)}</Tile>
+      </section>
       <section className="a-tiles">
         <Tile label="Players">{n(ov.total)}</Tile>
         <Tile label="Online now">{n(ov.online)}</Tile>
         <Tile label="New today">{n(ov.newToday)}</Tile>
-        <Tile label="Visits today">{n(ov.visitsToday)}</Tile>
+        <Tile label="Game visits today">{n(ov.visitsToday)}</Tile>
         <Tile label="Total play time">{dur(ov.play)}</Tile>
         <Tile label="Average per visit">{dur(ov.visits ? ov.play / ov.visits : 0)}</Tile>
         <Tile label="Arrests">{n(ov.arrests)}</Tile>
@@ -128,6 +136,7 @@ function Home({ ov, tick, fail, onOpen }: { ov: Overview; tick: number; fail: (e
       </section>
       <Chart days={ov.days} />
       <Players tick={tick} fail={fail} onOpen={onOpen} />
+      <Ips tick={tick} fail={fail} />
       <section className="a-grid">
         <Bars title="Vehicles, time inside, last 30 days" rows={ov.vehicles} fmt={dur} />
         <Bars title="Places, time spent, last 30 days" rows={ov.places} fmt={dur} />
@@ -162,15 +171,15 @@ function Chart({ days }: { days: Day[] }) {
         </div>
         {cur && at !== null && (
           <div className="a-tip" style={at < 15 ? { left: `calc(${((at + 1) / 30) * 100}% + 8px)` } : { right: `calc(${((30 - at) / 30) * 100}% + 8px)` }}>
-            <b>{day(cur.d)}</b><span>{many(cur.players, 'player')}</span><span>{many(cur.visits, 'visit')}</span>
+            <b>{day(cur.d)}</b><span>{many(cur.players, 'player')}</span><span>{many(cur.visits, 'game visit')}</span><span>{many(cur.ips, 'unique IP')} on the website</span>
           </div>
         )}
       </div>
       <p className="a-dim">Everyone must press “Yes, allow” before playing, with or without a name. In these 30 days the menu was opened {many(open, 'time')} by people who had not agreed yet (some of them then did).</p>
       <details><summary>Show as a table</summary>
         <div className="a-scroll"><table>
-          <thead><tr><th>Day</th><th className="r">Players</th><th className="r">Visits</th><th className="r">Menu opened, not agreed yet</th></tr></thead>
-          <tbody>{[...days].reverse().map((d) => <tr key={d.d}><td>{day(d.d)}</td><td className="r">{n(d.players)}</td><td className="r">{n(d.visits)}</td><td className="r">{n(d.open)}</td></tr>)}</tbody>
+          <thead><tr><th>Day</th><th className="r">Unique IPs</th><th className="r">Website visits</th><th className="r">Players</th><th className="r">Game visits</th><th className="r">Menu opened, not agreed yet</th></tr></thead>
+          <tbody>{[...days].reverse().map((d) => <tr key={d.d}><td>{day(d.d)}</td><td className="r">{n(d.ips)}</td><td className="r">{n(d.hits)}</td><td className="r">{n(d.players)}</td><td className="r">{n(d.visits)}</td><td className="r">{n(d.open)}</td></tr>)}</tbody>
         </table></div>
       </details>
     </section>
@@ -228,6 +237,27 @@ function Players({ tick, fail, onOpen }: { tick: number; fail: (e: unknown) => v
           <button className="a-btn" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Next</button>
         </div>
       )}
+    </section>
+  );
+}
+
+/** every IP address once, with how often it came; people who did not press Yes are a number only */
+function Ips({ tick, fail }: { tick: number; fail: (e: unknown) => void }) {
+  const [d, setD] = useState<IpList | null>(null);
+  useEffect(() => {
+    let live = true;
+    api<IpList>('ips').then((x) => { if (live) setD(x); }).catch((e) => { if (live) fail(e); });
+    return () => { live = false; };
+  }, [tick, fail]);
+  return (
+    <section className="a-card" id="ips">
+      <h2>IP addresses{d ? ` (${n(d.total)})` : ''}</h2>
+      {!!d?.rows.length && <div className="a-scroll"><table>
+        <thead><tr><th>IP address</th><th>Place</th><th className="r">Website visits</th><th className="r">Game visits</th><th className="r">Players</th><th>Last seen</th></tr></thead>
+        <tbody>{d.rows.map((r) => <tr key={r._id}><td>{r._id}</td><td>{place(r)}</td><td className="r">{n(r.visits)}</td><td className="r">{n(r.games)}</td><td className="r">{n(r.players)}</td><td>{when(r.last)}</td></tr>)}</tbody>
+      </table></div>}
+      {d && d.total > d.rows.length && <p className="a-dim a-empty">Showing the {n(d.rows.length)} with the most visits.</p>}
+      {d && <p className="a-dim a-empty">{d.hidden.ips ? `Also ${many(d.hidden.ips, 'IP')} with ${many(d.hidden.visits, 'website visit')} from people who have not pressed “Yes, allow”: counted, address not kept.` : d.rows.length ? 'Everyone who visited has pressed “Yes, allow”.' : 'No visitors yet.'} Website visits are counted from 16 Dec 2026, once per browser tab.</p>}
     </section>
   );
 }

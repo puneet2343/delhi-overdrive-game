@@ -1,6 +1,6 @@
 /* Player stats from the game. Only browsers whose player agreed send anything about themselves; the others add one to
    a plain daily count. Each post carries the visit's totals so far, so a lost or repeated post does no harm. */
-import { COUNTS, allow, dayIST, playerId, store, where } from '@/server/db';
+import { COUNTS, allow, dayIST, ipCode, playerId, store, where } from '@/server/db';
 import { clean, isId } from '@/server/ingest';
 
 const done = (status = 204) => new Response(null, { status });
@@ -24,6 +24,11 @@ export async function POST(req: Request) {
     const at = where(req.headers), db = await store();
     if (!(await allow(`t:${at.ip}`, 120, 60))) return done(429);
 
+    if (body.hit === true) {
+      const day = dayIST(), h = ipCode(at.ip);
+      await db.hits.updateOne({ _id: `${day}:${h}` }, { $inc: { n: 1 }, $setOnInsert: { day, h } }, { upsert: true });
+      return done();
+    }
     if (body.anon === 'open' || body.anon === 'no') {
       await db.daily.updateOne({ _id: dayIST() }, { $inc: { [body.anon]: 1 } }, { upsert: true });
       return done();
